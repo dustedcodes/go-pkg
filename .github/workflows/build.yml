@@ -118,11 +118,12 @@ jobs:
         uses: cocogitto/cocogitto-action@52d0023b4396897f1815648e553db2ab8d782f3a # v4.2.0
         with:
           install-only: true
-          git-user: 'github-actions[bot]'
-          git-user-email: 'github-actions[bot]@users.noreply.github.com'
       - name: Bump version, update RELEASE_NOTES.md, and push tag
         run: |
           set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+
           if ! NEXT_VERSION="$(cog bump --auto --dry-run 2>&1)"; then
             echo "No release needed: ${NEXT_VERSION}"
             exit 0
