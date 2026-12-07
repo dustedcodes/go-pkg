@@ -132,5 +132,4 @@ jobs:
           cog bump --auto --skip-ci
           TAG="$(git describe --tags --exact-match HEAD)"
 
-          git push origin master
-          git push origin "${TAG}"
+          git push --atomic origin master "${TAG}"
