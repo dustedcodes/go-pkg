@@ -1,13 +1,18 @@
+// Package route provides lightweight URL path routing helpers.
 package route
 
-import "strings"
+import (
+	"path"
+	"strings"
+)
 
-// ShiftPath splits off the first component of path.
-// Head will never contain a slash and tail will always be a rooted path without trailing slash.
-func ShiftPath(path string) (head, tail string) {
-	i := strings.Index(path[1:], "/") + 1
+// ShiftPath cleans p and splits off its first path component.
+// Head will never contain a slash and tail will always be a rooted path without a trailing slash.
+func ShiftPath(p string) (head, tail string) {
+	cleaned := path.Clean("/" + p)
+	i := strings.Index(cleaned[1:], "/") + 1
 	if i <= 0 {
-		return path[1:], "/"
+		return cleaned[1:], "/"
 	}
-	return path[1:i], path[i:]
+	return cleaned[1:i], cleaned[i:]
 }

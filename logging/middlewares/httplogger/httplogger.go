@@ -1,3 +1,5 @@
+// Package httplogger provides HTTP middleware that attaches a request-scoped slog.Logger
+// and optionally logs HTTP request attributes following OpenTelemetry Semantic Conventions.
 package httplogger
 
 import (
@@ -5,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -12,6 +15,18 @@ import (
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
 )
+
+const maxRequestIDLen = 128
+
+// defaultExcludedHeaders are sensitive headers excluded from request logs by default.
+var defaultExcludedHeaders = []string{
+	"authorization",
+	"cookie",
+	"proxy-authorization",
+	"set-cookie",
+	"x-api-key",
+	"x-auth-token",
+}
 
 // Config holds configuration for the RequestScoped middleware.
 type Config struct {
@@ -22,23 +37,48 @@ type Config struct {
 	AddTrace bool
 	// LogRequest determines whether to log HTTP request metadata.
 	LogRequest bool
-	// ExcludeHeaders is a list of headers to exclude from logging.
+	// IncludeQuery determines whether to log URL query strings (disabled by default to avoid leaking secrets).
+	IncludeQuery bool
+	// ExcludeHeaders is an additional list of header names to exclude from logging
+	// (sensitive headers such as Authorization and Cookie are always excluded by default).
 	ExcludeHeaders []string
+}
+
+func buildExcludeMap(excludeHeaders []string) map[string]struct{} {
+	excludeMap := make(map[string]struct{}, len(defaultExcludedHeaders)+len(excludeHeaders))
+	for _, h := range defaultExcludedHeaders {
+		excludeMap[h] = struct{}{}
+	}
+	for _, h := range excludeHeaders {
+		excludeMap[strings.ToLower(h)] = struct{}{}
+	}
+	return excludeMap
+}
+
+func sanitizeRequestID(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > maxRequestIDLen {
+		return uuid.NewString()
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return uuid.NewString()
+		}
+	}
+	return raw
 }
 
 // RequestScoped creates a middleware that adds a request-scoped logger to the context.
 func RequestScoped(cfg Config) func(http.Handler) http.Handler {
+	excludeMap := buildExcludeMap(cfg.ExcludeHeaders)
+
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				ctx := r.Context()
 
-				// Always parse an existing X-Request-ID header or generate a new one.
-				// More info: https://http.dev/x-request-id
-				requestID := r.Header.Get("X-Request-ID")
-				if requestID == "" {
-					requestID = uuid.NewString()
-				}
+				// Parse a sanitized X-Request-ID header or generate a new UUID.
+				requestID := sanitizeRequestID(r.Header.Get("X-Request-ID"))
 
 				var handler slog.Handler
 				if cfg.BaseHandler != nil {
@@ -69,7 +109,7 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 
 				// Optionally log HTTP request metadata.
 				if cfg.LogRequest {
-					attrs := requestAttributes(r, cfg.ExcludeHeaders)
+					attrs := requestAttributesWithMap(r, excludeMap, cfg.IncludeQuery)
 					logger.Info("Processing HTTP request", attrs...)
 				}
 
@@ -79,9 +119,13 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 	}
 }
 
-// requestAttributes extracts attributes from the HTTP request.
-// It follows OpenTelemetry HTTP Server Semantic Conventions.
+// requestAttributes extracts attributes from the HTTP request following
+// OpenTelemetry HTTP Server Semantic Conventions.
 func requestAttributes(r *http.Request, excludeHeaders []string) []any {
+	return requestAttributesWithMap(r, buildExcludeMap(excludeHeaders), false)
+}
+
+func requestAttributesWithMap(r *http.Request, excludeMap map[string]struct{}, includeQuery bool) []any {
 	// Log according to OpenTelemetry HTTP Server Semantic Conventions:
 	// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server
 
@@ -123,7 +167,7 @@ func requestAttributes(r *http.Request, excludeHeaders []string) []any {
 
 	// Infer port from scheme if missing
 	if port == -1 {
-		switch scheme {
+		switch strings.ToLower(scheme) {
 		case "https":
 			port = 443
 		case "http":
@@ -150,13 +194,10 @@ func requestAttributes(r *http.Request, excludeHeaders []string) []any {
 
 	networkProtocol := "http"
 	networkProtocolVersion := fmt.Sprintf("%d.%d", r.ProtoMajor, r.ProtoMinor)
-	protoName, protoVersion, ok := strings.Cut(r.Proto, "/")
-	if ok {
+	if protoName, protoVersion, ok := strings.Cut(r.Proto, "/"); ok {
 		networkProtocol = strings.ToLower(protoName)
 		networkProtocolVersion = protoVersion
 	}
-
-	urlQuery := r.URL.Query().Encode()
 
 	requestAttrs := []any{
 		slog.String("server.address", host),
@@ -178,10 +219,10 @@ func requestAttributes(r *http.Request, excludeHeaders []string) []any {
 		)
 	}
 
-	if urlQuery != "" {
+	if includeQuery && r.URL.RawQuery != "" {
 		requestAttrs = append(
 			requestAttrs,
-			slog.String("url.query", "?"+urlQuery),
+			slog.String("url.query", r.URL.RawQuery),
 		)
 	}
 
@@ -200,19 +241,13 @@ func requestAttributes(r *http.Request, excludeHeaders []string) []any {
 		}
 	}
 
-	// Iterate over all request headers and add them as attributes,
-	// excluding any headers in the excludeHeaders list.
-	excludeMap := make(map[string]struct{}, len(excludeHeaders))
-	for _, h := range excludeHeaders {
-		excludeMap[strings.ToLower(h)] = struct{}{}
-	}
-
+	// Add non-excluded request headers as attributes.
 	for name, values := range r.Header {
 		lowerName := strings.ToLower(name)
 		if _, excluded := excludeMap[lowerName]; excluded {
 			continue
 		}
-		// Join multiple header values with a comma, as per RFC 7230.
+		// Join multiple header values with a comma, as per RFC 9110.
 		joinedValues := strings.Join(values, ",")
 		attrKey := fmt.Sprintf("http.request.header.%s", lowerName)
 		requestAttrs = append(
@@ -225,16 +260,21 @@ func requestAttributes(r *http.Request, excludeHeaders []string) []any {
 }
 
 // splitHostPort splits a network address hostport of the form "host",
-// "host%zone", "[host]", "[host%zone], "host:port", "host%zone:port",
-// "[host]:port", "[host%zone]:port", or ":port" into host or host%zone and
-// port.
+// "host%zone", "[host]", "[host%zone]", "host:port", "host%zone:port",
+// "[host]:port", "[host%zone]:port", bare IPv6, or ":port" into host and port.
 //
 // An empty host is returned if it is not provided or unparsable. A negative
 // port is returned if it is not provided or unparsable.
 func splitHostPort(hostport string) (host string, port int) {
-	port = -1
+	if hostport == "" {
+		return "", -1
+	}
 
-	// Handle simple IP without port (common in X-Forwarded-For)
+	// Handle bare IPv4 or IPv6 addresses without a port (e.g. from X-Forwarded-For).
+	if addr, err := netip.ParseAddr(hostport); err == nil {
+		return addr.String(), -1
+	}
+
 	if !strings.Contains(hostport, ":") {
 		return hostport, -1
 	}
@@ -242,33 +282,26 @@ func splitHostPort(hostport string) (host string, port int) {
 	if strings.HasPrefix(hostport, "[") {
 		addrEnd := strings.LastIndex(hostport, "]")
 		if addrEnd < 0 {
-			// Invalid hostport.
-			return host, port
+			return "", -1
 		}
-		if i := strings.LastIndex(hostport[addrEnd:], ":"); i < 0 {
-			host = hostport[1:addrEnd]
-			return host, port
-		}
-	} else {
-		if i := strings.LastIndex(hostport, ":"); i < 0 {
-			host = hostport
-			return host, port
+		if !strings.Contains(hostport[addrEnd:], ":") {
+			return hostport[1:addrEnd], -1
 		}
 	}
 
-	host, pStr, err := net.SplitHostPort(hostport)
+	h, pStr, err := net.SplitHostPort(hostport)
 	if err != nil {
-		return host, port
+		return "", -1
 	}
 
 	p, err := strconv.ParseUint(pStr, 10, 16)
 	if err != nil {
-		return host, port
+		return h, -1
 	}
-	return host, int(p) // nolint: gosec  // Bit size of 16 checked above.
+	return h, int(p)
 }
 
-// Return the request host and port from the first non-empty source.
+// firstHostPort returns the host and port from the first non-empty source.
 func firstHostPort(source ...string) (host string, port int) {
 	for _, hostport := range source {
 		host, port = splitHostPort(hostport)
@@ -279,10 +312,10 @@ func firstHostPort(source ...string) (host string, port int) {
 	return host, port
 }
 
-// parseXForwardedFor extracts the first IP address from a X-Forwarded-For header value.
+// parseXForwardedFor extracts the first IP address from an X-Forwarded-For header value.
 func parseXForwardedFor(xForwardedFor string) string {
-	if idx := strings.Index(xForwardedFor, ","); idx >= 0 {
-		xForwardedFor = xForwardedFor[:idx]
+	if first, _, found := strings.Cut(xForwardedFor, ","); found {
+		xForwardedFor = first
 	}
 	return strings.TrimSpace(xForwardedFor)
 }

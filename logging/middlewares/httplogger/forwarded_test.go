@@ -110,6 +110,17 @@ func TestParseForwarded(t *testing.T) {
 				},
 			},
 		},
+		{
+			name:   "quoted string containing comma and semicolon",
+			header: `for="192.0.2.60";host="a;b,c";proto=https`,
+			want: []ForwardedElement{
+				{
+					For:   "192.0.2.60",
+					Host:  "a;b,c",
+					Proto: "https",
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {

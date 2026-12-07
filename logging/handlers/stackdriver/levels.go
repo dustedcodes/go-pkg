@@ -6,9 +6,8 @@ import (
 	"strings"
 )
 
-// The slog package provides four log levels by default,
-// and each one is associated with an integer value:
-// DEBUG (-4), INFO (0), WARN (4), and ERROR (8).
+// Google Cloud Logging severity levels mapped onto slog.Level values.
+// Standard slog levels are DEBUG (-4), INFO (0), WARN (4), and ERROR (8).
 const (
 	DEBUG     = slog.LevelDebug
 	INFO      = slog.LevelInfo
@@ -20,16 +19,21 @@ const (
 	EMERGENCY = slog.Level(14)
 )
 
-var levelNames = map[slog.Leveler]string{
+var levelNames = map[slog.Level]string{
 	NOTICE:    "NOTICE",
+	WARNING:   "WARNING",
 	CRITICAL:  "CRITICAL",
 	ALERT:     "ALERT",
 	EMERGENCY: "EMERGENCY",
 }
 
-func ReplaceLogLevel(_ []string, a slog.Attr) slog.Attr {
-	if a.Key == slog.LevelKey {
-		level := a.Value.Any().(slog.Level)
+// ReplaceLogLevel rewrites the top-level slog "level" attribute to Google Cloud Logging's "severity".
+func ReplaceLogLevel(groups []string, a slog.Attr) slog.Attr {
+	if len(groups) == 0 && a.Key == slog.LevelKey {
+		level, ok := a.Value.Any().(slog.Level)
+		if !ok {
+			return a
+		}
 		value, ok := levelNames[level]
 		if !ok {
 			value = level.String()
@@ -41,38 +45,35 @@ func ReplaceLogLevel(_ []string, a slog.Attr) slog.Attr {
 	return a
 }
 
+// ParseLogLevel parses a Cloud Logging severity name (or integer level) into a slog.Leveler.
+// Defaults to INFO if value is empty or unrecognized.
 func ParseLogLevel(value string) slog.Leveler {
-	if len(value) > 0 {
-		v := strings.ToLower(strings.Trim(value, " "))
+	v := strings.ToLower(strings.TrimSpace(value))
+	if v == "" {
+		return INFO
+	}
 
-		if v == "debug" {
-			return DEBUG
-		}
-		if v == "info" {
-			return INFO
-		}
-		if v == "notice" {
-			return NOTICE
-		}
-		if v == "warning" {
-			return WARNING
-		}
-		if v == "error" {
-			return ERROR
-		}
-		if v == "critical" {
-			return CRITICAL
-		}
-		if v == "alert" {
-			return ALERT
-		}
-		if v == "emergency" {
-			return EMERGENCY
-		}
+	switch v {
+	case "debug":
+		return DEBUG
+	case "info":
+		return INFO
+	case "notice":
+		return NOTICE
+	case "warn", "warning":
+		return WARNING
+	case "error":
+		return ERROR
+	case "critical":
+		return CRITICAL
+	case "alert":
+		return ALERT
+	case "emergency":
+		return EMERGENCY
+	}
 
-		if i, err := strconv.Atoi(value); err == nil {
-			return slog.Level(i)
-		}
+	if i, err := strconv.Atoi(v); err == nil {
+		return slog.Level(i)
 	}
 	return INFO
 }

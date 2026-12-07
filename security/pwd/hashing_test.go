@@ -4,36 +4,56 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"testing"
 )
 
-func areEqual(t *testing.T, expected interface{}, actual interface{}) {
+func areEqual[T comparable](t *testing.T, expected, actual T) {
+	t.Helper()
 	if expected != actual {
-		t.Error("Expected:", expected, "Actual:", actual)
+		t.Errorf("Expected: %v, Actual: %v", expected, actual)
 	}
 }
 
 func Test_createPasswordHashingStrategy_WithUnknownStrategy_ReturnsError(t *testing.T) {
-	hashFunc, err := createPasswordHashingStrategy("unknown")
-
-	if hashFunc != nil {
+	fn, err := createPasswordHashingStrategy("unknown")
+	if fn != nil {
 		t.Error("createPasswordHashingStrategy should not have instantiated a hashing function.")
 	}
-
 	if err == nil {
 		t.Error("createPasswordHashingStrategy was expected to return an error.")
 	}
 }
 
-func Test_createPasswordHashingStrategy_WithKnownStrategy_ReturnsError(t *testing.T) {
-	hashFunc, err := createPasswordHashingStrategy("pbkdf2/hmacsha256/1/1")
-
-	if hashFunc == nil {
-		t.Error("createPasswordHashingStrategy was expected to create a hashing function.")
+func Test_createPasswordHashingStrategy_WithKnownStrategy_ReturnsHashFunc(t *testing.T) {
+	for _, s := range []string{"pbkdf2/hmacsha256/1/1", defaultStrategy} {
+		fn, err := createPasswordHashingStrategy(s)
+		if fn == nil {
+			t.Errorf("expected hash function for strategy %q", s)
+		}
+		if err != nil {
+			t.Errorf("unexpected error for strategy %q: %v", s, err)
+		}
 	}
+}
 
-	if err != nil {
-		t.Error("createPasswordHashingStrategy returned an unexpected error: " + err.Error())
+func Test_createPasswordHashingStrategy_RejectsInvalidBounds(t *testing.T) {
+	bad := []string{
+		"",
+		"pbkdf2/hmacsha256/0/10",
+		"pbkdf2/hmacsha256/10/0",
+		"pbkdf2/hmacsha256/10/-5",
+		"pbkdf2/hmacsha256/10/!!!",
+		"pbkdf2/hmacsha256/10/ZZZZZZ", // exceeds max iterations
+		"argon2id/100/3/2/32",         // memory too low
+		"argon2id/65536/0/2/32",       // time too low
+		"argon2id/65536/3/0/32",       // threads too low
+		"argon2id/65536/3/2/8",        // keyLen too small
+	}
+	for _, s := range bad {
+		if _, err := createPasswordHashingStrategy(s); err == nil {
+			t.Errorf("expected error for invalid strategy %q", s)
+		}
 	}
 }
 
@@ -45,20 +65,44 @@ func Test_parsePasswordHash_ParsesStringCorrectly(t *testing.T) {
 		base64.StdEncoding.EncodeToString(salt),
 		base64.StdEncoding.EncodeToString(hash))
 
-	passwordHash, err := parsePasswordHash(str)
-
+	pwdHash, err := parsePasswordHash(str)
 	if err != nil {
-		t.Error("parsePasswordHash returned an unexpected error: " + err.Error())
+		t.Fatalf("parsePasswordHash returned an unexpected error: %v", err)
 	}
-	areEqual(t, strategy, passwordHash.strategy)
+	areEqual(t, strategy, pwdHash.strategy)
 
-	if !bytes.Equal(salt, passwordHash.salt) {
-		t.Error("Expected:", salt, "Actual:", passwordHash.salt)
+	if !bytes.Equal(salt, pwdHash.salt) {
+		t.Errorf("Expected: %x, Actual: %x", salt, pwdHash.salt)
 	}
 
-	if !bytes.Equal(hash, passwordHash.hash) {
-		t.Error("Expected:", hash, "Actual:", passwordHash.hash)
+	if !bytes.Equal(hash, pwdHash.hash) {
+		t.Errorf("Expected: %x, Actual: %x", hash, pwdHash.hash)
 	}
+
+	// Ensure parse error does not leak the raw input hash string.
+	secretInput := "super-secret-invalid-hash"
+	_, err = parsePasswordHash(secretInput)
+	if err == nil || strings.Contains(err.Error(), secretInput) {
+		t.Errorf("parsePasswordHash error should not leak raw input: %v", err)
+	}
+}
+
+func Test_DefaultArgon2id_RoundTrip(t *testing.T) {
+	hasher := NewHasher()
+	validator := NewValidator()
+
+	stored := hasher.ComputeHash("CorrectHorseBatteryStaple!99")
+	if !strings.HasPrefix(stored, "argon2id/") {
+		t.Fatalf("expected argon2id default strategy, got %q", stored)
+	}
+
+	ok, needsUpgrade := validator.ValidatePassword("CorrectHorseBatteryStaple!99", stored)
+	areEqual(t, true, ok)
+	areEqual(t, false, needsUpgrade)
+
+	ok, needsUpgrade = validator.ValidatePassword("wrong-password", stored)
+	areEqual(t, false, ok)
+	areEqual(t, false, needsUpgrade)
 }
 
 func Test_ComputePasswordHash_WithPBKDF2_ReturnsCorrectHash(t *testing.T) {
@@ -67,11 +111,15 @@ func Test_ComputePasswordHash_WithPBKDF2_ReturnsCorrectHash(t *testing.T) {
 		223, 197, 125, 68, 206, 135, 80,
 		102, 59, 160, 137, 69, 105, 121,
 		201, 143, 199, 144, 250, 99, 44,
-		46, 202, 71, 35}
+		46, 202, 71, 35,
+	}
 	generateSaltMock := func(int) []byte { return salt }
-	expected := "pbkdf2/hmacsha256/1S/RS.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.bq49IfnqhTqO0Lqf9s1FAR8GxnG53Ra+IYGdHa6ghu/F8H1zH4qSVTPlP2Nlh1ixkoLaYvvcyhYmbABg+h8Cw+3XIOk1No45h9MAlNs+24YMpk9aTa+F+tNE" // nolint: lll
+	expected := "pbkdf2/hmacsha256/1S/RS.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.bq49IfnqhTqO0Lqf9s1FAR8GxnG53Ra+IYGdHa6ghu/F8H1zH4qSVTPlP2Nlh1ixkoLaYvvcyhYmbABg+h8Cw+3XIOk1No45h9MAlNs+24YMpk9aTa+F+tNE"
 	strategy := "pbkdf2/hmacsha256/1S/RS"
-	computeHash, _ := createPbkdf2Fn(strategy)
+	computeHash, err := createPbkdf2Fn(strategy)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	hasher := newHasher(
 		generateSaltMock,
@@ -88,11 +136,15 @@ func Test_ComputePasswordHash_WithPBKDF2and5Iterations_ReturnsCorrectHash(t *tes
 		223, 197, 125, 68, 206, 135, 80,
 		102, 59, 160, 137, 69, 105, 121,
 		201, 143, 199, 144, 250, 99, 44,
-		46, 202, 71, 35}
+		46, 202, 71, 35,
+	}
 	generateSaltMock := func(_ int) []byte { return salt }
-	expected := "pbkdf2/hmacsha256/1S/5.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.z0OcRkumNrQwYzNk++JjqHPf3M53nfUdRXwG9AvvxWbXDwlIfKQqNpwNfiBtZoFHgxu7vfwZWTsrOIVJjtE7Vf8W6Yda+5kghh8471AMpsbMkm4pQD71Oa/8" // nolint: lll
+	expected := "pbkdf2/hmacsha256/1S/5.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.z0OcRkumNrQwYzNk++JjqHPf3M53nfUdRXwG9AvvxWbXDwlIfKQqNpwNfiBtZoFHgxu7vfwZWTsrOIVJjtE7Vf8W6Yda+5kghh8471AMpsbMkm4pQD71Oa/8"
 	strategy := "pbkdf2/hmacsha256/1S/5"
-	computeHash, _ := createPbkdf2Fn(strategy)
+	computeHash, err := createPbkdf2Fn(strategy)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	hasher := newHasher(
 		generateSaltMock,
@@ -108,11 +160,15 @@ func Test_ComputePasswordHash_WithPBKDF2andSmallHashLengthAndLowIterations_Retur
 		118, 14, 90, 134, 133, 121, 243, 223,
 		197, 125, 68, 206, 135, 80, 102, 59,
 		160, 137, 69, 105, 121, 201, 143, 199,
-		144, 250, 99, 44, 46, 202, 71, 35}
+		144, 250, 99, 44, 46, 202, 71, 35,
+	}
 	generateSaltMock := func(int) []byte { return salt }
 	expected := "pbkdf2/hmacsha256/A/9.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.4xR4SWrsQI+InQ=="
 	strategy := "pbkdf2/hmacsha256/A/9"
-	computeHash, _ := createPbkdf2Fn(strategy)
+	computeHash, err := createPbkdf2Fn(strategy)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	hasher := newHasher(
 		generateSaltMock,
@@ -123,41 +179,35 @@ func Test_ComputePasswordHash_WithPBKDF2andSmallHashLengthAndLowIterations_Retur
 	areEqual(t, expected, actual)
 }
 
-func Test_ValidatePassword_WithCorrectPassword_ReturnsTrue(t *testing.T) {
+func Test_ValidatePassword_WithLegacyPBKDF2_ValidatesAndRequestsUpgrade(t *testing.T) {
 	password := "Just4Now!2019"
-	pwdHash := "pbkdf2/hmacsha256/12/G8.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.jLyCcDQoSCRAZGQ6epILRXydRYeg6kT+6GsGTuJQe9+iqkxl9cnLrMPtBig4ZuwmEhjP/uye0s0YIw6sS/xcJg==" // nolint
-	expectedResult := true
-	expectedUpgrade := false
+	pwdHash := "pbkdf2/hmacsha256/12/G8.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.jLyCcDQoSCRAZGQ6epILRXydRYeg6kT+6GsGTuJQe9+iqkxl9cnLrMPtBig4ZuwmEhjP/uye0s0YIw6sS/xcJg=="
 
 	validator := NewValidator()
 	actual, requiresUpgrade := validator.ValidatePassword(password, pwdHash)
 
-	areEqual(t, expectedResult, actual)
-	areEqual(t, expectedUpgrade, requiresUpgrade)
+	areEqual(t, true, actual)
+	areEqual(t, true, requiresUpgrade)
 }
 
 func Test_ValidatePassword_WithWrongPassword_ReturnsFalse(t *testing.T) {
 	password := "wrong-PassWord"
-	pwdHash := "pbkdf2/hmacsha256/1S/RS.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.jLyCcDQoSCRAZGQ6epILRXydRYeg6kT+6GsGTuJQe9+iqkxl9cnLrMPtBig4ZuwmEhjP/uye0s0YIw6sS/xcJg==" // nolint: gosec, lll
-	expectedResult := false
-	expectedUpgrade := false
+	pwdHash := "pbkdf2/hmacsha256/1S/RS.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.jLyCcDQoSCRAZGQ6epILRXydRYeg6kT+6GsGTuJQe9+iqkxl9cnLrMPtBig4ZuwmEhjP/uye0s0YIw6sS/xcJg=="
 
 	validator := NewValidator()
 	actual, requiresUpgrade := validator.ValidatePassword(password, pwdHash)
 
-	areEqual(t, expectedResult, actual)
-	areEqual(t, expectedUpgrade, requiresUpgrade)
+	areEqual(t, false, actual)
+	areEqual(t, false, requiresUpgrade)
 }
 
 func Test_ValidatePassword_WithCorrectPasswordAndOutdatedHash_ReturnsTrueAndTrue(t *testing.T) {
 	password := "Just4Now!2019"
-	pwdHash := "pbkdf2/hmacsha256/A/9.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.4xR4SWrsQI+InQ==" // nolint: gosec
-	expectedResult := true
-	expectedUpgrade := true
+	pwdHash := "pbkdf2/hmacsha256/A/9.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.4xR4SWrsQI+InQ=="
 
 	validator := NewValidator()
 	actual, requiresUpgrade := validator.ValidatePassword(password, pwdHash)
 
-	areEqual(t, expectedResult, actual)
-	areEqual(t, expectedUpgrade, requiresUpgrade)
+	areEqual(t, true, actual)
+	areEqual(t, true, requiresUpgrade)
 }

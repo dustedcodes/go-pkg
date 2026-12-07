@@ -1,3 +1,4 @@
+// Package env provides typed environment variable getters with fallback defaults.
 package env
 
 import (
@@ -8,7 +9,7 @@ import (
 
 // GetOrDefault returns the value of a given environment variable
 // or the fallback value if the environment variable was not present.
-func GetOrDefault(key string, fallback string) string {
+func GetOrDefault(key, fallback string) string {
 	if val, ok := os.LookupEnv(key); ok {
 		return val
 	}

@@ -1,3 +1,4 @@
+// Package prettylog provides a colorized, human-readable log/slog handler for local development.
 package prettylog
 
 import (
@@ -18,21 +19,13 @@ const (
 
 	reset = "\033[0m"
 
-	black        = 30
-	red          = 31
-	green        = 32
-	yellow       = 33
-	blue         = 34
-	magenta      = 35
 	cyan         = 36
 	lightGray    = 37
 	darkGray     = 90
 	lightRed     = 91
-	lightGreen   = 92
 	lightYellow  = 93
 	lightBlue    = 94
 	lightMagenta = 95
-	lightCyan    = 96
 	white        = 97
 )
 
@@ -40,6 +33,7 @@ func colorizer(colorCode int, v string) string {
 	return fmt.Sprintf("\033[%sm%s%s", strconv.Itoa(colorCode), v, reset)
 }
 
+// Handler is a log/slog.Handler that formats log records for terminal output.
 type Handler struct {
 	h                slog.Handler
 	r                func([]string, slog.Attr) slog.Attr
@@ -50,16 +44,35 @@ type Handler struct {
 	outputEmptyAttrs bool
 }
 
+// Enabled reports whether the handler handles records at the given level.
 func (h *Handler) Enabled(ctx context.Context, level slog.Level) bool {
 	return h.h.Enabled(ctx, level)
 }
 
+// WithAttrs returns a new Handler whose attributes consist of both the receiver's attributes and attrs.
 func (h *Handler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &Handler{h: h.h.WithAttrs(attrs), b: h.b, r: h.r, m: h.m, writer: h.writer, colorize: h.colorize}
+	return &Handler{
+		h:                h.h.WithAttrs(attrs),
+		b:                h.b,
+		r:                h.r,
+		m:                h.m,
+		writer:           h.writer,
+		colorize:         h.colorize,
+		outputEmptyAttrs: h.outputEmptyAttrs,
+	}
 }
 
+// WithGroup returns a new Handler with the given group appended to the receiver's existing groups.
 func (h *Handler) WithGroup(name string) slog.Handler {
-	return &Handler{h: h.h.WithGroup(name), b: h.b, r: h.r, m: h.m, writer: h.writer, colorize: h.colorize}
+	return &Handler{
+		h:                h.h.WithGroup(name),
+		b:                h.b,
+		r:                h.r,
+		m:                h.m,
+		writer:           h.writer,
+		colorize:         h.colorize,
+		outputEmptyAttrs: h.outputEmptyAttrs,
+	}
 }
 
 func (h *Handler) computeAttrs(
@@ -76,15 +89,15 @@ func (h *Handler) computeAttrs(
 	}
 
 	var attrs map[string]any
-	err := json.Unmarshal(h.b.Bytes(), &attrs)
-	if err != nil {
+	if err := json.Unmarshal(h.b.Bytes(), &attrs); err != nil {
 		return nil, fmt.Errorf("error when unmarshaling inner handler's Handle result: %w", err)
 	}
 	return attrs, nil
 }
 
+// Handle formats and writes a single slog.Record to the configured writer.
 func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
-	colorize := func(code int, value string) string {
+	colorize := func(_ int, value string) string {
 		return value
 	}
 	if h.colorize {
@@ -103,17 +116,18 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 	if !levelAttr.Equal(slog.Attr{}) {
 		level = levelAttr.Value.String() + ":"
 
-		if r.Level <= slog.LevelDebug {
+		switch {
+		case r.Level <= slog.LevelDebug:
 			level = colorize(lightGray, level)
-		} else if r.Level <= slog.LevelInfo {
+		case r.Level <= slog.LevelInfo:
 			level = colorize(cyan, level)
-		} else if r.Level < slog.LevelWarn {
+		case r.Level < slog.LevelWarn:
 			level = colorize(lightBlue, level)
-		} else if r.Level < slog.LevelError {
+		case r.Level < slog.LevelError:
 			level = colorize(lightYellow, level)
-		} else if r.Level <= slog.LevelError+1 {
+		case r.Level <= slog.LevelError+1:
 			level = colorize(lightRed, level)
-		} else if r.Level > slog.LevelError+1 {
+		default:
 			level = colorize(lightMagenta, level)
 		}
 	}
@@ -155,7 +169,7 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 		}
 	}
 
-	out := strings.Builder{}
+	var out strings.Builder
 	if len(timestamp) > 0 {
 		out.WriteString(timestamp)
 		out.WriteString(" ")
@@ -171,10 +185,13 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 	if len(attrsAsBytes) > 0 {
 		out.WriteString(colorize(darkGray, string(attrsAsBytes)))
 	}
+	out.WriteString("\n")
 
-	_, err = io.WriteString(h.writer, out.String()+"\n")
+	h.m.Lock()
+	_, err = io.WriteString(h.writer, out.String())
+	h.m.Unlock()
 	if err != nil {
-		return err
+		return fmt.Errorf("error writing formatted log record: %w", err)
 	}
 
 	return nil
@@ -184,9 +201,9 @@ func suppressDefaults(
 	next func([]string, slog.Attr) slog.Attr,
 ) func([]string, slog.Attr) slog.Attr {
 	return func(groups []string, a slog.Attr) slog.Attr {
-		if a.Key == slog.TimeKey ||
+		if len(groups) == 0 && (a.Key == slog.TimeKey ||
 			a.Key == slog.LevelKey ||
-			a.Key == slog.MessageKey {
+			a.Key == slog.MessageKey) {
 			return slog.Attr{}
 		}
 		if next == nil {
@@ -196,6 +213,8 @@ func suppressDefaults(
 	}
 }
 
+// New creates a new prettylog Handler configured with the given options.
+// By default logs are written to os.Stdout.
 func New(handlerOptions *slog.HandlerOptions, options ...Option) *Handler {
 	if handlerOptions == nil {
 		handlerOptions = &slog.HandlerOptions{}
@@ -209,35 +228,45 @@ func New(handlerOptions *slog.HandlerOptions, options ...Option) *Handler {
 			AddSource:   handlerOptions.AddSource,
 			ReplaceAttr: suppressDefaults(handlerOptions.ReplaceAttr),
 		}),
-		r: handlerOptions.ReplaceAttr,
-		m: &sync.Mutex{},
+		r:      handlerOptions.ReplaceAttr,
+		m:      &sync.Mutex{},
+		writer: os.Stdout,
 	}
 
 	for _, opt := range options {
-		opt(handler)
+		if opt != nil {
+			opt(handler)
+		}
 	}
 
 	return handler
 }
 
+// NewHandler creates a Handler writing colorized output with empty attributes to os.Stdout.
 func NewHandler(opts *slog.HandlerOptions) *Handler {
 	return New(opts, WithDestinationWriter(os.Stdout), WithColor(), WithOutputEmptyAttrs())
 }
 
+// Option configures a prettylog Handler.
 type Option func(h *Handler)
 
+// WithDestinationWriter sets the output io.Writer for log records.
 func WithDestinationWriter(writer io.Writer) Option {
 	return func(h *Handler) {
-		h.writer = writer
+		if writer != nil {
+			h.writer = writer
+		}
 	}
 }
 
+// WithColor enables ANSI color formatting.
 func WithColor() Option {
 	return func(h *Handler) {
 		h.colorize = true
 	}
 }
 
+// WithOutputEmptyAttrs includes `{}` in output even when a record has no attributes.
 func WithOutputEmptyAttrs() Option {
 	return func(h *Handler) {
 		h.outputEmptyAttrs = true

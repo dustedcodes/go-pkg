@@ -1,0 +1,57 @@
+package htmlview
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestWriter_WriteView(t *testing.T) {
+	dir := t.TempDir()
+	layoutPath := filepath.Join(dir, "layout.html")
+	pagePath := filepath.Join(dir, "page.html")
+
+	if err := os.WriteFile(layoutPath, []byte(`{{define "layout"}}<html>{{template "body" .}}</html>{{end}}`), 0o600); err != nil {
+		t.Fatalf("write layout: %v", err)
+	}
+	if err := os.WriteFile(pagePath, []byte(`{{define "body"}}<h1>{{.Title}}</h1>{{end}}`), 0o600); err != nil {
+		t.Fatalf("write page: %v", err)
+	}
+
+	w := NewWriter(false, "layout", map[string][]string{
+		"home": {layoutPath, pagePath},
+	})
+
+	rec := httptest.NewRecorder()
+	err := w.WriteView(rec, http.StatusOK, "home", struct{ Title string }{Title: "Hello"})
+	if err != nil {
+		t.Fatalf("WriteView failed: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("Content-Type = %q, want text/html", ct)
+	}
+	if rec.Body.String() != "<html><h1>Hello</h1></html>" {
+		t.Errorf("body = %q", rec.Body.String())
+	}
+
+	// Missing template key returns an error without panicking.
+	rec2 := httptest.NewRecorder()
+	if err := w.WriteView(rec2, http.StatusOK, "nonexistent", nil); err == nil {
+		t.Fatal("expected error for unknown template key")
+	}
+
+	// Template execution error must not write status/body prematurely.
+	rec3 := httptest.NewRecorder()
+	if err := w.WriteView(rec3, http.StatusOK, "home", struct{}{}); err == nil {
+		t.Fatal("expected error for missing field in model")
+	}
+	if rec3.Flushed || rec3.Body.Len() != 0 {
+		t.Error("expected no body written on template execution failure")
+	}
+}

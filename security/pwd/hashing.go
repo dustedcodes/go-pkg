@@ -1,17 +1,19 @@
+// Package pwd provides password hashing, verification, and password policy validation.
 package pwd
 
 import (
+	"crypto/pbkdf2"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/dustedcodes/go-pkg/encoding/base62"
 	"github.com/dustedcodes/go-pkg/security/compare"
 	"github.com/dustedcodes/go-pkg/security/rng"
-
-	"golang.org/x/crypto/pbkdf2"
+	"golang.org/x/crypto/argon2"
 )
 
 // ------------------
@@ -22,12 +24,12 @@ import (
 type saltFunc = func(int) []byte
 
 // hashFunc computes a hash of a given password and salt.
-type hashFunc = func(password []byte, salt []byte) []byte
+type hashFunc = func(password, salt []byte) []byte
 
 // hashFuncFactory creates a hashFunc from a given strategy.
 type hashFuncFactory = func(strategy string) (hashFunc, error)
 
-// parseHashFunc parsed a password hash.
+// parseHashFunc parses a password hash.
 type parseHashFunc = func(passwordHash string) (*passwordHash, error)
 
 // Type to represent a password hash.
@@ -53,16 +55,71 @@ func (pwdh *passwordHash) String() string {
 // Settings
 // ------------------
 
-// Current default hashing strategy.
-var defaultStrategy = "pbkdf2/hmacsha256/12/G8"
+const (
+	// Current default hashing strategy: Argon2id with 64 MiB memory, 3 iterations, 2 threads, 32-byte key.
+	defaultStrategy = "argon2id/65536/3/2/32"
+
+	// Bounds to prevent CPU or memory DoS from malformed stored strategies.
+	minHashLen       = 1
+	maxHashLen       = 256
+	minPBKDF2Iter    = 1
+	maxPBKDF2Iter    = 10_000_000
+	minArgon2MemKiB  = 1024      // 1 MiB
+	maxArgon2MemKiB  = 1_048_576 // 1 GiB
+	minArgon2Time    = 1
+	maxArgon2Time    = 64
+	minArgon2Threads = 1
+	maxArgon2Threads = 64
+	minArgon2KeyLen  = 16
+)
 
 // Map of currently supported hashing strategies.
 var supportedStrategies = map[string]hashFuncFactory{
-	"pbkdf2": createPbkdf2Fn}
+	"argon2id": createArgon2idFn,
+	"pbkdf2":   createPbkdf2Fn,
+}
 
 // ------------------
 // Private helper functions
 // ------------------
+
+// Factory method to create the Argon2id key derivation function.
+// Format: argon2id/<memoryKiB>/<time>/<threads>/<keyLen>
+func createArgon2idFn(strategy string) (hashFunc, error) {
+	errInvalidStrategy := errors.New("invalid strategy, cannot create Argon2id hashing function")
+
+	const expectedArgs = 5
+	args := strings.Split(strategy, "/")
+	if len(args) != expectedArgs || args[0] != "argon2id" {
+		return nil, errInvalidStrategy
+	}
+
+	mem, err := strconv.ParseUint(args[1], 10, 32)
+	if err != nil || mem < minArgon2MemKiB || mem > maxArgon2MemKiB {
+		return nil, errInvalidStrategy
+	}
+	timeCost, err := strconv.ParseUint(args[2], 10, 32)
+	if err != nil || timeCost < minArgon2Time || timeCost > maxArgon2Time {
+		return nil, errInvalidStrategy
+	}
+	threads, err := strconv.ParseUint(args[3], 10, 8)
+	if err != nil || threads < minArgon2Threads || threads > maxArgon2Threads {
+		return nil, errInvalidStrategy
+	}
+	keyLen, err := strconv.ParseUint(args[4], 10, 32)
+	if err != nil || keyLen < minArgon2KeyLen || keyLen > maxHashLen {
+		return nil, errInvalidStrategy
+	}
+
+	m := uint32(mem)
+	t := uint32(timeCost)
+	p := uint8(threads)
+	l := uint32(keyLen)
+
+	return func(password, salt []byte) []byte {
+		return argon2.IDKey(password, salt, t, m, p, l)
+	}, nil
+}
 
 // Factory method to create the PBKDF2 key stretching algorithm.
 func createPbkdf2Fn(strategy string) (hashFunc, error) {
@@ -70,12 +127,12 @@ func createPbkdf2Fn(strategy string) (hashFunc, error) {
 
 	// PBKDF2 has 4 required parameters:
 	// 1. Identifier string (pbkdf2)
-	// 2. The underlying hashing algorithm (e.g. SHA256)
-	// 3. The length of the resulting hash
-	// 4. The number of iterations to stretch the key
-	expectedArgs := 4
-	args := strings.SplitN(strategy, "/", expectedArgs)
-	if len(args) != expectedArgs {
+	// 2. The underlying hashing algorithm (e.g. hmacsha256)
+	// 3. The length of the resulting hash (base62 encoded)
+	// 4. The number of iterations to stretch the key (base62 encoded)
+	const expectedArgs = 4
+	args := strings.Split(strategy, "/")
+	if len(args) != expectedArgs || args[0] != "pbkdf2" {
 		return nil, errInvalidStrategy
 	}
 
@@ -86,17 +143,22 @@ func createPbkdf2Fn(strategy string) (hashFunc, error) {
 		return nil, errInvalidStrategy
 	}
 
-	hashFunc := sha256.New
-	hashLength := base62.DecodeToInt(encHashLength)
-	iterations := base62.DecodeToInt(encIterations)
+	hashLength, err := base62.Decode(encHashLength)
+	if err != nil || hashLength < minHashLen || hashLength > maxHashLen {
+		return nil, errInvalidStrategy
+	}
 
-	computeHash := func(password []byte, salt []byte) []byte {
-		return pbkdf2.Key(
-			password,
-			salt,
-			iterations,
-			hashLength,
-			hashFunc)
+	iterations, err := base62.Decode(encIterations)
+	if err != nil || iterations < minPBKDF2Iter || iterations > maxPBKDF2Iter {
+		return nil, errInvalidStrategy
+	}
+
+	computeHash := func(password, salt []byte) []byte {
+		dk, keyErr := pbkdf2.Key(sha256.New, string(password), salt, iterations, hashLength)
+		if keyErr != nil {
+			panic(fmt.Errorf("failed to derive PBKDF2 key: %w", keyErr))
+		}
+		return dk
 	}
 	return computeHash, nil
 }
@@ -108,57 +170,57 @@ func createPasswordHashingStrategy(strategy string) (hashFunc, error) {
 		return nil, errInvalidStrategy
 	}
 
-	for key, createHash := range supportedStrategies {
-		if strings.HasPrefix(strategy, key) {
-			return createHash(strategy)
-		}
+	algo, _, _ := strings.Cut(strategy, "/")
+	if createHash, ok := supportedStrategies[algo]; ok {
+		return createHash(strategy)
 	}
 
 	return nil, errInvalidStrategy
 }
 
 func parsePasswordHash(pwdh string) (*passwordHash, error) {
-	errInvalidPwdh := fmt.Errorf("string is not a valid passwordHash: %v", pwdh)
+	errInvalidPwdh := errors.New("invalid password hash format")
 
-	// If the hash doesn't consist of 3 parts (strategy, salt, hash) then it's invalid
+	// If the hash doesn't consist of 3 parts (strategy, salt, hash) then it's invalid.
 	if pwdh == "" {
 		return nil, errInvalidPwdh
 	}
 
-	expectedParts := 3
+	const expectedParts = 3
 	actualParams := strings.Split(pwdh, ".")
 	if len(actualParams) != expectedParts {
 		return nil, errInvalidPwdh
 	}
 
-	// Get the strategy, encoded salt and encoded hash in the correct order
+	// Get the strategy, encoded salt and encoded hash in the correct order.
 	strategy, encSalt, encHash := actualParams[0], actualParams[1], actualParams[2]
 
-	// If the salt is not base64 encoded then it's an invalid hash
+	// If the salt is not base64 encoded then it's an invalid hash.
 	salt, err := base64.StdEncoding.DecodeString(encSalt)
 	if err != nil {
 		return nil, errInvalidPwdh
 	}
 
-	// If the hash is not base64 encoded then it's an invalid hash
+	// If the hash is not base64 encoded then it's an invalid hash.
 	hash, err := base64.StdEncoding.DecodeString(encHash)
 	if err != nil {
 		return nil, errInvalidPwdh
 	}
 
-	// Return decomposed passwordHash
 	return &passwordHash{
 		salt:       salt,
 		hash:       hash,
 		strategy:   strategy,
 		base64Salt: encSalt,
-		base64Hash: encHash}, nil
+		base64Hash: encHash,
+	}, nil
 }
 
 // ------------------
 // Hash Generator
 // ------------------
 
+// Hasher computes salted password hashes using the configured hashing strategy.
 type Hasher struct {
 	generateSalt saltFunc
 	computeHash  hashFunc
@@ -168,10 +230,9 @@ type Hasher struct {
 func newHasher(
 	generateSalt saltFunc,
 	computeHashFactory hashFuncFactory,
-	strategy string) *Hasher {
-
+	strategy string,
+) *Hasher {
 	computeHash, err := computeHashFactory(strategy)
-
 	if err != nil {
 		panic(fmt.Errorf("failed to create a hash function: %w", err))
 	}
@@ -179,7 +240,8 @@ func newHasher(
 	return &Hasher{
 		generateSalt: generateSalt,
 		computeHash:  computeHash,
-		strategy:     strategy}
+		strategy:     strategy,
+	}
 }
 
 func (h *Hasher) computePasswordHash(password string) *passwordHash {
@@ -198,14 +260,16 @@ func (h *Hasher) computePasswordHash(password string) *passwordHash {
 		hash:       hash,
 		strategy:   h.strategy,
 		base64Salt: base64.StdEncoding.EncodeToString(salt),
-		base64Hash: base64.StdEncoding.EncodeToString(hash)}
+		base64Hash: base64.StdEncoding.EncodeToString(hash),
+	}
 }
 
+// ComputeHash generates a salted password hash string suitable for storage.
 func (h *Hasher) ComputeHash(password string) string {
 	return h.computePasswordHash(password).String()
 }
 
-// NewHasher creates a new Hasher instance.
+// NewHasher creates a new Hasher instance using the default hashing strategy.
 func NewHasher() *Hasher {
 	return newHasher(
 		rng.GenerateBytes,
@@ -217,6 +281,7 @@ func NewHasher() *Hasher {
 // Hash Validator
 // ------------------
 
+// Validator verifies plaintext passwords against stored password hashes.
 type Validator struct {
 	parseHash          parseHashFunc
 	computeHashFactory hashFuncFactory
@@ -226,43 +291,43 @@ type Validator struct {
 func newValidator(
 	parseHash parseHashFunc,
 	computeHashFactory hashFuncFactory,
-	defaultStrategy string) *Validator {
-
+	defaultStrategy string,
+) *Validator {
 	return &Validator{
 		parseHash:          parseHash,
 		computeHashFactory: computeHashFactory,
-		defaultStrategy:    defaultStrategy}
+		defaultStrategy:    defaultStrategy,
+	}
 }
 
-func (v *Validator) validatePassword(p string, pwdh *passwordHash) (ok bool, needsUpgrade bool) {
+func (v *Validator) validatePassword(p string, pwdh *passwordHash) (ok, needsUpgrade bool) {
 	if v.computeHashFactory == nil {
 		panic("computeHashFactory cannot be nil")
 	}
-	// Set default return values
-	ok = false
-	needsUpgrade = false
 
-	// Return early if nothing to compare
+	// Return early if nothing to compare.
 	if p == "" || pwdh == nil {
-		return
+		return false, false
 	}
 
-	// Get the hashing function
+	// Get the hashing function.
 	computeHash, err := v.computeHashFactory(pwdh.strategy)
 	if err != nil {
-		return
+		return false, false
 	}
 
-	// Compute the actual hash
+	// Compute the actual hash.
 	computedHash := computeHash([]byte(p), pwdh.salt)
 
-	// Set return values and finish
+	// Set return values and finish.
 	ok = compare.Hashes(pwdh.hash, computedHash)
 	needsUpgrade = ok && pwdh.strategy != v.defaultStrategy
-	return
+	return ok, needsUpgrade
 }
 
-func (v *Validator) ValidatePassword(password string, passwordHash string) (ok bool, needsUpgrade bool) {
+// ValidatePassword checks whether password matches passwordHash and reports whether
+// the stored hash uses an outdated strategy and should be re-hashed.
+func (v *Validator) ValidatePassword(password, passwordHash string) (ok, needsUpgrade bool) {
 	if v.parseHash == nil {
 		panic("parseHash cannot be nil")
 	}

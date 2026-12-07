@@ -2,19 +2,28 @@ package pwd
 
 import (
 	"fmt"
+	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // PolicyFunc validates a password against a set of rules.
 type PolicyFunc = func(password string) (ok bool, violations []string)
 
-type matchFunc = func(rune) bool
-type validateFunc = func(password string) (ok bool, violation string)
+// ValidateFunc validates a single password rule and returns a violation message on failure.
+type ValidateFunc = func(password string) (ok bool, violation string)
 
-func genericValidateFunc(match matchFunc, minCount int, group string) validateFunc {
+type matchFunc = func(rune) bool
+
+func pluralize(singular string, count int) string {
+	if count != 1 {
+		return singular + "s"
+	}
+	return singular
+}
+
+func genericValidateFunc(match matchFunc, minCount int, group string) ValidateFunc {
 	return func(password string) (ok bool, violation string) {
-		ok = true
-		violation = ""
 		count := 0
 		for _, r := range password {
 			if match(r) {
@@ -22,70 +31,48 @@ func genericValidateFunc(match matchFunc, minCount int, group string) validateFu
 			}
 		}
 		if count < minCount {
-			ok = false
-			violation = fmt.Sprintf("Password must have at least %v %v", minCount, group)
-		}
-		return
-	}
-}
-
-// UpperCaseCheck validates that a password to contains uppercase letters.
-func UpperCaseCheck(minCount int) validateFunc {
-	group := "uppercase letter"
-	if minCount > 1 {
-		group += "s"
-	}
-	return genericValidateFunc(unicode.IsUpper, minCount, group)
-}
-
-// LowerCaseCheck validates that a password to contains lowercase letters.
-func LowerCaseCheck(minCount int) validateFunc {
-	group := "lowercase letter"
-	if minCount > 1 {
-		group += "s"
-	}
-	return genericValidateFunc(unicode.IsLower, minCount, group)
-}
-
-// DigitsCheck validates that a password to contains digits.
-func DigitsCheck(minCount int) validateFunc {
-	group := "digit"
-	if minCount > 1 {
-		group += "s"
-	}
-	return genericValidateFunc(unicode.IsDigit, minCount, group)
-}
-
-// SpecialCharCheck validates that a password to contains special characters.
-func SpecialCharCheck(minCount int) validateFunc {
-	special := "!@£$%^&*()_-+={}[]€#:;\"'|\\?/<>,.~`§±"
-	check := func(r rune) bool {
-		for _, c := range special {
-			if r == c {
-				return true
-			}
-		}
-		return false
-	}
-	group := "special character"
-	if minCount > 1 {
-		group += "s"
-	}
-	return genericValidateFunc(check, minCount, group)
-}
-
-// LengthCheck validates that a password meets a minimum length.
-func LengthCheck(minLength int) validateFunc {
-	return func(password string) (bool, string) {
-		if len(password) < minLength {
-			return false, fmt.Sprintf("Password does not meet the minimum length of %v characters", minLength)
+			return false, fmt.Sprintf("Password must have at least %d %s", minCount, group)
 		}
 		return true, ""
 	}
 }
 
-// Policy combines multiple different password validation functions into a single `PolicyFunc`.
-func Policy(funcs ...validateFunc) PolicyFunc {
+// UpperCaseCheck validates that a password contains at least minCount uppercase letters.
+func UpperCaseCheck(minCount int) ValidateFunc {
+	return genericValidateFunc(unicode.IsUpper, minCount, pluralize("uppercase letter", minCount))
+}
+
+// LowerCaseCheck validates that a password contains at least minCount lowercase letters.
+func LowerCaseCheck(minCount int) ValidateFunc {
+	return genericValidateFunc(unicode.IsLower, minCount, pluralize("lowercase letter", minCount))
+}
+
+// DigitsCheck validates that a password contains at least minCount digits.
+func DigitsCheck(minCount int) ValidateFunc {
+	return genericValidateFunc(unicode.IsDigit, minCount, pluralize("digit", minCount))
+}
+
+// SpecialCharCheck validates that a password contains at least minCount special characters.
+func SpecialCharCheck(minCount int) ValidateFunc {
+	const special = "!@£$%^&*()_-+={}[]€#:;\"'|\\?/<>,.~`§±"
+	check := func(r rune) bool {
+		return strings.ContainsRune(special, r)
+	}
+	return genericValidateFunc(check, minCount, pluralize("special character", minCount))
+}
+
+// LengthCheck validates that a password meets a minimum character (rune) length.
+func LengthCheck(minLength int) ValidateFunc {
+	return func(password string) (bool, string) {
+		if utf8.RuneCountInString(password) < minLength {
+			return false, fmt.Sprintf("Password does not meet the minimum length of %d characters", minLength)
+		}
+		return true, ""
+	}
+}
+
+// Policy combines multiple password validation functions into a single PolicyFunc.
+func Policy(funcs ...ValidateFunc) PolicyFunc {
 	return func(password string) (bool, []string) {
 		var violations []string
 		for _, f := range funcs {
@@ -97,7 +84,7 @@ func Policy(funcs ...validateFunc) PolicyFunc {
 	}
 }
 
-// DefaultPolicy creates the default password policy.
+// DefaultPolicy is the default password policy.
 var DefaultPolicy = Policy(
 	LengthCheck(8),
 	UpperCaseCheck(1),

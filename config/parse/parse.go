@@ -1,3 +1,4 @@
+// Package parse provides fault-tolerant typed string parsers with default fallbacks.
 package parse
 
 import (
@@ -15,7 +16,7 @@ func Bool(val string, def bool) bool {
 	return b
 }
 
-// Int parses a string into a int value.
+// Int parses a string into an int value.
 // If the value cannot be parsed then the default will be returned.
 func Int(val string, def int) int {
 	i, err := strconv.Atoi(val)

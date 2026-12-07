@@ -1,56 +1,56 @@
+// Package webfile provides helpers for inspecting and hashing uploaded multipart files.
 package webfile
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
-	"mime"
+	"io"
 	"mime/multipart"
 	"net/http"
-	"path/filepath"
 )
 
-// MimeType returns the media type of a multipart.File object.
-func MimeType(f multipart.File, h *multipart.FileHeader) (string, error) {
-	mimeType := mime.TypeByExtension(filepath.Ext(h.Filename))
-	if len(mimeType) > 0 {
-		return mimeType, nil
+// MimeType detects the media type of a multipart.File by inspecting its actual bytes
+// rather than trusting the user-supplied filename extension, then resets the file cursor.
+func MimeType(f multipart.File, _ *multipart.FileHeader) (string, error) {
+	if f == nil {
+		return "", errors.New("file cannot be nil")
 	}
 
 	buff := make([]byte, 512)
-	_, err := f.Read(buff)
-	if err != nil {
+	n, err := f.Read(buff)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return "", fmt.Errorf("error reading the first 512 bytes: %w", err)
 	}
 
-	_, err = f.Seek(0, 0)
-	if err != nil {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return "", fmt.Errorf("error seeking file: %w", err)
 	}
 
-	return http.DetectContentType(buff), nil
+	return http.DetectContentType(buff[:n]), nil
 }
 
-// Hash computes a hash of a given multipart.File.
-// Apply an optional salt to create a unique hash if needed.
-func Hash(f multipart.File, h *multipart.FileHeader, salt []byte) (string, error) {
-	buff := make([]byte, h.Size)
-	_, err := f.Read(buff)
-	if err != nil {
+// Hash streams the contents of a multipart.File into a SHA-256 hash (with optional salt),
+// then resets the file cursor to the beginning.
+func Hash(f multipart.File, _ *multipart.FileHeader, salt []byte) (string, error) {
+	if f == nil {
+		return "", errors.New("file cannot be nil")
+	}
+
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, f); err != nil {
 		return "", fmt.Errorf("error reading file: %w", err)
 	}
-	_, err = f.Seek(0, 0)
-	if err != nil {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return "", fmt.Errorf("error seeking file: %w", err)
 	}
 
-	buff = append(buff, salt...)
-	hasher := sha256.New()
-	_, err = hasher.Write(buff)
-	if err != nil {
-		return "", fmt.Errorf("error hashing file: %w", err)
+	if len(salt) > 0 {
+		if _, err := hasher.Write(salt); err != nil {
+			return "", fmt.Errorf("error hashing salt: %w", err)
+		}
 	}
-	hash := hasher.Sum(nil)
 
-	return hex.EncodeToString(hash), nil
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }

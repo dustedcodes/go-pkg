@@ -1,3 +1,4 @@
+// Package sitemap provides XML sitemap generation (sitemaps.org 0.9).
 package sitemap
 
 import (
@@ -6,6 +7,7 @@ import (
 	"time"
 )
 
+// URL represents a single <url> entry in a sitemap.
 type URL struct {
 	Loc        string `xml:"loc"`
 	LastMod    string `xml:"lastmod,omitempty"`
@@ -13,11 +15,12 @@ type URL struct {
 	Priority   string `xml:"priority,omitempty"`
 }
 
+// NewURL creates a new sitemap URL entry.
 func NewURL(loc string) *URL {
 	return &URL{Loc: loc}
 }
 
-// SetLastMod sets the last modification date of the URL.
+// SetLastMod sets the last modification date of the URL (YYYY-MM-DD).
 func (u *URL) SetLastMod(lastMod time.Time) *URL {
 	u.LastMod = lastMod.Format("2006-01-02")
 	return u
@@ -37,10 +40,11 @@ func (u *URL) SetPriority(priority string) *URL {
 	return u
 }
 
+// URLSet represents the root <urlset> element of an XML sitemap.
 type URLSet struct {
-	XMLName string `xml:"urlset"`
-	XMLNS   string `xml:"xmlns,attr"`
-	URLs    []*URL `xml:"url"`
+	XMLName xml.Name `xml:"urlset"`
+	XMLNS   string   `xml:"xmlns,attr"`
+	URLs    []*URL   `xml:"url"`
 }
 
 // NewURLSet creates a new URLSet with the standard Sitemap namespace.
@@ -48,6 +52,7 @@ func NewURLSet() *URLSet {
 	return &URLSet{XMLNS: "http://www.sitemaps.org/schemas/sitemap/0.9"}
 }
 
+// AddURL appends a URL entry to the URLSet.
 func (u *URLSet) AddURL(url *URL) *URLSet {
 	u.URLs = append(u.URLs, url)
 	return u
@@ -55,21 +60,19 @@ func (u *URLSet) AddURL(url *URL) *URLSet {
 
 func (u *URLSet) toXML(indent bool) ([]byte, error) {
 	if indent {
-		// nolint: wrapcheck
 		return xml.MarshalIndent(u, "", "  ")
 	}
-	// nolint: wrapcheck
 	return xml.Marshal(u)
 }
 
-// ToXML returns the XML representation of the feed.
+// ToXML returns the XML representation of the sitemap.
 func (u *URLSet) ToXML(indent, includeHeader bool) ([]byte, error) {
-	bytes, err := u.toXML(indent)
+	data, err := u.toXML(indent)
 	if err != nil {
 		return nil, fmt.Errorf("error XML encoding Sitemap: %w", err)
 	}
 	if includeHeader {
-		return append([]byte(xml.Header), bytes...), nil
+		return append([]byte(xml.Header), data...), nil
 	}
-	return bytes, nil
+	return data, nil
 }

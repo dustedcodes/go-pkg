@@ -7,7 +7,6 @@ import (
 )
 
 func Test_ContainsMoreThan(t *testing.T) {
-
 	testCases := []struct {
 		Expected bool
 		Array    []int

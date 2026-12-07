@@ -1,27 +1,75 @@
-name: Build and Test
+name: CI
+
 on:
   push:
+    branches: [main, master]
   pull_request:
   release:
-    types:
-      - published
+    types: [published]
+  schedule:
+    # Weekly vulnerability and dependency health check (Mondays 06:00 UTC)
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build and Test
+  test:
+    name: Build & Test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
-      - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/checkout@v7
         with:
-          go-version-file: 'go.mod'
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify modules
+        run: go mod verify
       - name: Build
         run: go build ./...
+      - name: Vet
+        run: go vet ./...
       - name: Test
-        run: go test ./...
-      - name: Lint
-        uses: golangci/golangci-lint-action@v8
+        run: go test -race -count=1 -cover ./...
+
+  lint:
+    name: Lint & Format
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
         with:
-          version: latest
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15
+      - name: Check formatting
+        run: golangci-lint fmt --diff
+
+  vulncheck:
+    name: Vulnerability Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Run govulncheck
+        uses: golang/govulncheck-action@v1
+        with:
+          go-version-input: 1.27.4
+          go-package: ./...

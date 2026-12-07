@@ -1,59 +1,33 @@
+// Package base36 provides Base36 integer encoding and decoding (0-9, A-Z).
 package base36
 
 import (
-	"math"
+	"fmt"
+	"strconv"
 	"strings"
-	"unicode"
 )
 
-// EncodeToString encodes an integer into a base36 string.
-// Base36 is a case-insensitive string consisting of 0-9 and A-Z characters.
+// EncodeToString encodes an integer into an uppercase Base36 string (0-9, A-Z).
 func EncodeToString(num int) string {
-	var convertFunc func(int, string) string
-
-	convertFunc = func(num int, str string) string {
-		q := num / 36
-		r := num % 36
-
-		// 0-9
-		dec := r + 48
-
-		// A-Z
-		if r >= 10 {
-			dec = r + 55
-		}
-
-		str = string(rune(dec)) + str
-
-		if q == 0 {
-			return str
-		}
-
-		return convertFunc(q, str)
-	}
-
-	return convertFunc(num, "")
+	return strings.ToUpper(strconv.FormatInt(int64(num), 36))
 }
 
-// DecodeToInt decodes a base36 string into the original integer.
-func DecodeToInt(str string) int {
-	runes := []rune(strings.ToUpper(str))
-	result := 0
-	var numBase float64 = 36
-	var exponent float64 = 0
-
-	for i := len(runes) - 1; i >= 0; i-- {
-		r := runes[i]
-		d := int(r)
-
-		if unicode.IsDigit(r) {
-			d -= 48
-		} else {
-			d -= 55
-		}
-		result += d * int(math.Pow(numBase, exponent))
-		exponent++
+// Decode decodes a case-insensitive Base36 string into an integer.
+// It returns an error if str is empty, contains invalid characters, or overflows int.
+func Decode(str string) (int, error) {
+	v, err := strconv.ParseInt(str, 36, 0)
+	if err != nil {
+		return 0, fmt.Errorf("base36: invalid input %q: %w", str, err)
 	}
+	return int(v), nil
+}
 
-	return result
+// DecodeToInt decodes a Base36 string into an integer, returning 0 on invalid input.
+// Prefer Decode when error handling is needed.
+func DecodeToInt(str string) int {
+	v, err := Decode(str)
+	if err != nil {
+		return 0
+	}
+	return v
 }

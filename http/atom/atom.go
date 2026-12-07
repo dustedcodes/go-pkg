@@ -1,3 +1,4 @@
+// Package atom provides Atom syndication feed generation (RFC 4287).
 package atom
 
 import (
@@ -6,6 +7,7 @@ import (
 	"time"
 )
 
+// Link defines a reference from an entry or feed to a Web resource.
 type Link struct {
 	// Required elements
 	Href string `xml:"href,attr"`
@@ -25,17 +27,7 @@ func NewLink(href string) *Link {
 
 // SetRel sets the rel attribute of the link.
 //
-// Available values are:
-//
-// - alternate: an alternate representation of the entry or feed, for example a permalink to the html version of the entry, or the front page of the weblog.
-//
-// - enclosure: a related resource which is potentially large in size and might require special handling, for example an audio or video recording.
-//
-// - related: an document related to the entry or feed.
-//
-// - self: the feed itself.
-//
-// - via: the source of the information provided in the entry.
+// Available values include: alternate, enclosure, related, self, via.
 func (l *Link) SetRel(rel string) *Link {
 	l.Rel = rel
 	return l
@@ -53,7 +45,7 @@ func (l *Link) SetHrefLang(lang string) *Link {
 	return l
 }
 
-// SetTitle sets human readable information about the link, typically for display purposes.
+// SetTitle sets human-readable information about the link.
 func (l *Link) SetTitle(title string) *Link {
 	l.Title = title
 	return l
@@ -65,6 +57,7 @@ func (l *Link) SetLength(length int) *Link {
 	return l
 }
 
+// Person describes a person, corporation, or similar entity in an Atom feed.
 type Person struct {
 	// Required elements
 	Name string `xml:"name"`
@@ -74,7 +67,7 @@ type Person struct {
 	URI   string `xml:"uri,omitempty"`
 }
 
-// NewPerson describes a person, corporation, or similar entity in an Atom feed.
+// NewPerson creates a new Atom Person element.
 func NewPerson(name string) *Person {
 	return &Person{Name: name}
 }
@@ -85,12 +78,13 @@ func (p *Person) SetEmail(email string) *Person {
 	return p
 }
 
-// SetURI sets a homepage for the person.
+// SetURI sets a homepage URI for the person.
 func (p *Person) SetURI(uri string) *Person {
 	p.URI = uri
 	return p
 }
 
+// Category conveys information about a category associated with an entry or feed.
 type Category struct {
 	// Required elements
 	Term string `xml:"term,attr"`
@@ -105,7 +99,7 @@ func NewCategory(term string) *Category {
 	return &Category{Term: term}
 }
 
-// SetScheme sets the the categorization scheme via a URI.
+// SetScheme sets the categorization scheme via a URI.
 func (c *Category) SetScheme(scheme string) *Category {
 	c.Scheme = scheme
 	return c
@@ -117,13 +111,14 @@ func (c *Category) SetLabel(label string) *Category {
 	return c
 }
 
+// Generator identifies the agent used to generate a feed.
 type Generator struct {
 	// Required elements
 	Text string `xml:",chardata"`
 
 	// Optional elements
-	URI     string `xml:"uri,attr"`
-	Version string `xml:"version,attr"`
+	URI     string `xml:"uri,attr,omitempty"`
+	Version string `xml:"version,attr,omitempty"`
 }
 
 // NewGenerator creates a new Atom generator.
@@ -143,13 +138,14 @@ func (g *Generator) SetVersion(version string) *Generator {
 	return g
 }
 
+// Source contains metadata from the source feed of a copied entry.
 type Source struct {
 	// Required elements
 	ID string `xml:"id"`
 
 	// Optional elements
-	Title   string `xml:"title"`
-	Updated string `xml:"updated"`
+	Title   string `xml:"title,omitempty"`
+	Updated string `xml:"updated,omitempty"`
 }
 
 // NewSource creates a new Atom source.
@@ -157,7 +153,7 @@ func NewSource(id string) *Source {
 	return &Source{ID: id}
 }
 
-// SetTitle sets the human readable title of the source.
+// SetTitle sets the human-readable title of the source.
 func (s *Source) SetTitle(title string) *Source {
 	s.Title = title
 	return s
@@ -169,6 +165,7 @@ func (s *Source) SetUpdated(updated time.Time) *Source {
 	return s
 }
 
+// Text represents an Atom text construct (plain text or escaped HTML).
 type Text struct {
 	// Required elements
 	Type string `xml:"type,attr"`
@@ -185,6 +182,7 @@ func NewHTML(body string) *Text {
 	return &Text{Type: "html", Body: body}
 }
 
+// Entry represents an individual entry within an Atom feed.
 type Entry struct {
 	// Required elements
 	ID      string `xml:"id"`
@@ -268,6 +266,7 @@ func (e *Entry) SetSource(source *Source) *Entry {
 	return e
 }
 
+// Feed represents a top-level Atom feed document.
 type Feed struct {
 	XMLName xml.Name `xml:"feed"`
 	Xmlns   string   `xml:"xmlns,attr"`
@@ -335,16 +334,12 @@ func (f *Feed) SetGenerator(generator *Generator) *Feed {
 }
 
 // SetIcon sets the icon of the feed.
-// The icon identifies a small image which provides iconic visual identification for the feed.
-// Icons should be square.
 func (f *Feed) SetIcon(icon string) *Feed {
 	f.Icon = icon
 	return f
 }
 
 // SetLogo sets the logo of the feed.
-// The logo identifies a larger image which provides visual identification for the feed.
-// Images should be twice as wide as they are tall.
 func (f *Feed) SetLogo(logo string) *Feed {
 	f.Logo = logo
 	return f
@@ -370,21 +365,19 @@ func (f *Feed) AddEntry(entry *Entry) *Feed {
 
 func (f *Feed) toXML(indent bool) ([]byte, error) {
 	if indent {
-		// nolint: wrapcheck
 		return xml.MarshalIndent(f, "", "  ")
 	}
-	// nolint: wrapcheck
 	return xml.Marshal(f)
 }
 
-// ToXML returns the XML representation of the feed.
+// ToXML returns the XML representation of the Atom feed.
 func (f *Feed) ToXML(indent, includeHeader bool) ([]byte, error) {
-	bytes, err := f.toXML(indent)
+	data, err := f.toXML(indent)
 	if err != nil {
-		return nil, fmt.Errorf("error XML encoding RSS feed: %w", err)
+		return nil, fmt.Errorf("error XML encoding Atom feed: %w", err)
 	}
 	if includeHeader {
-		return append([]byte(xml.Header), bytes...), nil
+		return append([]byte(xml.Header), data...), nil
 	}
-	return bytes, nil
+	return data, nil
 }

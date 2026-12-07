@@ -1,18 +1,9 @@
+// Package compare provides constant-time comparison helpers for cryptographic values.
 package compare
 
-// Hashes validates two hashes in a secure way which
-// will prevent timing attacks by always iterating
-// through the entire byte array.
-func Hashes(hash1 []byte, hash2 []byte) bool {
-	if len(hash1) != len(hash2) {
-		return false
-	}
+import "crypto/subtle"
 
-	equal := true
-
-	for i, b := range hash1 {
-		equal = equal && b == hash2[i]
-	}
-
-	return equal
+// Hashes validates two byte slices in constant time to prevent timing attacks.
+func Hashes(hash1, hash2 []byte) bool {
+	return subtle.ConstantTimeCompare(hash1, hash2) == 1
 }

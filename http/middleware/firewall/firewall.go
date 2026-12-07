@@ -1,11 +1,14 @@
+// Package firewall provides HTTP middleware for request size limiting and IP allowlisting.
 package firewall
 
 import (
 	"net"
 	"net/http"
-	"strings"
+	"net/netip"
+	"slices"
 )
 
+// LimitRequestSize caps the size of incoming request bodies using http.MaxBytesReader.
 func LimitRequestSize(
 	maxSize int64,
 ) func(http.Handler) http.Handler {
@@ -18,29 +21,55 @@ func LimitRequestSize(
 	}
 }
 
+func extractIP(remoteAddr string) (netip.Addr, bool) {
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+// RestrictByIP allows requests only from IP addresses present in whitelisted.
+// It fails closed when whitelisted is empty. If unauthorized is nil, HTTP 403 Forbidden is returned.
 func RestrictByIP(
 	whitelisted []net.IP,
 	unauthorized http.HandlerFunc,
 ) func(http.Handler) http.Handler {
+	allowed := make([]netip.Addr, 0, len(whitelisted))
+	for _, ip := range whitelisted {
+		if addr, ok := netip.AddrFromSlice(ip); ok {
+			allowed = append(allowed, addr.Unmap())
+		}
+	}
+
+	deny := unauthorized
+	if deny == nil {
+		deny = func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		}
+	}
+
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				if len(whitelisted) == 0 {
+				if len(allowed) == 0 {
+					deny(w, r)
+					return
+				}
+				requestIP, ok := extractIP(r.RemoteAddr)
+				if !ok {
+					deny(w, r)
+					return
+				}
+				if slices.Contains(allowed, requestIP) {
 					next.ServeHTTP(w, r)
 					return
 				}
-				requestIP := net.ParseIP(strings.Split(r.RemoteAddr, ":")[0])
-				if requestIP == nil {
-					unauthorized(w, r)
-					return
-				}
-				for _, ip := range whitelisted {
-					if ip.Equal(requestIP) {
-						next.ServeHTTP(w, r)
-						return
-					}
-				}
-				unauthorized(w, r)
+				deny(w, r)
 			})
 	}
 }

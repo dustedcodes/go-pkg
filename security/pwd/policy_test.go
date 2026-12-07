@@ -54,3 +54,14 @@ func Test_Unhappy(t *testing.T) {
 		}
 	}
 }
+
+func Test_LengthCheck_CountsRunesNotBytes(t *testing.T) {
+	check := LengthCheck(8)
+	// 3 multi-byte emoji = 12 UTF-8 bytes, but only 3 runes -> must fail minLength 8.
+	if ok, _ := check("🔐🔑🛡"); ok {
+		t.Error("expected 3-rune multi-byte password to fail LengthCheck(8)")
+	}
+	if ok, _ := check("éééééééé"); !ok {
+		t.Error("expected 8-rune Unicode password to pass LengthCheck(8)")
+	}
+}

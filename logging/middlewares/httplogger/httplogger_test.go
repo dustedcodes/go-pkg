@@ -86,17 +86,29 @@ func TestRequestAttributes(t *testing.T) {
 			},
 		},
 		{
+			name: "Default Sensitive Headers Excluded",
+			headers: map[string]string{
+				"Authorization": "Bearer top-secret",
+				"Cookie":        "session=secret",
+				"X-API-Key":     "key-123",
+				"User-Agent":    "Go-Test",
+			},
+			want: map[string]any{
+				"http.request.header.user-agent": "Go-Test",
+			},
+		},
+		{
 			name: "Excluded Headers",
 			headers: map[string]string{
 				"Authorization": "Bearer secret",
 				"X-API-Key":     "12345",
+				"X-Custom":      "hide-me",
 				"User-Agent":    "Go-Test",
 			},
-			excludeHeaders: []string{"Authorization", "x-api-key"},
+			excludeHeaders: []string{"Authorization", "x-api-key", "X-Custom"},
 			want: map[string]any{
 				"http.request.header.user-agent": "Go-Test",
 			},
-			// We need to check that excluded headers are NOT present
 		},
 	}
 
@@ -132,11 +144,10 @@ func TestRequestAttributes(t *testing.T) {
 				}
 			}
 
-			// Check excluded headers
-			for _, h := range tt.excludeHeaders {
+			// Check excluded headers (including sensitive defaults)
+			for _, h := range append(append([]string{}, defaultExcludedHeaders...), tt.excludeHeaders...) {
 				key := "http.request.header." + strings.ToLower(h)
-				_, exists := attrMap[key]
-				if exists {
+				if _, exists := attrMap[key]; exists {
 					t.Errorf("Header %s should be excluded", h)
 				}
 			}
@@ -154,6 +165,8 @@ func TestSplitHostPort(t *testing.T) {
 		{"example.com", "example.com", -1},
 		{"127.0.0.1:8080", "127.0.0.1", 8080},
 		{"[::1]:80", "::1", 80},
+		{"2001:db8::1", "2001:db8::1", -1},
+		{"::1", "::1", -1},
 		{":80", "", 80},
 		{"invalid", "invalid", -1},
 	}

@@ -4,98 +4,55 @@ import (
 	"testing"
 )
 
-func areEqual(t *testing.T, expected interface{}, actual interface{}) {
+func areEqual[T comparable](t *testing.T, expected, actual T) {
+	t.Helper()
 	if expected != actual {
-		t.Error("Expected:", expected, "Actual:", actual)
+		t.Errorf("Expected: %v, Actual: %v", expected, actual)
 	}
 }
 
-func Test_EncodeToString_With1000_ReturnsRS(t *testing.T) {
-	num := 1000
-	expected := "RS"
-
-	actual := EncodeToString(num)
-
-	areEqual(t, expected, actual)
+func Test_EncodeToString(t *testing.T) {
+	tests := []struct {
+		num  int
+		want string
+	}{
+		{0, "0"},
+		{10, "A"},
+		{35, "Z"},
+		{36, "10"},
+		{64, "1S"},
+		{1000, "RS"},
+		{-1000, "-RS"},
+	}
+	for _, tt := range tests {
+		areEqual(t, tt.want, EncodeToString(tt.num))
+	}
 }
 
-func Test_EncodeToString_With0_Returns0(t *testing.T) {
-	num := 0
-	expected := "0"
+func Test_Decode(t *testing.T) {
+	tests := []struct {
+		input string
+		want  int
+	}{
+		{"0", 0},
+		{"RS", 1000},
+		{"rs", 1000},
+		{"1S", 64},
+		{"1s", 64},
+		{"-RS", -1000},
+	}
+	for _, tt := range tests {
+		got, err := Decode(tt.input)
+		if err != nil {
+			t.Errorf("Decode(%q) unexpected error: %v", tt.input, err)
+		}
+		areEqual(t, tt.want, got)
+		areEqual(t, tt.want, DecodeToInt(tt.input))
+	}
 
-	actual := EncodeToString(num)
-
-	areEqual(t, expected, actual)
-}
-
-func Test_EncodeToString_With10_ReturnsA(t *testing.T) {
-	num := 10
-	expected := "A"
-
-	actual := EncodeToString(num)
-
-	areEqual(t, expected, actual)
-}
-
-func Test_EncodeToString_With35_ReturnsZ(t *testing.T) {
-	num := 35
-	expected := "Z"
-
-	actual := EncodeToString(num)
-
-	areEqual(t, expected, actual)
-}
-
-func Test_EncodeToString_With36_Returns10(t *testing.T) {
-	num := 36
-	expected := "10"
-
-	actual := EncodeToString(num)
-
-	areEqual(t, expected, actual)
-}
-
-func Test_EncodeToString_With64_Returns1S(t *testing.T) {
-	num := 64
-	expected := "1S"
-
-	actual := EncodeToString(num)
-
-	areEqual(t, expected, actual)
-}
-
-func Test_DecodeToInt_WithRS_Returns1000(t *testing.T) {
-	base36 := "RS"
-	expected := 1000
-
-	actual := DecodeToInt(base36)
-
-	areEqual(t, expected, actual)
-}
-
-func Test_DecodeToInt_WithLowercaseRS_Returns1000(t *testing.T) {
-	base36 := "rs"
-	expected := 1000
-
-	actual := DecodeToInt(base36)
-
-	areEqual(t, expected, actual)
-}
-
-func Test_DecodeToInt_With1S_Returns64(t *testing.T) {
-	base36 := "1S"
-	expected := 64
-
-	actual := DecodeToInt(base36)
-
-	areEqual(t, expected, actual)
-}
-
-func Test_DecodeToInt_WithLowercase1S_Returns64(t *testing.T) {
-	base36 := "1s"
-	expected := 64
-
-	actual := DecodeToInt(base36)
-
-	areEqual(t, expected, actual)
+	for _, bad := range []string{"", "!", "٢", "ZZZZZZZZZZZZZZZZZZZZ"} {
+		if _, err := Decode(bad); err == nil {
+			t.Errorf("Decode(%q) expected error", bad)
+		}
+	}
 }
