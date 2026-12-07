@@ -1,24 +1,71 @@
 // Package proxy provides HTTP middleware for extracting client IP and scheme behind reverse proxies.
 //
-// Security note: Only enable these middlewares when the service sits behind a trusted
-// reverse proxy that strips or overwrites client-supplied forwarding headers.
+// Security note: Prefer GetRealIPFromTrusted and ForwardedHeadersFromTrusted with an explicit
+// list of trusted proxy CIDRs so that untrusted clients cannot spoof forwarding headers.
 package proxy
 
 import (
+	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
 const https = "https"
 
+func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
+	if len(trustedProxies) == 0 {
+		return false
+	}
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, prefix := range trustedProxies {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
 // GetRealIP inspects headersToCheck in order and sets r.RemoteAddr to the first valid
-// IP address found. Only use this behind a trusted reverse proxy that controls these headers.
+// IP address found. Only use this behind a trusted reverse proxy that controls these headers;
+// prefer GetRealIPFromTrusted to enforce a trusted proxy CIDR allowlist.
 func GetRealIP(headersToCheck ...string) func(http.Handler) http.Handler {
+	return getRealIP(nil, false, headersToCheck...)
+}
+
+// GetRealIPFromTrusted inspects headersToCheck in order and sets r.RemoteAddr to the first
+// valid IP address found, ONLY when the immediate peer (r.RemoteAddr) is within trustedProxies.
+// If trustedProxies is empty, forwarding headers are never trusted.
+func GetRealIPFromTrusted(
+	trustedProxies []netip.Prefix,
+	headersToCheck ...string,
+) func(http.Handler) http.Handler {
+	return getRealIP(slices.Clone(trustedProxies), true, headersToCheck...)
+}
+
+func getRealIP(
+	trustedProxies []netip.Prefix,
+	enforceTrusted bool,
+	headersToCheck ...string,
+) func(http.Handler) http.Handler {
+	headers := slices.Clone(headersToCheck)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				for _, headerName := range headersToCheck {
+				if enforceTrusted && !isTrustedPeer(r.RemoteAddr, trustedProxies) {
+					next.ServeHTTP(w, r)
+					return
+				}
+				for _, headerName := range headers {
 					val := strings.TrimSpace(r.Header.Get(headerName))
 					if val == "" {
 						continue
@@ -42,9 +89,27 @@ func GetRealIP(headersToCheck ...string) func(http.Handler) http.Handler {
 // r.URL.Scheme, r.URL.Host, and r.RemoteAddr accordingly.
 //
 // Set proxyCount to the number of trusted proxies in front of the service so that
-// spoofed values prepended by the caller are ignored. All X-Forwarded-For header
-// instances are combined to prevent multi-header spoofing.
+// spoofed values prepended by the caller are ignored. Prefer ForwardedHeadersFromTrusted
+// to also verify that the immediate peer belongs to a trusted proxy CIDR.
 func ForwardedHeaders(proxyCount int) func(http.Handler) http.Handler {
+	return forwardedHeaders(nil, false, proxyCount)
+}
+
+// ForwardedHeadersFromTrusted behaves like ForwardedHeaders, except X-Forwarded-For
+// and X-Forwarded-Proto are ONLY honored when the immediate peer (r.RemoteAddr) is
+// within trustedProxies. If trustedProxies is empty, forwarding headers are ignored.
+func ForwardedHeadersFromTrusted(
+	trustedProxies []netip.Prefix,
+	proxyCount int,
+) func(http.Handler) http.Handler {
+	return forwardedHeaders(slices.Clone(trustedProxies), true, proxyCount)
+}
+
+func forwardedHeaders(
+	trustedProxies []netip.Prefix,
+	enforceTrusted bool,
+	proxyCount int,
+) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
@@ -55,8 +120,8 @@ func ForwardedHeaders(proxyCount int) func(http.Handler) http.Handler {
 					r.URL.Scheme = https
 				}
 
-				// Skip if no trusted proxies are configured.
-				if proxyCount <= 0 {
+				// Skip if no trusted proxies are configured or peer is untrusted.
+				if proxyCount <= 0 || (enforceTrusted && !isTrustedPeer(r.RemoteAddr, trustedProxies)) {
 					next.ServeHTTP(w, r)
 					return
 				}

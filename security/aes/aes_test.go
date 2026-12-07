@@ -103,3 +103,28 @@ func Test_EncryptAndDecryptGCM(t *testing.T) {
 		t.Fatal("expected DecryptGCM to fail on short ciphertext")
 	}
 }
+
+func FuzzDecrypt(f *testing.F) {
+	key := bytes.Repeat([]byte{0x42}, 32)
+	valid, _ := Encrypt(key, []byte("seed plaintext"))
+	f.Add(valid)
+	f.Add([]byte{})
+	f.Add(make([]byte, 16))
+	f.Add(make([]byte, 32))
+
+	f.Fuzz(func(_ *testing.T, ciphertext []byte) {
+		_, _ = Decrypt(key, ciphertext)
+	})
+}
+
+func FuzzDecryptGCM(f *testing.F) {
+	key := bytes.Repeat([]byte{0x24}, 32)
+	valid, _ := EncryptGCM(key, []byte("seed plaintext"), []byte("aad"))
+	f.Add(valid, []byte("aad"))
+	f.Add([]byte{}, []byte{})
+	f.Add([]byte("short"), []byte("aad"))
+
+	f.Fuzz(func(_ *testing.T, ciphertext, aad []byte) {
+		_, _ = DecryptGCM(key, ciphertext, aad)
+	})
+}

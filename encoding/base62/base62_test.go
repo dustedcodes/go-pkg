@@ -49,3 +49,24 @@ func Test_Decode_InvalidInputs(t *testing.T) {
 		}
 	}
 }
+
+func FuzzDecode(f *testing.F) {
+	f.Add("0")
+	f.Add("G8")
+	f.Add("-G8")
+	f.Add("zzzzzzzzzzzzzzzzzzzz")
+	f.Add("")
+	f.Add("invalid!")
+
+	f.Fuzz(func(t *testing.T, s string) {
+		v, err := Decode(s)
+		if err != nil {
+			return
+		}
+		enc := EncodeToString(v)
+		v2, err := Decode(enc)
+		if err != nil || v2 != v {
+			t.Fatalf("round-trip failed: %q -> %d -> %q -> %d (err=%v)", s, v, enc, v2, err)
+		}
+	})
+}

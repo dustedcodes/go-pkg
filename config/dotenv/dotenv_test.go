@@ -74,3 +74,15 @@ func TestLoad_MalformedLineDoesNotLeakValue(t *testing.T) {
 		t.Errorf("error message leaked line content: %v", err)
 	}
 }
+
+func FuzzParseEnv(f *testing.F) {
+	f.Add([]byte("KEY=VALUE\n"))
+	f.Add([]byte("# comment\r\nexport FOO=\"bar baz\"\r\n"))
+	f.Add([]byte("=missing_key\n"))
+	f.Add([]byte("NO_EQUALS\n"))
+	f.Add([]byte("QUOTED=''\n"))
+
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		_, _ = parseEnv(data, ".env")
+	})
+}

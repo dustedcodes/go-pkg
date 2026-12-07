@@ -3,6 +3,7 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 )
 
@@ -44,5 +45,60 @@ func TestGetRealIP_ValidatesIP(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), req)
 	if gotRemoteAddr != "2001:db8::1" {
 		t.Errorf("RemoteAddr = %q, want 2001:db8::1", gotRemoteAddr)
+	}
+}
+
+func TestTrustedProxies_IgnoresUntrustedPeersAndHonorsTrustedCIDRs(t *testing.T) {
+	trusted := []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("fd00::/8"),
+	}
+
+	var gotAddr, gotScheme string
+	capture := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAddr = r.RemoteAddr
+		gotScheme = r.URL.Scheme
+		w.WriteHeader(http.StatusOK)
+	})
+
+	fwdMW := ForwardedHeadersFromTrusted(trusted, 1)(capture)
+
+	// Untrusted peer attempting to spoof X-Forwarded-For and X-Forwarded-Proto.
+	reqUntrusted := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	reqUntrusted.RemoteAddr = "198.51.100.7:12345"
+	reqUntrusted.Header.Set("X-Forwarded-For", "127.0.0.1")
+	reqUntrusted.Header.Set("X-Forwarded-Proto", "https")
+	fwdMW.ServeHTTP(httptest.NewRecorder(), reqUntrusted)
+	if gotAddr != "198.51.100.7:12345" || gotScheme != "http" {
+		t.Fatalf("untrusted peer was trusted: addr=%q scheme=%q", gotAddr, gotScheme)
+	}
+
+	// Trusted IPv4 proxy in 10.0.0.0/8.
+	reqTrustedV4 := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	reqTrustedV4.RemoteAddr = "10.1.2.3:443"
+	reqTrustedV4.Header.Set("X-Forwarded-For", "203.0.113.99")
+	reqTrustedV4.Header.Set("X-Forwarded-Proto", "https")
+	fwdMW.ServeHTTP(httptest.NewRecorder(), reqTrustedV4)
+	if gotAddr != "203.0.113.99" || gotScheme != "https" {
+		t.Fatalf("trusted IPv4 proxy not honored: addr=%q scheme=%q", gotAddr, gotScheme)
+	}
+
+	// Trusted IPv6 proxy in fd00::/8 with GetRealIPFromTrusted.
+	realIPMW := GetRealIPFromTrusted(trusted, "X-Real-IP")(capture)
+	reqTrustedV6 := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	reqTrustedV6.RemoteAddr = "[fd12:3456::1]:8080"
+	reqTrustedV6.Header.Set("X-Real-IP", "203.0.113.77")
+	realIPMW.ServeHTTP(httptest.NewRecorder(), reqTrustedV6)
+	if gotAddr != "203.0.113.77" {
+		t.Fatalf("trusted IPv6 proxy not honored: addr=%q", gotAddr)
+	}
+
+	// Untrusted peer with GetRealIPFromTrusted is ignored.
+	reqUntrustedReal := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	reqUntrustedReal.RemoteAddr = "198.51.100.8:5555"
+	reqUntrustedReal.Header.Set("X-Real-IP", "127.0.0.1")
+	realIPMW.ServeHTTP(httptest.NewRecorder(), reqUntrustedReal)
+	if gotAddr != "198.51.100.8:5555" {
+		t.Fatalf("untrusted peer X-Real-IP was honored: addr=%q", gotAddr)
 	}
 }

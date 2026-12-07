@@ -3,7 +3,9 @@
 package redirect
 
 import (
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -14,9 +16,38 @@ const (
 	httpProto  = "http"
 )
 
-func isHTTPS(r *http.Request) bool {
-	return strings.HasPrefix(r.Proto, "HTTP") &&
-		(r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), httpsProto))
+func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
+	if len(trustedProxies) == 0 {
+		return false
+	}
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, prefix := range trustedProxies {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHTTPS(r *http.Request, trustedProxies []netip.Prefix, enforceTrusted bool) bool {
+	if !strings.HasPrefix(r.Proto, "HTTP") {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	if enforceTrusted && !isTrustedPeer(r.RemoteAddr, trustedProxies) {
+		return false
+	}
+	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), httpsProto)
 }
 
 func redirectStatus(method string) int {
@@ -26,10 +57,15 @@ func redirectStatus(method string) int {
 	return http.StatusPermanentRedirect
 }
 
-func safeFullURL(r *http.Request, host, desiredScheme string) string {
+func safeFullURL(
+	r *http.Request,
+	host, desiredScheme string,
+	trustedProxies []netip.Prefix,
+	enforceTrusted bool,
+) string {
 	scheme := desiredScheme
 	if scheme == "" {
-		if isHTTPS(r) {
+		if isHTTPS(r, trustedProxies, enforceTrusted) {
 			scheme = httpsProto
 		} else {
 			scheme = httpProto
@@ -52,15 +88,37 @@ func safeFullURL(r *http.Request, host, desiredScheme string) string {
 }
 
 // ForceHTTPS redirects matching HTTP requests to HTTPS for allowlisted hosts.
+// Prefer ForceHTTPSFromTrusted when untrusted clients can reach the service directly
+// so that spoofed X-Forwarded-Proto headers cannot bypass HTTPS enforcement.
 func ForceHTTPS(
 	enable bool,
 	hosts ...string,
 ) func(http.Handler) http.Handler {
+	return forceHTTPS(enable, nil, false, hosts...)
+}
+
+// ForceHTTPSFromTrusted redirects matching HTTP requests to HTTPS for allowlisted hosts,
+// honoring X-Forwarded-Proto ONLY when the immediate peer (r.RemoteAddr) is within trustedProxies.
+func ForceHTTPSFromTrusted(
+	enable bool,
+	trustedProxies []netip.Prefix,
+	hosts ...string,
+) func(http.Handler) http.Handler {
+	return forceHTTPS(enable, slices.Clone(trustedProxies), true, hosts...)
+}
+
+func forceHTTPS(
+	enable bool,
+	trustedProxies []netip.Prefix,
+	enforceTrusted bool,
+	hosts ...string,
+) func(http.Handler) http.Handler {
+	allowHosts := slices.Clone(hosts)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				if enable && slices.Contains(hosts, r.Host) && !isHTTPS(r) {
-					target := safeFullURL(r, r.Host, httpsProto)
+				if enable && slices.Contains(allowHosts, r.Host) && !isHTTPS(r, trustedProxies, enforceTrusted) {
+					target := safeFullURL(r, r.Host, httpsProto, trustedProxies, enforceTrusted)
 					//nolint:gosec // r.Host is explicitly validated against the allowlisted hosts slice.
 					http.Redirect(w, r, target, redirectStatus(r.Method))
 					return
@@ -100,12 +158,31 @@ func Hosts(
 	hosts map[string]string,
 	enable bool,
 ) func(http.Handler) http.Handler {
+	return redirectHosts(hosts, enable, nil, false)
+}
+
+// HostsFromTrusted behaves like Hosts, honoring X-Forwarded-Proto ONLY when the immediate
+// peer (r.RemoteAddr) is within trustedProxies.
+func HostsFromTrusted(
+	hosts map[string]string,
+	enable bool,
+	trustedProxies []netip.Prefix,
+) func(http.Handler) http.Handler {
+	return redirectHosts(hosts, enable, slices.Clone(trustedProxies), true)
+}
+
+func redirectHosts(
+	hosts map[string]string,
+	enable bool,
+	trustedProxies []netip.Prefix,
+	enforceTrusted bool,
+) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				if enable {
 					if dest, ok := hosts[r.Host]; ok {
-						target := safeFullURL(r, dest, "")
+						target := safeFullURL(r, dest, "", trustedProxies, enforceTrusted)
 						//nolint:gosec // dest comes from the caller-configured canonical host redirect map.
 						http.Redirect(w, r, target, redirectStatus(r.Method))
 						return

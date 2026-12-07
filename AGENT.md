@@ -1,0 +1,125 @@
+# AGENT.md
+
+Default context, guiding principles, and engineering standards for agentic work on `github.com/dustedcodes/go-pkg`.
+
+---
+
+## 1. Repository Overview
+
+`go-pkg` is a reusable Go library monorepo providing foundational packages for web services and applications at Dusted Codes.
+
+- **Module**: `github.com/dustedcodes/go-pkg`
+- **Go version**: `1.27.4` (defined in `go.mod`)
+- **Default branch**: `master`
+- **Dependency philosophy**: Keep third-party dependencies minimal and up to date. Prefer the Go standard library (`crypto/pbkdf2`, `crypto/subtle`, `net/netip`, `os.OpenInRoot`, `slices`, `maps`, `cmp`, `log/slog`, etc.) over adding new external modules.
+
+---
+
+## 2. Core Guiding Principles
+
+Every change — new package, refactor, bug fix, or API addition — must follow two primary principles:
+
+### A. Security First
+
+Assume all external input (HTTP requests, headers, paths, query strings, multipart uploads, tokens, ciphertexts, password hashes, `.env` files) is untrusted and potentially adversarial.
+
+- **Fail closed by default**: Empty allowlists deny traffic (`firewall.RestrictByIP`); unknown key IDs, expired tokens, and invalid signatures are rejected; untrusted peers cannot spoof proxy headers.
+- **No secrets in logs or errors**: Redact sensitive headers (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`) and omit URL query strings by default; never echo raw `.env` lines, credentials, or password hashes into error messages.
+- **Modern cryptography & constant-time checks**:
+  - Prefer authenticated encryption (**AES-GCM AEAD**) over unauthenticated modes (`AES-CBC`).
+  - Use `crypto/subtle.ConstantTimeCompare` and `crypto/hmac.Equal` for all secret/MAC comparisons — never hand-roll equality loops.
+  - Use strong memory-hard password hashing (**Argon2id**) with bounded parameter validation to prevent CPU/memory DoS from crafted stored hashes.
+  - Use `base64.RawURLEncoding.Strict()` when decoding security tokens to prevent trailing-bit malleability.
+- **No panics or unbounded allocations on untrusted input**: Validate lengths, bounds, and divisors before slicing, allocating, or invoking crypto/parser primitives; stream large I/O (e.g., `io.Copy` for file hashing) instead of loading entire payloads into memory.
+- **Prevent path traversal and open redirects**: Confine filesystem reads with `os.OpenInRoot` / `os.Root`; construct redirects with `url.URL` or normalized relative paths (collapsing leading `//`) rather than interpolating raw `r.Host` or `r.RequestURI`.
+
+### B. Misuse-Resistant Interfaces (Make Mistakes Impossible)
+
+Design APIs so that the **safest path is the easiest and default path**, and dangerous mistakes are either prevented at compile time or require explicit, self-documenting opt-in.
+
+- **Safe defaults, explicit opt-in for risk**: Sensitive data stays redacted unless the caller explicitly enables it (e.g., `httplogger.Config.IncludeQuery`); proxy forwarding headers require explicit trusted proxy CIDRs (`[]netip.Prefix`) in `*FromTrusted` constructors.
+- **Strong types over raw strings**: Use `netip.Prefix`, `time.Duration`, `slog.Leveler`, and typed option structs (`headers.SecurityOptions`, `token.LegacyKeys`) instead of loosely typed strings or `any`.
+- **Return errors in new constructors and decoders**: Avoid `panic` in library code (existing legacy constructors that panic are kept only for backwards compatibility; prefer error-returning variants like `token.NewGCMGenerator`, `base62.Decode`).
+- **Defensive ownership**: Clone caller-provided slices/maps (especially cryptographic keys and allowlists) on construction so caller mutation cannot corrupt internal state, and never mutate caller backing arrays (e.g., `pkcs7.Pad`).
+- **Design for rotation and migration**: Version wire formats (`v2.<kid>.<payload>`) and support upgrade signaling (`needsUpgrade` in `security/pwd`, `LegacyKeys` in `security/token`) so consumers can rotate keys or algorithms with zero downtime.
+
+---
+
+## 3. Repository Layout & Package Invariants
+
+| Directory | Purpose | Key Invariants (Do Not Regress) |
+|---|---|---|
+| `config/dotenv` | `.env` loader | Ignores `#` comments/blank lines, handles CRLF and quotes, does not overwrite pre-existing env vars, never echoes raw lines in parse errors. |
+| `config/env`, `config/parse` | Typed env/string getters | Clean fallbacks; keep zero external dependencies. |
+| `encoding/base36`, `encoding/base62` | Integer encoders/decoders | Exact integer arithmetic (no `float64` `math.Pow`), strict ASCII validation, overflow detection, safe negative handling. |
+| `http/atom`, `http/rss`, `http/sitemap` | XML feed & sitemap builders | `URLSet.XMLName` must be `xml.Name`; guard `nil` `*time.Location`; optional attributes use `,omitempty`. |
+| `http/htmlview` | HTML template rendering | Buffer rendered output in memory before calling `w.WriteHeader`; set `Content-Type: text/html; charset=utf-8`; return error on missing template key. |
+| `http/route` | Path routing (`ShiftPath`) | Always `path.Clean("/" + p)` before splitting; handle empty string without panicking. |
+| `http/webfile` | Uploaded `multipart.File` helpers | Sniff bytes via `http.DetectContentType(buff[:n])` before trusting filename extensions; stream `Hash` via `io.Copy`; always seek back to `io.SeekStart`. |
+| `http/middleware/assets` | CSS/JS bundler & static server | Protect `devMode` reloads with `sync.RWMutex`; serve static files via `os.OpenInRoot` + `http.ServeContent`; never panic on client write errors; use `minify/v2` and SHA-256 cache busting. |
+| `http/middleware/firewall` | Body limits & IP allowlist | Fail closed on empty allowlist; parse IPv4 & IPv6 via `net.SplitHostPort` + `netip.ParseAddr` (unmapped). |
+| `http/middleware/headers` | Security response headers | Omit `Strict-Transport-Security` when `HSTSMaxAge <= 0`; support CSP/Permissions/COOP via `SecurityWithOptions`. |
+| `http/middleware/healthz` | Liveness probe (`/ping`) | Handle `GET` and `HEAD` only; omit body on `HEAD`. |
+| `http/middleware/mware` | Middleware composition | Skip `nil` entries; outermost middleware executes first. |
+| `http/middleware/proxy` | Reverse proxy headers | Combine all `r.Header.Values("X-Forwarded-For")` headers; validate IPs via `netip.ParseAddr`; prefer `*FromTrusted` with `[]netip.Prefix`. |
+| `http/middleware/recoverer` | Panic recovery | Always re-panic `http.ErrAbortHandler`; guard `nil` `RecoverFunc`. |
+| `http/middleware/redirect` | HTTPS, host, trailing slash | Relative redirects in `TrailingSlash` collapsing leading `//`; build absolute URLs via `url.URL` (never raw `r.RequestURI`); `308` for non-GET/HEAD; prefer `*FromTrusted`. |
+| `logging/handlers/prettylog` | Dev console `slog.Handler` | Default writer to `os.Stdout`; synchronize `h.writer` writes under mutex; preserve `outputEmptyAttrs` in `WithAttrs`/`WithGroup`; only suppress top-level defaults (`len(groups) == 0`). |
+| `logging/handlers/stackdriver` | GCP Cloud Logging handler/MW | Guard `nil` options; safe `slog.Level` type assertion (never panic on user `"level"` attrs); check `len(groups) == 0`; strip query strings from `requestUrl`; sanitize `X-Request-ID`. |
+| `logging/middlewares/httplogger` | OTel HTTP request logger | Exclude sensitive headers by default (precomputed map); `IncludeQuery` off by default; quote-aware RFC 7239 `ParseForwarded`; support bare IPv6 in `splitHostPort`; sanitize `X-Request-ID`. |
+| `logging/slogctx` | Context logger helpers | Return `slog.Default()` when context is `nil`, missing, or stores a `nil` `*slog.Logger`. |
+| `security/aes` | AES-GCM & legacy AES-CBC | Prefer `EncryptGCM`/`DecryptGCM`; `Decrypt` validates minimum length & block alignment without panicking. |
+| `security/compare`, `security/sig` | Constant-time compare & HMAC | Always backed by `crypto/subtle.ConstantTimeCompare` / `crypto/hmac.Equal`. |
+| `security/pkcs7` | PKCS#7 padding | Constant-time `Unpad`; reject `padLen == 0` or `padLen > blockSize`; enforce `1 <= blockSize <= 255`; `Pad` allocates a fresh slice. |
+| `security/pwd` | Password hashing & policy | Argon2id default (`argon2id/65536/3/2/32`), bounded legacy PBKDF2 support via stdlib `crypto/pbkdf2`, rune-based `LengthCheck`, exported `ValidateFunc`. |
+| `security/rng` | CSPRNG byte helper | Backed by `crypto/rand`; reject negative lengths. |
+| `security/token` | Expiring encrypted tokens | `v2` AES-GCM with `kid` key rotation and AAD binding `"v2.<kid>.<kind>"`; optional `LegacyKeys` for `v1` migration; strict base64 decoding; reject `.` in `kind` and `keyID`. |
+| `utils/*` | Small generic helpers | Use stdlib generics (`slices`, `maps`, `cmp.Ordered`); test helpers must call `t.Helper()`. |
+
+---
+
+## 4. Coding, Linting & Concurrency Standards
+
+- **Modern Go idioms**: Use `any` (not `interface{}`), `slices`/`maps`/`cmp`, `strings.SplitSeq`, `WaitGroup.Go`, `slog.DiscardHandler`, and `for range N` where appropriate.
+- **Linter**: `golangci-lint` **v2** configured via `.golangci.yml` (`version: "2"`).
+  - Enabled linters include `gosec` (audit mode), `govet` (all except `fieldalignment`), `errcheck` (`check-type-assertions` + `check-blank`), `errorlint`, `forcetypeassert`, `modernize`, `gocritic`, `revive`, `sloglint`, `spancheck`, `thelper`, `nolintlint`.
+  - Formatters: `gofumpt` and `goimports` via `golangci-lint fmt`.
+  - Any `//nolint` directive must have no space before `nolint`, specify the exact linter name(s), and include a clear justification comment (e.g., `//nolint:gosec // reason`).
+- **Concurrency**: All HTTP middlewares and `slog.Handler` implementations must be goroutine-safe and verified under `go test -race`.
+- **Documentation**: Every package must have a package doc comment and every exported type, function, method, and constant must have a godoc comment. Keep `README.md` and `SECURITY.md` updated when adding or changing public APIs or defaults.
+
+---
+
+## 5. Verification & Testing Requirements
+
+Run the full check suite before concluding any code change:
+
+```bash
+./build.sh
+```
+
+Which executes:
+```bash
+go mod tidy
+go build ./...
+go vet ./...
+go test -race -count=1 ./...
+golangci-lint fmt --diff
+golangci-lint run ./...
+```
+
+Testing expectations:
+- **Every package must have tests** covering happy paths, error/malformed inputs, security boundaries (e.g., spoofing, tampering, open redirect, nil inputs), and concurrency where applicable.
+- **Test helpers must call `t.Helper()`**.
+- **Fuzz testing**: Parsers and cryptographic verification paths must maintain native `Fuzz*` targets (`security/pkcs7`, `security/aes`, `security/token`, `encoding/base62`, `logging/middlewares/httplogger`, `config/dotenv`). Run modified fuzz targets with `go test -fuzz=<Target> -fuzztime=2s <pkg>`.
+
+---
+
+## 6. CI/CD & Supply-Chain Rules
+
+- **GitHub Actions** (`.github/workflows/build.yml`):
+  - Keep top-level `permissions: contents: read` and `persist-credentials: false` on checkout steps.
+  - **SHA-pin all GitHub Actions** to exact commit SHAs with trailing version comments (e.g., `# v7`) so Dependabot can update them safely.
+  - Pin `golangci-lint-action` to an explicit minor version (avoid `version: latest`).
+  - Maintain `Build & Test` (`-race`), `Lint & Format`, and `Vulnerability Check` (`govulncheck`) jobs.
+- **Dependabot** (`.github/dependabot.yml`): Keep weekly updates active for both `gomod` and `github-actions`.

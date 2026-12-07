@@ -132,3 +132,14 @@ func TestParseForwarded(t *testing.T) {
 		})
 	}
 }
+
+func FuzzParseForwarded(f *testing.F) {
+	f.Add("")
+	f.Add("for=192.0.2.60;proto=http;by=203.0.113.43")
+	f.Add(`for="[2001:db8:cafe::17]:4711";host="a;b,c";proto=https`)
+	f.Add(`for="unterminated\"quote;proto=http`)
+
+	f.Fuzz(func(_ *testing.T, header string) {
+		_ = ParseForwarded(header)
+	})
+}

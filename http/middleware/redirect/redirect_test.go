@@ -3,6 +3,7 @@ package redirect
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 )
 
@@ -68,5 +69,45 @@ func TestForceHTTPS_AndHosts(t *testing.T) {
 	}
 	if loc := rec2.Header().Get("Location"); loc != "https://example.com/about" {
 		t.Fatalf("Location = %q", loc)
+	}
+}
+
+func TestForceHTTPSFromTrusted_BlocksSpoofedForwardedProto(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	h := ForceHTTPSFromTrusted(true, trusted, "example.com")(ok)
+
+	// Untrusted client sends spoofed X-Forwarded-Proto: https -> must STILL redirect to HTTPS.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/secret", nil)
+	req.RemoteAddr = "198.51.100.9:54321"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMovedPermanently {
+		t.Fatalf("untrusted peer bypassed ForceHTTPS: status=%d, want 301", rec.Code)
+	}
+
+	// Trusted proxy sends X-Forwarded-Proto: https -> allowed through.
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodGet, "http://example.com/secret", nil)
+	req2.RemoteAddr = "10.0.0.5:443"
+	req2.Header.Set("X-Forwarded-Proto", "https")
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("trusted proxy was redirected: status=%d, want 200", rec2.Code)
+	}
+
+	// HostsFromTrusted ignores spoofed X-Forwarded-Proto from untrusted peer.
+	hostsMW := HostsFromTrusted(map[string]string{"www.example.com": "example.com"}, true, trusted)(ok)
+	rec3 := httptest.NewRecorder()
+	req3 := httptest.NewRequest(http.MethodGet, "http://www.example.com/page", nil)
+	req3.RemoteAddr = "198.51.100.9:54321"
+	req3.Header.Set("X-Forwarded-Proto", "https")
+	hostsMW.ServeHTTP(rec3, req3)
+	if loc := rec3.Header().Get("Location"); loc != "http://example.com/page" {
+		t.Fatalf("HostsFromTrusted trusted spoofed proto: Location=%q", loc)
 	}
 }

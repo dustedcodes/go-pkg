@@ -88,3 +88,30 @@ func TestUnpad_MalformedPaddingDoesNotPanic(t *testing.T) {
 		t.Errorf("expected ErrInvalidPadding, got %v", err)
 	}
 }
+
+func FuzzUnpad(f *testing.F) {
+	f.Add([]byte("hello world"), 16)
+	f.Add(bytes.Repeat([]byte{0}, 16), 16)
+	f.Add(bytes.Repeat([]byte{255}, 16), 16)
+	f.Add([]byte{}, 16)
+
+	f.Fuzz(func(t *testing.T, data []byte, blockSize int) {
+		// Unpad must never panic on arbitrary input.
+		_, _ = Unpad(data, blockSize)
+
+		// Valid block sizes must satisfy Pad -> Unpad round-trip.
+		if blockSize >= 1 && blockSize <= 255 {
+			padded, err := Pad(data, blockSize)
+			if err != nil {
+				t.Fatalf("Pad failed for valid blockSize %d: %v", blockSize, err)
+			}
+			unpadded, err := Unpad(padded, blockSize)
+			if err != nil {
+				t.Fatalf("Unpad failed on Pad output (blockSize %d): %v", blockSize, err)
+			}
+			if !bytes.Equal(unpadded, data) {
+				t.Fatalf("round-trip mismatch for blockSize %d", blockSize)
+			}
+		}
+	})
+}

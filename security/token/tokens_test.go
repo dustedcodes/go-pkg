@@ -1,6 +1,8 @@
 package token
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,14 +89,132 @@ func Test_Validate_FailureCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
-	if _, _, err := v.Validate("session", expiredTok); err == nil {
+	if _, _, valErr := v.Validate("session", expiredTok); valErr == nil {
 		t.Error("expected error for expired token")
 	}
 
 	// Empty and malformed tokens
 	for _, bad := range []string{"", "nodot", "!!!.!!!"} {
-		if _, _, err := v.Validate("session", bad); err == nil {
+		if _, _, valErr := v.Validate("session", bad); valErr == nil {
 			t.Errorf("expected error for malformed token %q", bad)
 		}
 	}
+}
+
+func Test_GCM_KeyRotationAndLegacyMigration(t *testing.T) {
+	key1 := bytes.Repeat([]byte{0x11}, 32)
+	key2 := bytes.Repeat([]byte{0x22}, 32)
+	legacyEnc, legacySig := testKeys()
+
+	genV1 := NewGenerator(legacyEnc, legacySig)
+	genK1, err := NewGCMGenerator("k1", key1)
+	if err != nil {
+		t.Fatalf("NewGCMGenerator(k1) failed: %v", err)
+	}
+	genK2, err := NewGCMGenerator("k2", key2)
+	if err != nil {
+		t.Fatalf("NewGCMGenerator(k2) failed: %v", err)
+	}
+
+	// Validator supports rotated keys k1 + k2 AND legacy v1 tokens during migration.
+	validator, err := NewGCMValidator(
+		map[string][]byte{"k1": key1, "k2": key2},
+		LegacyKeys{EncryptionKey: legacyEnc, SigningKey: legacySig},
+	)
+	if err != nil {
+		t.Fatalf("NewGCMValidator failed: %v", err)
+	}
+
+	tokV1, err := genV1.Generate("session", []byte("legacy-user"), time.Minute)
+	if err != nil {
+		t.Fatalf("v1 Generate failed: %v", err)
+	}
+	tokK1, err := genK1.Generate("session", []byte("user-k1"), time.Minute)
+	if err != nil {
+		t.Fatalf("k1 Generate failed: %v", err)
+	}
+	tokK2, err := genK2.Generate("session", []byte("user-k2"), time.Minute)
+	if err != nil {
+		t.Fatalf("k2 Generate failed: %v", err)
+	}
+
+	if !strings.HasPrefix(tokK1, "v2.k1.") || !strings.HasPrefix(tokK2, "v2.k2.") {
+		t.Fatalf("unexpected v2 prefixes: %q, %q", tokK1, tokK2)
+	}
+
+	for _, tc := range []struct {
+		name string
+		tok  string
+		want string
+	}{
+		{"v1 legacy", tokV1, "legacy-user"},
+		{"v2 k1", tokK1, "user-k1"},
+		{"v2 k2", tokK2, "user-k2"},
+	} {
+		got, _, valErr := validator.Validate("session", tc.tok)
+		if valErr != nil {
+			t.Fatalf("%s Validate failed: %v", tc.name, valErr)
+		}
+		if string(got) != tc.want {
+			t.Errorf("%s got %q, want %q", tc.name, string(got), tc.want)
+		}
+	}
+
+	// Wrong kind fails GCM AAD verification.
+	if _, _, valErr := validator.Validate("reset", tokK2); valErr == nil {
+		t.Error("expected error when validating v2 token with wrong kind")
+	}
+
+	// Swapping key ID in header fails GCM AAD verification even when both keys exist.
+	swappedKID := strings.Replace(tokK2, "v2.k2.", "v2.k1.", 1)
+	if _, _, valErr := validator.Validate("session", swappedKID); valErr == nil {
+		t.Error("expected error when swapping key ID")
+	}
+
+	// Unknown key ID fails.
+	unknownKID := strings.Replace(tokK2, "v2.k2.", "v2.k999.", 1)
+	if _, _, valErr := validator.Validate("session", unknownKID); valErr == nil {
+		t.Error("expected error for unknown key ID")
+	}
+
+	// Expired v2 token fails.
+	expiredV2, err := genK2.Generate("session", []byte("old"), -time.Second)
+	if err != nil {
+		t.Fatalf("expired Generate failed: %v", err)
+	}
+	if _, _, valErr := validator.Validate("session", expiredV2); valErr == nil {
+		t.Error("expected error for expired v2 token")
+	}
+
+	// GCM-only validator rejects legacy v1 tokens.
+	strictV2, err := NewGCMValidator(map[string][]byte{"k2": key2})
+	if err != nil {
+		t.Fatalf("strict NewGCMValidator failed: %v", err)
+	}
+	if _, _, valErr := strictV2.Validate("session", tokV1); valErr == nil {
+		t.Error("expected strict v2 validator to reject v1 token")
+	}
+}
+
+func FuzzValidate(f *testing.F) {
+	key := bytes.Repeat([]byte{0x33}, 32)
+	legacyEnc, legacySig := testKeys()
+	genV1 := NewGenerator(legacyEnc, legacySig)
+	genV2, _ := NewGCMGenerator("k1", key)
+	v, _ := NewGCMValidator(
+		map[string][]byte{"k1": key},
+		LegacyKeys{EncryptionKey: legacyEnc, SigningKey: legacySig},
+	)
+
+	tokV1, _ := genV1.Generate("session", []byte("hello"), time.Hour)
+	tokV2, _ := genV2.Generate("session", []byte("hello"), time.Hour)
+	f.Add("session", tokV1)
+	f.Add("session", tokV2)
+	f.Add("session", "")
+	f.Add("session", "v2.k1.notbase64!!!")
+	f.Add("bad.kind", tokV2)
+
+	f.Fuzz(func(_ *testing.T, kind, tok string) {
+		_, _, _ = v.Validate(kind, tok)
+	})
 }
