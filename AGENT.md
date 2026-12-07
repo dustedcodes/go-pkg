@@ -115,11 +115,44 @@ Testing expectations:
 
 ---
 
-## 6. CI/CD & Supply-Chain Rules
+## 6. Commit Messages & Automated Releases
+
+**All commit messages MUST adhere strictly to [Conventional Commits v1.0.0](https://www.conventionalcommits.org/).**
+
+Format:
+```text
+<type>[optional scope][!]: <short imperative description>
+
+[optional body]
+
+[optional footer(s), e.g. BREAKING CHANGE: <description>]
+```
+
+Allowed types and their automated SemVer release impact:
+
+| Type | SemVer Bump | Purpose |
+|---|---|---|
+| `feat` | **minor** (`0.X.0`) | New exported capability or feature |
+| `fix` | **patch** (`0.0.X`) | Bug fix |
+| `security` | **patch** (`0.0.X`) | Security hardening or vulnerability fix |
+| `perf` | **patch** (`0.0.X`) | Performance improvement |
+| `revert` | **patch** (`0.0.X`) | Revert of a previous commit |
+| `feat!` / `fix!` / `BREAKING CHANGE:` | **major** (`X.0.0`) | Breaking public API change |
+| `docs`, `refactor`, `test`, `ci`, `build`, `chore`, `style` | *(none)* | Non-release maintenance (unless marked breaking with `!`) |
+
+Release & Go module rules:
+- Every push/merge to `master` automatically runs the `release` job in `.github/workflows/build.yml` (after `Build & Test`, `Lint & Format`, and `Vulnerability Check` pass).
+- `semantic-release` (configured in `.releaserc.json`) determines the next SemVer version from Conventional Commits since the previous tag, updates `RELEASE_NOTES.md`, commits `RELEASE_NOTES.md` with `[skip ci]`, creates a `vX.Y.Z` Git tag, and publishes a GitHub Release.
+- **Go major version rule**: Once the module is on `v1+`, any breaking change (`!` or `BREAKING CHANGE:`) that cuts `v2.0.0+` also requires updating the module path in `go.mod` and internal imports to `/v2` per Go module semantics.
+- Pull requests are validated in CI (`Commit Conventions` job) so non-conventional commit messages are rejected before merge.
+
+---
+
+## 7. CI/CD & Supply-Chain Rules
 
 - **GitHub Actions** (`.github/workflows/build.yml`):
-  - Keep top-level `permissions: contents: read` and `persist-credentials: false` on checkout steps.
+  - Keep top-level `permissions: contents: read` and `persist-credentials: false` on checkout steps; grant `contents: write` only on the `release` job.
   - **SHA-pin all GitHub Actions** to exact commit SHAs with trailing version comments (e.g., `# v7`) so Dependabot can update them safely.
-  - Pin `golangci-lint-action` to an explicit minor version (avoid `version: latest`).
-  - Maintain `Build & Test` (`-race`), `Lint & Format`, and `Vulnerability Check` (`govulncheck`) jobs.
+  - Pin `golangci-lint-action` to an explicit minor version (avoid `version: latest`) and pin `semantic-release` extra plugins to exact versions.
+  - Maintain `Build & Test` (`-race`), `Lint & Format`, `Vulnerability Check` (`govulncheck`), `Commit Conventions` (PRs), and `Release` (`master` pushes) jobs.
 - **Dependabot** (`.github/dependabot.yml`): Keep weekly updates active for both `gomod` and `github-actions`.
