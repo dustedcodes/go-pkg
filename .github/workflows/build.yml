@@ -82,20 +82,24 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Validate Conventional Commits
+      - name: Install Cocogitto
+        uses: cocogitto/cocogitto-action@52d0023b4396897f1815648e553db2ab8d782f3a # v4.2.0
+        with:
+          install-only: true
+      - name: Verify Conventional Commits
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          pattern='^(feat|fix|security|perf|refactor|docs|test|build|ci|chore|style|revert)(\([a-z0-9/_-]+\))?!?: .+'
           failed=0
-          while IFS= read -r subject; do
-            if ! [[ "$subject" =~ $pattern ]]; then
-              echo "::error::Commit does not follow Conventional Commits: $subject"
+          while IFS= read -r sha; do
+            msg="$(git log -1 --format=%B "$sha")"
+            if ! cog verify "$msg"; then
+              echo "::error::Commit $sha does not follow Conventional Commits"
               failed=1
             fi
-          done < <(git log --no-merges --format=%s "${BASE_SHA}..${HEAD_SHA}")
+          done < <(git log --no-merges --format=%H "${BASE_SHA}..${HEAD_SHA}")
           exit "$failed"
 
   release:
@@ -105,20 +109,27 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      issues: write
-      pull-requests: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          persist-credentials: false
-      - name: Semantic Release
-        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+      - name: Install Cocogitto
+        uses: cocogitto/cocogitto-action@52d0023b4396897f1815648e553db2ab8d782f3a # v4.2.0
         with:
-          extra_plugins: |
-            conventional-changelog-conventionalcommits@9.3.1
-            @semantic-release/changelog@7.0.0
-            @semantic-release/git@11.0.1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          install-only: true
+          git-user: 'github-actions[bot]'
+          git-user-email: 'github-actions[bot]@users.noreply.github.com'
+      - name: Bump version, update RELEASE_NOTES.md, and push tag
+        run: |
+          set -euo pipefail
+          if ! NEXT_VERSION="$(cog bump --auto --dry-run 2>&1)"; then
+            echo "No release needed: ${NEXT_VERSION}"
+            exit 0
+          fi
+
+          cog bump --auto --skip-ci
+          TAG="$(git describe --tags --exact-match HEAD)"
+
+          git push origin master
+          git push origin "${TAG}"

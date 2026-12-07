@@ -142,17 +142,17 @@ Allowed types and their automated SemVer release impact:
 
 Release & Go module rules:
 - Every push/merge to `master` automatically runs the `release` job in `.github/workflows/build.yml` (after `Build & Test`, `Lint & Format`, and `Vulnerability Check` pass).
-- `semantic-release` (configured in `.releaserc.json`) determines the next SemVer version from Conventional Commits since the previous tag, updates `RELEASE_NOTES.md`, commits `RELEASE_NOTES.md` with `[skip ci]`, creates a `vX.Y.Z` Git tag, and publishes a GitHub Release.
+- **Cocogitto** (configured in `cog.toml`) determines the next SemVer version from Conventional Commits since the previous tag, updates `RELEASE_NOTES.md`, creates a `[skip ci]` release commit and `vX.Y.Z` Git tag, and pushes both to `master`.
 - **Go major version rule**: Once the module is on `v1+`, any breaking change (`!` or `BREAKING CHANGE:`) that cuts `v2.0.0+` also requires updating the module path in `go.mod` and internal imports to `/v2` per Go module semantics.
-- Pull requests are validated in CI (`Commit Conventions` job) so non-conventional commit messages are rejected before merge.
+- Pull requests are validated in CI (`Commit Conventions` job) via `cog verify` against the exact rules in `cog.toml`. Locally, developers can also run `cog check` or install hooks with `cog install-hook commit-msg`.
 
 ---
 
 ## 7. CI/CD & Supply-Chain Rules
 
 - **GitHub Actions** (`.github/workflows/build.yml`):
-  - Keep top-level `permissions: contents: read` and `persist-credentials: false` on checkout steps; grant `contents: write` only on the `release` job.
-  - **SHA-pin all GitHub Actions** to exact commit SHAs with trailing version comments (e.g., `# v7`) so Dependabot can update them safely.
-  - Pin `golangci-lint-action` to an explicit minor version (avoid `version: latest`) and pin `semantic-release` extra plugins to exact versions.
-  - Maintain `Build & Test` (`-race`), `Lint & Format`, `Vulnerability Check` (`govulncheck`), `Commit Conventions` (PRs), and `Release` (`master` pushes) jobs.
+  - Keep top-level `permissions: contents: read` and `persist-credentials: false` on all read-only jobs; grant `contents: write` only on the `release` job.
+  - **SHA-pin all GitHub Actions** to exact commit SHAs with trailing version comments (e.g., `# v7`, `# v4.2.0`) so Dependabot can update them safely.
+  - Pin `golangci-lint-action` to an explicit minor version (avoid `version: latest`).
+  - Maintain `Build & Test` (`-race`), `Lint & Format`, `Vulnerability Check` (`govulncheck`), `Commit Conventions` (PRs via Cocogitto), and `Release` (`master` pushes via Cocogitto) jobs.
 - **Dependabot** (`.github/dependabot.yml`): Keep weekly updates active for both `gomod` and `github-actions`.
