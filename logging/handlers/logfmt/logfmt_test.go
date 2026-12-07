@@ -1,0 +1,373 @@
+package logfmt
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"testing/slogtest"
+	"time"
+
+	"go.opentelemetry.io/otel/trace"
+)
+
+func TestParseLevel(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    slog.Level
+		wantErr bool
+	}{
+		{name: "debug lower", input: "debug", want: slog.LevelDebug},
+		{name: "debug upper", input: "DEBUG", want: slog.LevelDebug},
+		{name: "info", input: "INFO", want: slog.LevelInfo},
+		{name: "warn", input: "warn", want: slog.LevelWarn},
+		{name: "warning alias", input: "WARNING", want: slog.LevelWarn},
+		{name: "warning mixed", input: "  Warning  ", want: slog.LevelWarn},
+		{name: "error", input: "error", want: slog.LevelError},
+		{name: "slog offset plus", input: "INFO+2", want: slog.Level(2)},
+		{name: "slog offset minus", input: "ERROR-1", want: slog.Level(7)},
+		{name: "integer negative", input: "-4", want: slog.LevelDebug},
+		{name: "integer positive", input: "10", want: slog.Level(10)},
+		{name: "empty", input: "", wantErr: true},
+		{name: "whitespace only", input: "   ", wantErr: true},
+		{name: "invalid", input: "VERBOSE", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseLevel(tt.input)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ParseLevel(%q) error = %v, wantErr %v", tt.input, err, tt.wantErr)
+			}
+			if !tt.wantErr && got != tt.want {
+				t.Errorf("ParseLevel(%q) = %v, want %v", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseLevelOrDefault(t *testing.T) {
+	if got := ParseLevelOrDefault("debug", slog.LevelInfo); got != slog.LevelDebug {
+		t.Errorf("got %v, want DEBUG", got)
+	}
+	if got := ParseLevelOrDefault("invalid", slog.LevelWarn); got != slog.LevelWarn {
+		t.Errorf("got %v, want WARN", got)
+	}
+	if got := ParseLevelOrDefault("", slog.LevelError); got != slog.LevelError {
+		t.Errorf("got %v, want ERROR", got)
+	}
+}
+
+func TestNewHandlerNilOptionsDefaults(t *testing.T) {
+	h := NewHandler(nil)
+	if h == nil {
+		t.Fatal("expected non-nil handler")
+	}
+	if h.Enabled(context.Background(), slog.LevelDebug) {
+		t.Error("expected DEBUG to be disabled by default")
+	}
+	if !h.Enabled(context.Background(), slog.LevelInfo) {
+		t.Error("expected INFO to be enabled by default")
+	}
+}
+
+func TestLogfmtProductionOutput(t *testing.T) {
+	var buf bytes.Buffer
+	h := NewHandler(&Options{
+		Writer:         &buf,
+		Level:          slog.LevelDebug,
+		ServiceName:    "orders-api",
+		ServiceVersion: "1.2.3",
+	})
+
+	// Emit a record with a non-UTC timestamp to verify UTC RFC3339Nano normalization.
+	loc := time.FixedZone("UTC+2", 2*3600)
+	ts := time.Date(2026, 12, 7, 18, 14, 59, 123456789, loc)
+	rec := slog.NewRecord(ts, slog.LevelInfo, "order created", 0)
+	rec.AddAttrs(slog.String("order.id", "ord_123"))
+
+	if err := h.Handle(context.Background(), rec); err != nil {
+		t.Fatalf("Handle failed: %v", err)
+	}
+
+	line := strings.TrimSpace(buf.String())
+	for _, want := range []string{
+		"time=2026-12-07T16:14:59.123456789Z",
+		"level=INFO",
+		`msg="order created"`,
+		"service.name=orders-api",
+		"service.version=1.2.3",
+		"order.id=ord_123",
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("log line %q missing %q", line, want)
+		}
+	}
+	if strings.Contains(line, "\033[") {
+		t.Errorf("production logfmt output must not contain ANSI escape codes: %q", line)
+	}
+}
+
+func TestTraceExtractionAndDeduplication(t *testing.T) {
+	traceID, err := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	if err != nil {
+		t.Fatalf("TraceIDFromHex: %v", err)
+	}
+	spanID, err := trace.SpanIDFromHex("00f067aa0ba902b7")
+	if err != nil {
+		t.Fatalf("SpanIDFromHex: %v", err)
+	}
+	spanCtx := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+	})
+	ctx := trace.ContextWithSpanContext(context.Background(), spanCtx)
+
+	t.Run("extracts trace_id and span_id automatically", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := NewLogger(&Options{Writer: &buf})
+		logger.InfoContext(ctx, "hello")
+
+		out := buf.String()
+		if !strings.Contains(out, "trace_id=4bf92f3577b34da6a3ce929d0e0e4736") {
+			t.Errorf("expected trace_id in %q", out)
+		}
+		if !strings.Contains(out, "span_id=00f067aa0ba902b7") {
+			t.Errorf("expected span_id in %q", out)
+		}
+	})
+
+	t.Run("disable trace skips extraction", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := NewLogger(&Options{Writer: &buf, DisableTrace: true})
+		logger.InfoContext(ctx, "hello")
+
+		out := buf.String()
+		if strings.Contains(out, "trace_id=") || strings.Contains(out, "span_id=") {
+			t.Errorf("expected no trace attributes when DisableTrace=true, got %q", out)
+		}
+	})
+
+	t.Run("does not duplicate trace_id attached via WithAttrs", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := NewLogger(&Options{Writer: &buf}).With(
+			slog.String("trace_id", traceID.String()),
+			slog.String("span_id", spanID.String()),
+		)
+		logger.InfoContext(ctx, "hello")
+
+		out := buf.String()
+		if count := strings.Count(out, "trace_id="); count != 1 {
+			t.Errorf("expected exactly 1 trace_id, got %d in %q", count, out)
+		}
+		if count := strings.Count(out, "span_id="); count != 1 {
+			t.Errorf("expected exactly 1 span_id, got %d in %q", count, out)
+		}
+	})
+
+	t.Run("does not duplicate trace_id passed directly on record", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := NewLogger(&Options{Writer: &buf})
+		logger.InfoContext(ctx, "hello", slog.String("trace_id", "custom"))
+
+		out := buf.String()
+		if count := strings.Count(out, "trace_id="); count != 1 {
+			t.Errorf("expected exactly 1 trace_id, got %d in %q", count, out)
+		}
+	})
+}
+
+func TestColorMode(t *testing.T) {
+	var buf bytes.Buffer
+	h := NewHandler(&Options{
+		Writer:      &buf,
+		Level:       slog.LevelDebug,
+		ServiceName: "demo",
+		Color:       true,
+	})
+
+	logger := slog.New(h).WithGroup("http").With(slog.String("method", "GET"))
+	logger.WarnContext(context.Background(), "slow request", slog.Int("status", 200))
+
+	out := buf.String()
+	if !strings.Contains(out, "\033[") {
+		t.Errorf("expected ANSI escape sequences in color mode: %q", out)
+	}
+	for _, want := range []string{"WARN", "slow request", "service.name=demo", "http.method=GET", "http.status=200"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("color output %q missing %q", out, want)
+		}
+	}
+	if strings.Contains(out, "time=") || strings.Contains(out, "level=") || strings.Contains(out, "msg=") {
+		t.Errorf("color output should not duplicate raw default keys: %q", out)
+	}
+}
+
+func TestColorModeReplaceAttrAndZeroTime(t *testing.T) {
+	var buf bytes.Buffer
+	h := NewHandler(&Options{
+		Writer: &buf,
+		Color:  true,
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == "secret" {
+				return slog.String("secret", "[REDACTED]")
+			}
+			return a
+		},
+	})
+
+	rec := slog.NewRecord(time.Time{}, slog.LevelError, "boom", 0)
+	rec.AddAttrs(slog.String("secret", "top-secret"))
+	if err := h.Handle(context.Background(), rec); err != nil {
+		t.Fatalf("Handle failed: %v", err)
+	}
+
+	out := buf.String()
+	if strings.Contains(out, "top-secret") {
+		t.Errorf("secret should have been redacted: %q", out)
+	}
+	if !strings.Contains(out, "secret=[REDACTED]") {
+		t.Errorf("expected redacted secret in %q", out)
+	}
+}
+
+func TestConcurrentWrites(t *testing.T) {
+	for _, color := range []bool{false, true} {
+		name := "plain"
+		if color {
+			name = "color"
+		}
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := NewLogger(&Options{
+				Writer: &buf,
+				Level:  slog.LevelDebug,
+				Color:  color,
+			})
+
+			var wg sync.WaitGroup
+			for i := range 16 {
+				wg.Go(func() {
+					child := logger.With(slog.Int("worker", i))
+					for j := range 25 {
+						child.InfoContext(context.Background(), "work", slog.Int("iter", j))
+					}
+				})
+			}
+			wg.Wait()
+
+			lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+			if len(lines) != 16*25 {
+				t.Errorf("got %d lines, want %d", len(lines), 16*25)
+			}
+		})
+	}
+}
+
+func TestSlogtestCompliance(t *testing.T) {
+	var buf bytes.Buffer
+	h := NewHandler(&Options{
+		Writer: &buf,
+		Level:  slog.LevelDebug,
+	})
+
+	results := func() []map[string]any {
+		var out []map[string]any
+		for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			out = append(out, parseLogfmtLine(t, line))
+		}
+		return out
+	}
+
+	if err := slogtest.TestHandler(h, results); err != nil {
+		t.Fatalf("slogtest.TestHandler failed: %v", err)
+	}
+}
+
+func parseLogfmtLine(t *testing.T, line string) map[string]any {
+	t.Helper()
+	m := make(map[string]any)
+	i := 0
+	for i < len(line) {
+		for i < len(line) && line[i] == ' ' {
+			i++
+		}
+		if i >= len(line) {
+			break
+		}
+		keyStart := i
+		for i < len(line) && line[i] != '=' {
+			i++
+		}
+		key := line[keyStart:i]
+		if i >= len(line) {
+			break
+		}
+		i++ // skip '='
+
+		var val string
+		if i < len(line) && line[i] == '"' {
+			valStart := i
+			i++
+			for i < len(line) {
+				if line[i] == '\\' && i+1 < len(line) {
+					i += 2
+					continue
+				}
+				if line[i] == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			unquoted, err := strconv.Unquote(line[valStart:i])
+			if err != nil {
+				t.Fatalf("failed to unquote value %q in line %q: %v", line[valStart:i], line, err)
+			}
+			val = unquoted
+		} else {
+			valStart := i
+			for i < len(line) && line[i] != ' ' {
+				i++
+			}
+			val = line[valStart:i]
+		}
+
+		// Expand dotted keys (e.g. a.b=c) into nested maps as expected by slogtest.
+		parts := strings.Split(key, ".")
+		curr := m
+		for _, p := range parts[:len(parts)-1] {
+			next, ok := curr[p].(map[string]any)
+			if !ok {
+				next = make(map[string]any)
+				curr[p] = next
+			}
+			curr = next
+		}
+		curr[parts[len(parts)-1]] = val
+	}
+	return m
+}
+
+func FuzzParseLevel(f *testing.F) {
+	f.Add("")
+	f.Add("debug")
+	f.Add("INFO")
+	f.Add("WARNING")
+	f.Add("ERROR+4")
+	f.Add("-4")
+	f.Add("unknown-level")
+
+	f.Fuzz(func(_ *testing.T, input string) {
+		_, _ = ParseLevel(input)
+		_ = ParseLevelOrDefault(input, slog.LevelInfo)
+	})
+}

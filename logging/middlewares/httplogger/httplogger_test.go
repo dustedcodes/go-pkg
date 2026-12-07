@@ -1,12 +1,19 @@
 package httplogger
 
 import (
+	"bytes"
 	"crypto/tls"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/dustedcodes/go-pkg/logging/handlers/logfmt"
+	"github.com/dustedcodes/go-pkg/logging/slogctx"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestRequestAttributes(t *testing.T) {
@@ -114,28 +121,19 @@ func TestRequestAttributes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest("GET", "/", nil)
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			for k, v := range tt.headers {
 				req.Header.Set(k, v)
 			}
 			req.RemoteAddr = tt.remoteAddr
 			if tt.tls {
-				req.TLS = &tls.ConnectionState{} // Dummy TLS state
-			}
-
-			// We need to mock TLS if needed, but httptest.NewRequest doesn't set it easily for non-TLS
-			// For the HTTPS test case, we can manually set req.TLS
-			if tt.tls {
-				// Just setting it to non-nil is enough for the logic
-				req.TLS = &tls.ConnectionState{} // Use correct type
+				req.TLS = &tls.ConnectionState{}
 			}
 
 			attrs := requestAttributes(req, tt.excludeHeaders)
-			attrMap := make(map[string]any)
-			for _, a := range attrs {
-				if kv, ok := a.(slog.Attr); ok {
-					attrMap[kv.Key] = kv.Value.Any()
-				}
+			attrMap := make(map[string]any, len(attrs))
+			for _, kv := range attrs {
+				attrMap[kv.Key] = kv.Value.Any()
 			}
 
 			for k, v := range tt.want {
@@ -144,7 +142,7 @@ func TestRequestAttributes(t *testing.T) {
 				}
 			}
 
-			// Check excluded headers (including sensitive defaults)
+			// Check excluded headers (including sensitive defaults).
 			for _, h := range append(append([]string{}, defaultExcludedHeaders...), tt.excludeHeaders...) {
 				key := "http.request.header." + strings.ToLower(h)
 				if _, exists := attrMap[key]; exists {
@@ -152,6 +150,207 @@ func TestRequestAttributes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRequestScopedLoggingAndLevels(t *testing.T) {
+	tests := []struct {
+		name       string
+		statusCode int
+		body       string
+		wantLevel  string
+	}{
+		{name: "200 OK logs at INFO", statusCode: http.StatusOK, body: "hello", wantLevel: "level=INFO"},
+		{name: "404 Not Found logs at WARN", statusCode: http.StatusNotFound, body: "missing", wantLevel: "level=WARN"},
+		{name: "503 Unavailable logs at ERROR", statusCode: http.StatusServiceUnavailable, body: "down", wantLevel: "level=ERROR"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			mw := RequestScoped(Config{
+				BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+				LogRequest:  true,
+			})
+
+			handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if slogctx.GetLogger(r.Context()) == slog.Default() {
+					t.Error("expected request-scoped logger in context")
+				}
+				w.WriteHeader(tt.statusCode)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+
+			req := httptest.NewRequest(http.MethodPost, "/orders?token=secret", strings.NewReader("payload"))
+			req.Header.Set("X-Request-ID", "req-abc-123")
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+
+			out := buf.String()
+			for _, want := range []string{
+				tt.wantLevel,
+				`msg="HTTP request completed"`,
+				"request.id=req-abc-123",
+				"http.request.method=POST",
+				"url.path=/orders",
+				"http.request.body.size=7",
+				"http.response.status_code=" + httpStatusStr(tt.statusCode),
+				"http.response.body.size=" + httpStatusStr(len(tt.body)),
+				"http.server.request.duration=",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("output %q missing %q", out, want)
+				}
+			}
+			if strings.Contains(out, "token=secret") || strings.Contains(out, "url.query=") {
+				t.Errorf("query string must be omitted by default: %q", out)
+			}
+		})
+	}
+}
+
+func TestRequestScopedIncludeQueryAndSanitizeRequestID(t *testing.T) {
+	var buf bytes.Buffer
+	mw := RequestScoped(Config{
+		BaseHandler:  logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+		LogRequest:   true,
+		IncludeQuery: true,
+	})
+
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Return without explicit WriteHeader or Write -> should record 200 and 0 bytes.
+		_ = w
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/search?q=golang", nil)
+	// Inject CRLF in X-Request-ID; must be replaced by a generated UUID.
+	req.Header.Set("X-Request-ID", "bad\r\nid")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	out := buf.String()
+	if !strings.Contains(out, `url.query="q=golang"`) {
+		t.Errorf("expected query when IncludeQuery=true, got %q", out)
+	}
+	if !strings.Contains(out, "http.response.status_code=200") {
+		t.Errorf("expected default 200 status, got %q", out)
+	}
+	if !strings.Contains(out, "http.response.body.size=0") {
+		t.Errorf("expected 0 response bytes, got %q", out)
+	}
+	if strings.Contains(out, "request.id=bad") || strings.Contains(out, `request.id="bad`) {
+		t.Errorf("unsanitized X-Request-ID leaked into request.id: %q", out)
+	}
+}
+
+func TestRequestScopedTraceCorrelationWithLogfmt(t *testing.T) {
+	traceID, err := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	if err != nil {
+		t.Fatalf("TraceIDFromHex: %v", err)
+	}
+	spanID, err := trace.SpanIDFromHex("00f067aa0ba902b7")
+	if err != nil {
+		t.Fatalf("SpanIDFromHex: %v", err)
+	}
+	spanCtx := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+	})
+
+	for _, addTrace := range []bool{false, true} {
+		name := "AddTrace=false"
+		if addTrace {
+			name = "AddTrace=true"
+		}
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			mw := RequestScoped(Config{
+				BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+				AddTrace:    addTrace,
+				LogRequest:  true,
+			})
+
+			handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				slogctx.GetLogger(r.Context()).InfoContext(r.Context(), "inside handler")
+				w.WriteHeader(http.StatusAccepted)
+			}))
+
+			req := httptest.NewRequest(http.MethodGet, "/trace", nil)
+			req = req.WithContext(trace.ContextWithSpanContext(req.Context(), spanCtx))
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+
+			lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("expected 2 log lines, got %d: %q", len(lines), buf.String())
+			}
+			for _, line := range lines {
+				if c := strings.Count(line, "trace_id=4bf92f3577b34da6a3ce929d0e0e4736"); c != 1 {
+					t.Errorf("expected exactly 1 trace_id in line %q, got %d", line, c)
+				}
+				if c := strings.Count(line, "span_id=00f067aa0ba902b7"); c != 1 {
+					t.Errorf("expected exactly 1 span_id in line %q, got %d", line, c)
+				}
+			}
+		})
+	}
+}
+
+func TestResponseRecorder1xxDuplicateAndUnwrap(t *testing.T) {
+	var buf bytes.Buffer
+	mw := RequestScoped(Config{
+		BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+		LogRequest:  true,
+	})
+
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rc := http.NewResponseController(w)
+		if err := rc.Flush(); err != nil {
+			t.Errorf("Flush via ResponseController failed: %v", err)
+		}
+		// 1xx informational header should not lock in the final status code.
+		w.WriteHeader(http.StatusEarlyHints)
+		w.WriteHeader(http.StatusCreated)
+		// Second final WriteHeader should be ignored.
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("ok"))
+	}))
+
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/hints", nil))
+
+	out := buf.String()
+	if !strings.Contains(out, "http.response.status_code=201") {
+		t.Errorf("expected status 201, got %q", out)
+	}
+	if !strings.Contains(out, "level=INFO") {
+		t.Errorf("expected INFO level for 201, got %q", out)
+	}
+}
+
+func TestRequestScopedConcurrent(t *testing.T) {
+	var buf bytes.Buffer
+	mw := RequestScoped(Config{
+		BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+		LogRequest:  true,
+	})
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for range 10 {
+				handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ping", nil))
+			}
+		})
+	}
+	wg.Wait()
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 160 {
+		t.Errorf("expected 160 log lines, got %d", len(lines))
 	}
 }
 
@@ -182,4 +381,8 @@ func TestSplitHostPort(t *testing.T) {
 			}
 		})
 	}
+}
+
+func httpStatusStr(v int) string {
+	return strings.TrimSpace(slog.IntValue(v).String())
 }

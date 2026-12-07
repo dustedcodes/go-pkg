@@ -48,89 +48,47 @@ Utilities and middleware built on top of `net/http`:
 
 ### `logging`
 
-A collection of `log/slog` integrations, context helpers, and HTTP request logging middleware.
+A collection of `log/slog` helpers, a Kubernetes/OpenTelemetry-ready `logfmt` handler, context helpers, and HTTP request logging middleware.
 
-#### `logging/handlers/prettylog`
+#### `logging/handlers/logfmt`
 
-`prettylog` is a `log/slog` handler for pretty console output, designed to be used during development time only. It supports colorized output and human-readable formatting.
-
-```go
-import (
-	"log/slog"
-
-	"github.com/dustedcodes/go-pkg/logging/handlers/prettylog"
-)
-
-func main() {
-	handler := prettylog.NewHandler(&slog.HandlerOptions{
-		Level: slog.LevelDebug,
-	})
-
-	logger := slog.New(handler)
-	logger.Info("Application started", "env", "dev")
-}
-```
-
-#### `logging/handlers/stackdriver`
-
-The `stackdriver` package provides a `log/slog` handler that outputs logs in the Google Cloud Logging structured format. It also includes an HTTP middleware for request logging and trace integration.
-
-**Handler usage:**
+`logfmt` provides a `log/slog` handler backed by Go's standard `slog.TextHandler` tailored for Kubernetes pod logs scraped by an OpenTelemetry Collector into ClickHouse:
+- Writes clean `logfmt` to `os.Stdout` by default with UTC `RFC3339Nano` timestamps
+- Automatically extracts OpenTelemetry `trace_id` and `span_id` from `context.Context` (with deduplication)
+- Optional static `service.name` and `service.version` attributes
+- Level parsing helpers (`ParseLevel`, `ParseLevelOrDefault`) for environment variable configuration
+- Optional compact, ANSI-colorized mode (`Color: true`) for local development
 
 ```go
 import (
 	"log/slog"
+	"os"
 
-	"github.com/dustedcodes/go-pkg/logging/handlers/stackdriver"
+	"github.com/dustedcodes/go-pkg/logging/handlers/logfmt"
 )
 
 func main() {
-	opts := &stackdriver.HandlerOptions{
+	logger := logfmt.NewLogger(&logfmt.Options{
+		Level:          logfmt.ParseLevelOrDefault(os.Getenv("LOG_LEVEL"), slog.LevelInfo),
 		ServiceName:    "my-service",
 		ServiceVersion: "1.0.0",
-		MinLevel:       slog.LevelInfo,
-	}
+		// Color: true, // Optional: enable colorized compact output for local dev only
+	})
+	slog.SetDefault(logger)
 
-	handler := stackdriver.NewHandler(opts)
-	logger := slog.New(handler)
-}
-```
-
-**Middleware usage:**
-
-The middleware automatically adds a request-scoped logger to the context, handles trace ID propagation, and logs HTTP request details.
-
-```go
-import (
-	"net/http"
-
-	"github.com/dustedcodes/go-pkg/logging/handlers/stackdriver"
-)
-
-func main() {
-	hOpts := &stackdriver.HandlerOptions{
-		ServiceName: "my-service",
-	}
-	mOpts := &stackdriver.MiddlewareOptions{
-		GCPProjectID:   "my-project-id",
-		AddTrace:       true,
-		AddHTTPRequest: true,
-	}
-
-	mw := stackdriver.Logging(hOpts, mOpts)
-
-	http.Handle("/", mw(myHandler))
+	logger.Info("Application started", "env", "prod")
 }
 ```
 
 #### `logging/middlewares/httplogger`
 
-`httplogger` provides a generic HTTP middleware that creates a request-scoped logger with attributes based on [OpenTelemetry HTTP Server Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server).
+`httplogger` provides a generic HTTP middleware that creates a request-scoped logger and logs completed HTTP requests with attributes based on [OpenTelemetry HTTP Server Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server).
 
 It handles:
 - Sanitized `X-Request-ID` propagation or UUID generation
-- Trace context extraction
-- Request attribute extraction (method, path, user agent, etc.)
+- Completed request logging with `http.response.status_code`, `http.response.body.size`, and `http.server.request.duration`
+- Context-aware log levels based on response status (`5xx` -> `ERROR`, `4xx` -> `WARN`, others -> `INFO`)
+- Optional explicit trace attribute attachment (`AddTrace`) or automatic trace extraction via `logfmt.Handler`
 - `Forwarded` header parsing (RFC 7239)
 - Sensitive header redaction by default (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`) and opt-in query logging (`IncludeQuery: true`)
 
@@ -145,22 +103,22 @@ import (
 func main() {
 	cfg := httplogger.Config{
 		LogRequest: true,
-		// IncludeQuery: true,       // Optional: opt in to logging URL query strings
-		// BaseHandler: jsonHandler, // Optional: use a specific handler
+		// IncludeQuery: true,         // Optional: opt in to logging URL query strings
+		// BaseHandler: logfmtHandler, // Optional: defaults to slog.Default().Handler()
 	}
 
 	mw := httplogger.RequestScoped(cfg)
 
 	http.Handle("/", mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		logger := slogctx.GetLogger(r.Context())
-		logger.Info("Handling request")
+		ctx := r.Context()
+		slogctx.GetLogger(ctx).InfoContext(ctx, "Handling request")
 	})))
 }
 ```
 
 #### `logging/slogctx`
 
-`slogctx` is a helper package for storing and retrieving `*slog.Logger` from `context.Context`. It is used by the middlewares to propagate the request-scoped logger.
+`slogctx` is a helper package for storing, enriching, and retrieving `*slog.Logger` from `context.Context`.
 
 ```go
 import (
@@ -173,12 +131,13 @@ import (
 func main() {
 	ctx := context.Background()
 
-	// Add logger to context
+	// Add logger to context and enrich it with additional attributes
 	ctx = slogctx.WithLogger(ctx, slog.Default())
+	ctx = slogctx.With(ctx, slog.String("user.id", "u_42"))
 
 	// Retrieve logger from context (returns slog.Default() if not found or nil)
 	logger := slogctx.GetLogger(ctx)
-	logger.Info("Log from context")
+	logger.InfoContext(ctx, "Log from context")
 }
 ```
 
@@ -230,6 +189,7 @@ go test -fuzz=FuzzDecryptGCM -fuzztime=10s ./security/aes
 go test -fuzz=FuzzValidate -fuzztime=10s ./security/token
 go test -fuzz=FuzzDecode -fuzztime=10s ./encoding/base62
 go test -fuzz=FuzzParseForwarded -fuzztime=10s ./logging/middlewares/httplogger
+go test -fuzz=FuzzParseLevel -fuzztime=10s ./logging/handlers/logfmt
 go test -fuzz=FuzzParseEnv -fuzztime=10s ./config/dotenv
 ```
 

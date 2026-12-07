@@ -1,15 +1,19 @@
 // Package httplogger provides HTTP middleware that attaches a request-scoped slog.Logger
-// and optionally logs HTTP request attributes following OpenTelemetry Semantic Conventions.
+// and optionally logs completed HTTP requests with attributes following OpenTelemetry
+// HTTP Server Semantic Conventions.
 package httplogger
 
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dustedcodes/go-pkg/logging/slogctx"
 	"github.com/google/uuid"
@@ -33,15 +37,54 @@ type Config struct {
 	// BaseHandler is the base slog.Handler to use for the request logger.
 	// If nil, the default logger's handler is used.
 	BaseHandler slog.Handler
-	// AddTrace determines whether to add trace IDs to the logger.
+	// AddTrace attaches OpenTelemetry trace_id and span_id attributes onto the
+	// request-scoped logger when a valid span exists in the request context.
+	// When using a context-aware handler such as logfmt.Handler (which extracts
+	// trace context automatically), this can be left false.
 	AddTrace bool
-	// LogRequest determines whether to log HTTP request metadata.
+	// LogRequest logs completed HTTP requests with request metadata, response status
+	// code, response body size, and duration. Status codes >= 500 log at ERROR,
+	// >= 400 log at WARN, and all others log at INFO.
 	LogRequest bool
 	// IncludeQuery determines whether to log URL query strings (disabled by default to avoid leaking secrets).
 	IncludeQuery bool
 	// ExcludeHeaders is an additional list of header names to exclude from logging
 	// (sensitive headers such as Authorization and Cookie are always excluded by default).
 	ExcludeHeaders []string
+}
+
+type responseRecorder struct {
+	http.ResponseWriter
+	statusCode   int
+	bytesWritten int64
+	wroteHeader  bool
+}
+
+func (r *responseRecorder) WriteHeader(code int) {
+	if r.wroteHeader {
+		return
+	}
+	r.ResponseWriter.WriteHeader(code)
+	if code >= 100 && code <= 199 && code != http.StatusSwitchingProtocols {
+		return
+	}
+	r.statusCode = code
+	r.wroteHeader = true
+}
+
+func (r *responseRecorder) Write(b []byte) (int, error) {
+	if !r.wroteHeader {
+		r.WriteHeader(http.StatusOK)
+	}
+	n, err := r.ResponseWriter.Write(b)
+	r.bytesWritten += int64(n)
+	return n, err
+}
+
+// Unwrap returns the underlying http.ResponseWriter so http.ResponseController
+// and optional interfaces (http.Flusher, http.Hijacker) continue to work.
+func (r *responseRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
 }
 
 func buildExcludeMap(excludeHeaders []string) map[string]struct{} {
@@ -68,7 +111,19 @@ func sanitizeRequestID(raw string) string {
 	return raw
 }
 
-// RequestScoped creates a middleware that adds a request-scoped logger to the context.
+func statusLogLevel(statusCode int) slog.Level {
+	switch {
+	case statusCode >= http.StatusInternalServerError:
+		return slog.LevelError
+	case statusCode >= http.StatusBadRequest:
+		return slog.LevelWarn
+	default:
+		return slog.LevelInfo
+	}
+}
+
+// RequestScoped creates a middleware that adds a request-scoped logger to the context
+// and optionally logs completed HTTP requests with status code, response size, and duration.
 func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 	excludeMap := buildExcludeMap(cfg.ExcludeHeaders)
 
@@ -107,13 +162,31 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 				ctx = slogctx.WithLogger(ctx, logger)
 				r = r.WithContext(ctx)
 
-				// Optionally log HTTP request metadata.
-				if cfg.LogRequest {
-					attrs := requestAttributesWithMap(r, excludeMap, cfg.IncludeQuery)
-					logger.Info("Processing HTTP request", attrs...)
+				if !cfg.LogRequest {
+					next.ServeHTTP(w, r)
+					return
 				}
 
-				next.ServeHTTP(w, r)
+				start := time.Now()
+				rec := &responseRecorder{
+					ResponseWriter: w,
+					statusCode:     http.StatusOK,
+				}
+
+				next.ServeHTTP(rec, r)
+
+				level := statusLogLevel(rec.statusCode)
+				if !logger.Enabled(ctx, level) {
+					return
+				}
+
+				attrs := requestAttributesWithMap(r, excludeMap, cfg.IncludeQuery)
+				attrs = append(attrs,
+					slog.Int("http.response.status_code", rec.statusCode),
+					slog.Int64("http.response.body.size", rec.bytesWritten),
+					slog.Duration("http.server.request.duration", time.Since(start)),
+				)
+				logger.LogAttrs(ctx, level, "HTTP request completed", attrs...)
 			},
 		)
 	}
@@ -121,11 +194,11 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 
 // requestAttributes extracts attributes from the HTTP request following
 // OpenTelemetry HTTP Server Semantic Conventions.
-func requestAttributes(r *http.Request, excludeHeaders []string) []any {
+func requestAttributes(r *http.Request, excludeHeaders []string) []slog.Attr {
 	return requestAttributesWithMap(r, buildExcludeMap(excludeHeaders), false)
 }
 
-func requestAttributesWithMap(r *http.Request, excludeMap map[string]struct{}, includeQuery bool) []any {
+func requestAttributesWithMap(r *http.Request, excludeMap map[string]struct{}, includeQuery bool) []slog.Attr {
 	// Log according to OpenTelemetry HTTP Server Semantic Conventions:
 	// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server
 
@@ -187,7 +260,7 @@ func requestAttributesWithMap(r *http.Request, excludeMap map[string]struct{}, i
 	if clientAddress == "" {
 		clientAddress, clientPort = firstHostPort(
 			r.Header.Get("X-Real-IP"),
-			parseXForwardedFor(r.Header.Get("X-Forwarded-For")),
+			parseXForwardedFor(strings.Join(r.Header.Values("X-Forwarded-For"), ",")),
 			r.RemoteAddr,
 		)
 	}
@@ -199,61 +272,54 @@ func requestAttributesWithMap(r *http.Request, excludeMap map[string]struct{}, i
 		networkProtocolVersion = protoVersion
 	}
 
-	requestAttrs := []any{
-		slog.String("server.address", host),
-		slog.Int("server.port", port),
+	requestAttrs := make([]slog.Attr, 0, 16)
+	if host != "" {
+		requestAttrs = append(requestAttrs, slog.String("server.address", host))
+	}
+	if port != -1 {
+		requestAttrs = append(requestAttrs, slog.Int("server.port", port))
+	}
+	requestAttrs = append(requestAttrs,
 		slog.String("network.protocol.name", networkProtocol),
 		slog.String("network.protocol.version", networkProtocolVersion),
 		slog.String("http.request.method", r.Method),
-		slog.Int64("http.request.size", r.ContentLength),
 		slog.String("url.path", r.URL.Path),
 		slog.String("url.scheme", scheme),
-		slog.String("user_agent.original", r.UserAgent()),
-		slog.String("client.address", clientAddress),
+	)
+	if r.ContentLength >= 0 {
+		requestAttrs = append(requestAttrs, slog.Int64("http.request.body.size", r.ContentLength))
 	}
-
+	if ua := r.UserAgent(); ua != "" {
+		requestAttrs = append(requestAttrs, slog.String("user_agent.original", ua))
+	}
+	if clientAddress != "" {
+		requestAttrs = append(requestAttrs, slog.String("client.address", clientAddress))
+	}
 	if clientPort != -1 {
-		requestAttrs = append(
-			requestAttrs,
-			slog.Int("client.port", clientPort),
-		)
+		requestAttrs = append(requestAttrs, slog.Int("client.port", clientPort))
 	}
-
 	if includeQuery && r.URL.RawQuery != "" {
-		requestAttrs = append(
-			requestAttrs,
-			slog.String("url.query", r.URL.RawQuery),
-		)
+		requestAttrs = append(requestAttrs, slog.String("url.query", r.URL.RawQuery))
 	}
 
 	peer, peerPort := splitHostPort(r.RemoteAddr)
 	if peer != "" {
-		requestAttrs = append(
-			requestAttrs,
-			slog.String("network.peer.address", peer),
-		)
-
+		requestAttrs = append(requestAttrs, slog.String("network.peer.address", peer))
 		if peerPort != -1 {
-			requestAttrs = append(
-				requestAttrs,
-				slog.Int("network.peer.port", peerPort),
-			)
+			requestAttrs = append(requestAttrs, slog.Int("network.peer.port", peerPort))
 		}
 	}
 
-	// Add non-excluded request headers as attributes.
-	for name, values := range r.Header {
+	// Add non-excluded request headers in deterministic order.
+	for _, name := range slices.Sorted(maps.Keys(r.Header)) {
 		lowerName := strings.ToLower(name)
 		if _, excluded := excludeMap[lowerName]; excluded {
 			continue
 		}
 		// Join multiple header values with a comma, as per RFC 9110.
-		joinedValues := strings.Join(values, ",")
+		joinedValues := strings.Join(r.Header[name], ",")
 		attrKey := fmt.Sprintf("http.request.header.%s", lowerName)
-		requestAttrs = append(
-			requestAttrs,
-			slog.String(attrKey, joinedValues),
-		)
+		requestAttrs = append(requestAttrs, slog.String(attrKey, joinedValues))
 	}
 
 	return requestAttrs

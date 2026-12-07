@@ -17,7 +17,7 @@ Default context, guiding principles, and engineering standards for agentic work 
 
 ## 2. Core Guiding Principles
 
-Every change — new package, refactor, bug fix, or API addition — must follow two primary principles:
+Every change — new package, refactor, bug fix, or API addition — must follow three primary principles:
 
 ### A. Security First
 
@@ -43,6 +43,14 @@ Design APIs so that the **safest path is the easiest and default path**, and dan
 - **Defensive ownership**: Clone caller-provided slices/maps (especially cryptographic keys and allowlists) on construction so caller mutation cannot corrupt internal state, and never mutate caller backing arrays (e.g., `pkcs7.Pad`).
 - **Design for rotation and migration**: Version wire formats (`v2.<kid>.<payload>`) and support upgrade signaling (`needsUpgrade` in `security/pwd`, `LegacyKeys` in `security/token`) so consumers can rotate keys or algorithms with zero downtime.
 
+### C. Minimal External Dependencies (Prefer the Go Standard Library)
+
+Keep external dependencies as few as possible to minimize supply-chain risk, maintenance burden, and transitive dependency bloat for downstream consumers.
+
+- **Prefer the official Go standard library**: Whenever writing new code or extending existing packages, use functionality from the Go standard library (`crypto/pbkdf2`, `crypto/subtle`, `net/netip`, `os.OpenInRoot`, `slices`, `maps`, `cmp`, `log/slog`, `testing/slogtest`, etc.) instead of introducing third-party packages.
+- **Avoid adding new external dependencies**: Treat adding a new module to `go.mod` as a last resort. Only introduce an external dependency when the capability cannot be safely and reasonably built on the standard library and the dependency is well-maintained and trustworthy.
+- **Drop dependencies when the standard library catches up**: When newer Go releases provide standard-library equivalents for existing third-party functionality, migrate to the standard library and remove the external dependency.
+
 ---
 
 ## 3. Repository Layout & Package Invariants
@@ -64,10 +72,9 @@ Design APIs so that the **safest path is the easiest and default path**, and dan
 | `http/middleware/proxy` | Reverse proxy headers | Combine all `r.Header.Values("X-Forwarded-For")` headers; validate IPs via `netip.ParseAddr`; prefer `*FromTrusted` with `[]netip.Prefix`. |
 | `http/middleware/recoverer` | Panic recovery | Always re-panic `http.ErrAbortHandler`; guard `nil` `RecoverFunc`. |
 | `http/middleware/redirect` | HTTPS, host, trailing slash | Relative redirects in `TrailingSlash` collapsing leading `//`; build absolute URLs via `url.URL` (never raw `r.RequestURI`); `308` for non-GET/HEAD; prefer `*FromTrusted`. |
-| `logging/handlers/prettylog` | Dev console `slog.Handler` | Default writer to `os.Stdout`; synchronize `h.writer` writes under mutex; preserve `outputEmptyAttrs` in `WithAttrs`/`WithGroup`; only suppress top-level defaults (`len(groups) == 0`). |
-| `logging/handlers/stackdriver` | GCP Cloud Logging handler/MW | Guard `nil` options; safe `slog.Level` type assertion (never panic on user `"level"` attrs); check `len(groups) == 0`; strip query strings from `requestUrl`; sanitize `X-Request-ID`. |
-| `logging/middlewares/httplogger` | OTel HTTP request logger | Exclude sensitive headers by default (precomputed map); `IncludeQuery` off by default; quote-aware RFC 7239 `ParseForwarded`; support bare IPv6 in `splitHostPort`; sanitize `X-Request-ID`. |
-| `logging/slogctx` | Context logger helpers | Return `slog.Default()` when context is `nil`, missing, or stores a `nil` `*slog.Logger`. |
+| `logging/handlers/logfmt` | Kubernetes/OTel logfmt `slog.Handler` | Default writer to `os.Stdout`; UTC `RFC3339Nano` timestamps; automatic OTel `trace_id`/`span_id` extraction with deduplication; `Color` off by default and synchronized under mutex when enabled; pass `testing/slogtest.TestHandler`. |
+| `logging/middlewares/httplogger` | OTel HTTP request logger | Exclude sensitive headers by default (precomputed map); `IncludeQuery` off by default; quote-aware RFC 7239 `ParseForwarded`; support bare IPv6 in `splitHostPort`; sanitize `X-Request-ID`; log completed requests with status/size/duration via `LogAttrs(ctx, ...)` and implement `Unwrap()` on response recorder. |
+| `logging/slogctx` | Context logger helpers | Guard `nil` context in `WithLogger`/`With`; return `slog.Default()` when context is `nil`, missing, or stores a `nil` `*slog.Logger`. |
 | `security/aes` | AES-GCM & legacy AES-CBC | Prefer `EncryptGCM`/`DecryptGCM`; `Decrypt` validates minimum length & block alignment without panicking. |
 | `security/compare`, `security/sig` | Constant-time compare & HMAC | Always backed by `crypto/subtle.ConstantTimeCompare` / `crypto/hmac.Equal`. |
 | `security/pkcs7` | PKCS#7 padding | Constant-time `Unpad`; reject `padLen == 0` or `padLen > blockSize`; enforce `1 <= blockSize <= 255`; `Pad` allocates a fresh slice. |
@@ -111,7 +118,7 @@ golangci-lint run ./...
 Testing expectations:
 - **Every package must have tests** covering happy paths, error/malformed inputs, security boundaries (e.g., spoofing, tampering, open redirect, nil inputs), and concurrency where applicable.
 - **Test helpers must call `t.Helper()`**.
-- **Fuzz testing**: Parsers and cryptographic verification paths must maintain native `Fuzz*` targets (`security/pkcs7`, `security/aes`, `security/token`, `encoding/base62`, `logging/middlewares/httplogger`, `config/dotenv`). Run modified fuzz targets with `go test -fuzz=<Target> -fuzztime=2s <pkg>`.
+- **Fuzz testing**: Parsers and cryptographic verification paths must maintain native `Fuzz*` targets (`security/pkcs7`, `security/aes`, `security/token`, `encoding/base62`, `logging/handlers/logfmt`, `logging/middlewares/httplogger`, `config/dotenv`). Run modified fuzz targets with `go test -fuzz=<Target> -fuzztime=2s <pkg>`.
 
 ---
 
