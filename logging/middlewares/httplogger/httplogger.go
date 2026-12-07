@@ -4,6 +4,8 @@
 package httplogger
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -16,7 +18,6 @@ import (
 	"time"
 
 	"github.com/dustedcodes/go-pkg/logging/slogctx"
-	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -98,14 +99,35 @@ func buildExcludeMap(excludeHeaders []string) map[string]struct{} {
 	return excludeMap
 }
 
+func newUUIDv4() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(fmt.Errorf("httplogger: reading random bytes for UUID: %w", err))
+	}
+	b[6] = (b[6] & 0x0f) | 0x40 // Version 4
+	b[8] = (b[8] & 0x3f) | 0x80 // Variant RFC 9562
+
+	var dst [36]byte
+	hex.Encode(dst[0:8], b[0:4])
+	dst[8] = '-'
+	hex.Encode(dst[9:13], b[4:6])
+	dst[13] = '-'
+	hex.Encode(dst[14:18], b[6:8])
+	dst[18] = '-'
+	hex.Encode(dst[19:23], b[8:10])
+	dst[23] = '-'
+	hex.Encode(dst[24:36], b[10:16])
+	return string(dst[:])
+}
+
 func sanitizeRequestID(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > maxRequestIDLen {
-		return uuid.NewString()
+		return newUUIDv4()
 	}
 	for _, r := range raw {
 		if r < 0x20 || r == 0x7f {
-			return uuid.NewString()
+			return newUUIDv4()
 		}
 	}
 	return raw

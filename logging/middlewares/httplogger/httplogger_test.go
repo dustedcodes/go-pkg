@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -380,6 +381,31 @@ func TestSplitHostPort(t *testing.T) {
 				t.Errorf("splitHostPort(%q) port = %d, want %d", tt.input, port, tt.wantPort)
 			}
 		})
+	}
+}
+
+func TestNewUUIDv4AndSanitizeRequestID(t *testing.T) {
+	uuidv4Re := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+	seen := make(map[string]struct{}, 64)
+	for range 64 {
+		id := newUUIDv4()
+		if !uuidv4Re.MatchString(id) {
+			t.Fatalf("newUUIDv4() = %q, want valid RFC 9562 UUIDv4", id)
+		}
+		if _, dup := seen[id]; dup {
+			t.Fatalf("newUUIDv4() produced duplicate UUID %q", id)
+		}
+		seen[id] = struct{}{}
+	}
+
+	if got := sanitizeRequestID("  req-123  "); got != "req-123" {
+		t.Errorf("sanitizeRequestID valid = %q, want %q", got, "req-123")
+	}
+	for _, invalid := range []string{"", "   ", "bad\nid", "bad\x7fid", strings.Repeat("a", maxRequestIDLen+1)} {
+		if got := sanitizeRequestID(invalid); !uuidv4Re.MatchString(got) {
+			t.Errorf("sanitizeRequestID(%q) = %q, want generated UUIDv4", invalid, got)
+		}
 	}
 }
 
