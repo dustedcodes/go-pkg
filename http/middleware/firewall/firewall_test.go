@@ -75,3 +75,52 @@ func TestLimitRequestSize(t *testing.T) {
 		t.Fatalf("status = %d, want 413", rec.Code)
 	}
 }
+
+func TestAllowHosts_CaseInsensitiveAndFailClosed(t *testing.T) {
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// Empty or whitespace-only allowlist must fail closed with 421.
+	emptyMW := AllowHosts([]string{"", "  "}, nil)(okHandler)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	emptyMW.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMisdirectedRequest {
+		t.Fatalf("empty allowlist status = %d, want 421", rec.Code)
+	}
+
+	mw := AllowHosts([]string{"Example.COM", "www.example.com"}, nil)(okHandler)
+	cases := []struct {
+		host     string
+		wantCode int
+	}{
+		{"example.com", http.StatusOK},
+		{"EXAMPLE.COM", http.StatusOK},
+		{"www.example.com", http.StatusOK},
+		{"evil.com", http.StatusMisdirectedRequest},
+		{"example.com.evil.com", http.StatusMisdirectedRequest},
+		{"", http.StatusMisdirectedRequest},
+	}
+
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+		req.Host = tc.host
+		mw.ServeHTTP(rec, req)
+		if rec.Code != tc.wantCode {
+			t.Errorf("Host=%q status = %d, want %d", tc.host, rec.Code, tc.wantCode)
+		}
+	}
+
+	// Custom unauthorized handler.
+	customMW := AllowHosts([]string{"example.com"}, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	})(okHandler)
+	recCustom := httptest.NewRecorder()
+	reqCustom := httptest.NewRequest(http.MethodGet, "http://evil.com/", nil)
+	customMW.ServeHTTP(recCustom, reqCustom)
+	if recCustom.Code != http.StatusBadRequest {
+		t.Fatalf("custom unauthorized status = %d, want 400", recCustom.Code)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strings"
 )
 
 // LimitRequestSize caps the size of incoming request bodies using http.MaxBytesReader.
@@ -66,6 +67,44 @@ func RestrictByIP(
 					return
 				}
 				if slices.Contains(allowed, requestIP) {
+					next.ServeHTTP(w, r)
+					return
+				}
+				deny(w, r)
+			})
+	}
+}
+
+// AllowHosts allows requests only when the Host header matches one of allowedHosts
+// (case-insensitive). It fails closed when allowedHosts contains no non-empty entries.
+// If unauthorized is nil, HTTP 421 Misdirected Request is returned.
+func AllowHosts(
+	allowedHosts []string,
+	unauthorized http.HandlerFunc,
+) func(http.Handler) http.Handler {
+	allowed := make(map[string]struct{}, len(allowedHosts))
+	for _, host := range allowedHosts {
+		if normalized := strings.ToLower(strings.TrimSpace(host)); normalized != "" {
+			allowed[normalized] = struct{}{}
+		}
+	}
+
+	deny := unauthorized
+	if deny == nil {
+		deny = func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, http.StatusText(http.StatusMisdirectedRequest), http.StatusMisdirectedRequest)
+		}
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(
+			func(w http.ResponseWriter, r *http.Request) {
+				if len(allowed) == 0 {
+					deny(w, r)
+					return
+				}
+				reqHost := strings.ToLower(strings.TrimSpace(r.Host))
+				if _, ok := allowed[reqHost]; ok {
 					next.ServeHTTP(w, r)
 					return
 				}
