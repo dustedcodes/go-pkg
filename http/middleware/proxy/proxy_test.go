@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -143,5 +144,58 @@ func TestPeerAddrFromContextAndParseTrustedProxies(t *testing.T) {
 	}
 	if gotRemote != "203.0.113.55" {
 		t.Fatalf("RemoteAddr = %q, want 203.0.113.55", gotRemote)
+	}
+}
+
+func TestSharedTrustHelpers(t *testing.T) {
+	trusted, err := ParseTrustedProxies("10.0.0.0/8", "fd00::/8")
+	if err != nil {
+		t.Fatalf("ParseTrustedProxies failed: %v", err)
+	}
+
+	// IsTrustedPeer handles bare IP, host:port, bracketed IPv6, and fails closed when empty.
+	if IsTrustedPeer("10.0.0.1:443", nil) {
+		t.Error("expected empty trustedProxies to fail closed")
+	}
+	for _, addr := range []string{"10.1.2.3", "10.1.2.3:443", "fd12::1", "[fd12::1]", "[fd12::1]:8443"} {
+		if !IsTrustedPeer(addr, trusted) {
+			t.Errorf("IsTrustedPeer(%q) = false, want true", addr)
+		}
+	}
+	if IsTrustedPeer("198.51.100.1:443", trusted) {
+		t.Error("untrusted IPv4 should return false")
+	}
+
+	// IsHTTPS honors direct TLS and trusted X-Forwarded-Proto, rejecting spoofed proto.
+	reqTLS := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	reqTLS.TLS = &tls.ConnectionState{}
+	if !IsHTTPS(reqTLS, nil) {
+		t.Error("direct TLS request must be detected as HTTPS")
+	}
+
+	reqSpoof := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	reqSpoof.RemoteAddr = "198.51.100.5:1234"
+	reqSpoof.Header.Set("X-Forwarded-Proto", "https")
+	if IsHTTPS(reqSpoof, trusted) {
+		t.Error("spoofed X-Forwarded-Proto from untrusted peer must return false")
+	}
+
+	reqTrusted := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	reqTrusted.RemoteAddr = "10.0.0.5:443"
+	reqTrusted.Header.Set("X-Forwarded-Proto", "https")
+	if !IsHTTPS(reqTrusted, trusted) {
+		t.Error("trusted proxy X-Forwarded-Proto: https must return true")
+	}
+
+	// ClientIPFromXFF walks right-to-left skipping trusted proxies.
+	gotIP := ClientIPFromXFF([]string{"1.2.3.4", "203.0.113.42, 10.0.0.2"}, trusted)
+	if gotIP != "203.0.113.42" {
+		t.Errorf("ClientIPFromXFF = %q, want 203.0.113.42", gotIP)
+	}
+	if gotAllTrusted := ClientIPFromXFF([]string{"10.0.0.1, 10.0.0.2"}, trusted); gotAllTrusted != "10.0.0.1" {
+		t.Errorf("ClientIPFromXFF all trusted = %q, want 10.0.0.1", gotAllTrusted)
+	}
+	if gotEmpty := ClientIPFromXFF(nil, trusted); gotEmpty != "" {
+		t.Errorf("ClientIPFromXFF empty = %q, want empty", gotEmpty)
 	}
 }

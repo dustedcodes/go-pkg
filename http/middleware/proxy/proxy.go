@@ -1,4 +1,5 @@
-// Package proxy provides HTTP middleware for extracting client IP and scheme behind trusted reverse proxies.
+// Package proxy provides HTTP middleware and helpers for extracting client IP,
+// verifying trusted reverse proxies, and detecting HTTPS behind trusted proxies.
 package proxy
 
 import (
@@ -25,6 +26,18 @@ func PeerAddrFromContext(ctx context.Context) (string, bool) {
 	}
 	addr, ok := ctx.Value(peerAddrContextKey{}).(string)
 	return addr, ok && addr != ""
+}
+
+// PeerAddr returns the original immediate peer address for r, preferring the value
+// preserved in r.Context() before proxy middleware rewrote r.RemoteAddr.
+func PeerAddr(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if orig, ok := PeerAddrFromContext(r.Context()); ok {
+		return orig
+	}
+	return r.RemoteAddr
 }
 
 func withOriginalPeerAddr(r *http.Request) *http.Request {
@@ -62,13 +75,17 @@ func ParseTrustedProxies(entries ...string) ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
-func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
+// IsTrustedPeer reports whether remoteAddr (a bare IP, bracketed IPv6, or host:port)
+// falls within any prefix in trustedProxies. It fails closed when trustedProxies is empty.
+func IsTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
 	if len(trustedProxies) == 0 {
 		return false
 	}
-	host := remoteAddr
-	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+	host := strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
+	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
 	}
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
@@ -81,6 +98,53 @@ func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
 		}
 	}
 	return false
+}
+
+// IsTrustedRequest reports whether the original immediate peer of r falls within trustedProxies.
+// It fails closed when r is nil or trustedProxies is empty.
+func IsTrustedRequest(r *http.Request, trustedProxies []netip.Prefix) bool {
+	if r == nil {
+		return false
+	}
+	return IsTrustedPeer(PeerAddr(r), trustedProxies)
+}
+
+// IsHTTPS reports whether r arrived over HTTPS — either directly via TLS or via
+// X-Forwarded-Proto: https from a peer within trustedProxies.
+func IsHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
+	if r == nil || !strings.HasPrefix(r.Proto, "HTTP") {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	if !IsTrustedRequest(r, trustedProxies) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), https)
+}
+
+// ClientIPFromXFF extracts the client IP from one or more X-Forwarded-For header values
+// by walking right-to-left and skipping entries that fall within trustedProxies.
+// If all entries are within trustedProxies, the leftmost entry is returned; if none exist, "".
+func ClientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) string {
+	var ips []string
+	for _, headerVal := range xffValues {
+		for part := range strings.SplitSeq(headerVal, ",") {
+			if ip := strings.TrimSpace(part); ip != "" {
+				ips = append(ips, ip)
+			}
+		}
+	}
+	if len(ips) == 0 {
+		return ""
+	}
+	for _, ip := range slices.Backward(ips) {
+		if !IsTrustedPeer(ip, trustedProxies) {
+			return ip
+		}
+	}
+	return ips[0]
 }
 
 // GetRealIPFromTrusted inspects headersToCheck in order and sets r.RemoteAddr to the first
@@ -99,11 +163,7 @@ func GetRealIPFromTrusted(
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				peerAddr := r.RemoteAddr
-				if orig, ok := PeerAddrFromContext(r.Context()); ok {
-					peerAddr = orig
-				}
-				if !isTrustedPeer(peerAddr, trusted) {
+				if !IsTrustedRequest(r, trusted) {
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -151,19 +211,13 @@ func ForwardedHeadersFromTrusted(
 					r.URL.Scheme = https
 				}
 
-				peerAddr := r.RemoteAddr
-				if orig, ok := PeerAddrFromContext(r.Context()); ok {
-					peerAddr = orig
-				}
-
 				// Skip if no trusted proxies are configured or peer is untrusted.
-				if proxyCount <= 0 || !isTrustedPeer(peerAddr, trusted) {
+				if proxyCount <= 0 || !IsTrustedRequest(r, trusted) {
 					next.ServeHTTP(w, r)
 					return
 				}
 
-				proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
-				if strings.EqualFold(proto, https) {
+				if IsHTTPS(r, trusted) {
 					r.URL.Scheme = https
 				}
 

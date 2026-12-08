@@ -293,69 +293,6 @@ type attrOptions struct {
 	trustAllProxies bool
 }
 
-func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix, trustAll bool) bool {
-	if trustAll {
-		return true
-	}
-	if len(trustedProxies) == 0 {
-		return false
-	}
-	host := remoteAddr
-	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		host = h
-	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return false
-	}
-	addr = addr.Unmap()
-	for _, prefix := range trustedProxies {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
-}
-
-func isInPrefixes(hostport string, prefixes []netip.Prefix) bool {
-	if len(prefixes) == 0 {
-		return false
-	}
-	host, _ := splitHostPort(hostport)
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return false
-	}
-	addr = addr.Unmap()
-	for _, prefix := range prefixes {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
-}
-
-func selectClientFromXFF(xffValues []string, trustedProxies []netip.Prefix) string {
-	var ips []string
-	for _, headerVal := range xffValues {
-		for part := range strings.SplitSeq(headerVal, ",") {
-			if ip := strings.TrimSpace(part); ip != "" {
-				ips = append(ips, ip)
-			}
-		}
-	}
-	if len(ips) == 0 {
-		return ""
-	}
-	// Walk right-to-left skipping trusted proxies to resist spoofed leftmost entries.
-	for _, ip := range slices.Backward(ips) {
-		if !isInPrefixes(ip, trustedProxies) {
-			return ip
-		}
-	}
-	return ips[0]
-}
-
 func parseAllForwarded(values []string) []ForwardedElement {
 	var all []ForwardedElement
 	for _, v := range values {
@@ -372,7 +309,7 @@ func selectClientFromForwarded(elements []ForwardedElement, trustedProxies []net
 			continue
 		}
 		firstFor = f
-		if !isInPrefixes(f, trustedProxies) {
+		if !proxy.IsTrustedPeer(f, trustedProxies) {
 			return f
 		}
 	}
@@ -401,11 +338,8 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 	// Log according to OpenTelemetry HTTP Server Semantic Conventions:
 	// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server
 
-	peerAddr := r.RemoteAddr
-	if orig, ok := proxy.PeerAddrFromContext(r.Context()); ok {
-		peerAddr = orig
-	}
-	trustForwardHeaders := isTrustedPeer(peerAddr, opts.trustedProxies, opts.trustAllProxies)
+	peerAddr := proxy.PeerAddr(r)
+	trustForwardHeaders := opts.trustAllProxies || proxy.IsTrustedPeer(peerAddr, opts.trustedProxies)
 
 	// Handle Forwarded header (RFC 7239) when forwarding headers are trusted.
 	var forwarded []ForwardedElement
@@ -470,7 +404,7 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 		if trustForwardHeaders {
 			clientAddress, clientPort = firstHostPort(
 				r.Header.Get("X-Real-IP"),
-				selectClientFromXFF(r.Header.Values("X-Forwarded-For"), opts.trustedProxies),
+				proxy.ClientIPFromXFF(r.Header.Values("X-Forwarded-For"), opts.trustedProxies),
 				r.RemoteAddr,
 			)
 		} else {

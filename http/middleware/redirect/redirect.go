@@ -2,7 +2,6 @@
 package redirect
 
 import (
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -16,44 +15,6 @@ const (
 	httpProto  = "http"
 	httpsProto = "https"
 )
-
-func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
-	if len(trustedProxies) == 0 {
-		return false
-	}
-	host := remoteAddr
-	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		host = h
-	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return false
-	}
-	addr = addr.Unmap()
-	for _, prefix := range trustedProxies {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
-}
-
-func isHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
-	if !strings.HasPrefix(r.Proto, "HTTP") {
-		return false
-	}
-	if r.TLS != nil {
-		return true
-	}
-	peerAddr := r.RemoteAddr
-	if orig, ok := proxy.PeerAddrFromContext(r.Context()); ok {
-		peerAddr = orig
-	}
-	if !isTrustedPeer(peerAddr, trustedProxies) {
-		return false
-	}
-	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), httpsProto)
-}
 
 func redirectStatus(method string) int {
 	if method == http.MethodGet || method == http.MethodHead {
@@ -69,7 +30,7 @@ func safeFullURL(
 ) string {
 	scheme := desiredScheme
 	if scheme == "" {
-		if isHTTPS(r, trustedProxies) {
+		if proxy.IsHTTPS(r, trustedProxies) {
 			scheme = httpsProto
 		} else {
 			scheme = httpProto
@@ -96,7 +57,7 @@ func safeFullURL(
 // trustedProxies. At least one host must be provided; passing no hosts disables redirection.
 //
 // This middleware composes safely with proxy.ForwardedHeadersFromTrusted in either order
-// by inspecting proxy.PeerAddrFromContext(r.Context()) when available.
+// by delegating peer-trust and HTTPS detection to proxy.IsHTTPS.
 func ForceHTTPSFromTrusted(
 	enable bool,
 	trustedProxies []netip.Prefix,
@@ -119,7 +80,7 @@ func ForceHTTPSFromTrusted(
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				reqHost := strings.ToLower(strings.TrimSpace(r.Host))
-				if canonical, ok := allowHosts[reqHost]; ok && !isHTTPS(r, trusted) {
+				if canonical, ok := allowHosts[reqHost]; ok && !proxy.IsHTTPS(r, trusted) {
 					target := safeFullURL(r, canonical, httpsProto, trusted)
 					//nolint:gosec // canonical comes from the allowlisted hosts map.
 					http.Redirect(w, r, target, redirectStatus(r.Method))
