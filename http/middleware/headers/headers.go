@@ -6,40 +6,152 @@ import (
 	"net/http"
 )
 
+// Common Strict-Transport-Security max-age durations in seconds.
+// Start with a short duration (such as HSTSFiveMinutes or HSTSOneDay) when rolling out
+// HSTS to verify HTTPS works reliably before increasing to HSTSOneYear or HSTSTwoYears.
+const (
+	HSTSFiveMinutes = 300
+	HSTSOneDay      = 86400
+	HSTSOneWeek     = 604800
+	HSTSOneYear     = 31536000
+	HSTSTwoYears    = 63072000
+)
+
+// Standard X-Frame-Options directive values.
+const (
+	FrameOptionsDeny       = "DENY"
+	FrameOptionsSameOrigin = "SAMEORIGIN"
+)
+
+// Standard Referrer-Policy directive values.
+const (
+	ReferrerPolicyNoReferrer                  = "no-referrer"
+	ReferrerPolicyNoReferrerWhenDowngrade     = "no-referrer-when-downgrade"
+	ReferrerPolicyOrigin                      = "origin"
+	ReferrerPolicyOriginWhenCrossOrigin       = "origin-when-cross-origin"
+	ReferrerPolicySameOrigin                  = "same-origin"
+	ReferrerPolicyStrictOrigin                = "strict-origin"
+	ReferrerPolicyStrictOriginWhenCrossOrigin = "strict-origin-when-cross-origin"
+	ReferrerPolicyUnsafeURL                   = "unsafe-url"
+)
+
+// Standard Cross-Origin-Opener-Policy (COOP) directive values.
+const (
+	COOPUnsafeNone            = "unsafe-none"
+	COOPSameOriginAllowPopups = "same-origin-allow-popups"
+	COOPSameOrigin            = "same-origin"
+)
+
+// Standard Cross-Origin-Resource-Policy (CORP) directive values.
+const (
+	CORPSameOrigin  = "same-origin"
+	CORPSameSite    = "same-site"
+	CORPCrossOrigin = "cross-origin"
+)
+
 // SecurityOptions configures the HTTP security headers applied by SecurityWithOptions.
+// Start from DefaultSecurityOptions to preserve baseline headers when adding custom policies.
 type SecurityOptions struct {
-	HSTSMaxAge                int
-	HSTSIncludeSubDomains     bool
-	HSTSPreload               bool
-	FrameOptions              string
-	ReferrerPolicy            string
-	ContentSecurityPolicy     string
-	PermissionsPolicy         string
-	CrossOriginOpenerPolicy   string
+	// HSTSMaxAge sets the Strict-Transport-Security max-age in seconds.
+	// Values <= 0 omit the header. Use constants such as HSTSFiveMinutes, HSTSOneDay,
+	// HSTSOneYear, or HSTSTwoYears to avoid unit mistakes.
+	//
+	// Caution: Browsers refuse to connect if HTTPS breaks before max-age expires.
+	// Start with a short max-age when rolling out HSTS.
+	HSTSMaxAge int
+
+	// HSTSIncludeSubDomains appends "; includeSubDomains" to Strict-Transport-Security
+	// when HSTSMaxAge > 0.
+	//
+	// Caution: Only enable this once every subdomain (including staging and internal hosts)
+	// serves valid HTTPS, or browsers will refuse to connect to those subdomains.
+	HSTSIncludeSubDomains bool
+
+	// HSTSPreload appends "; preload" to Strict-Transport-Security.
+	// To prevent emitting invalid preload directives, it is only applied when
+	// HSTSIncludeSubDomains is true and HSTSMaxAge >= HSTSOneYear (31536000 seconds).
+	//
+	// Caution: Submitting a domain to browser HSTS preload lists is effectively permanent
+	// and takes months to undo.
+	HSTSPreload bool
+
+	// FrameOptions sets X-Frame-Options (e.g., FrameOptionsSameOrigin, FrameOptionsDeny).
+	// Empty omits the header.
+	FrameOptions string
+
+	// ReferrerPolicy sets Referrer-Policy (e.g., ReferrerPolicyStrictOriginWhenCrossOrigin,
+	// ReferrerPolicyNoReferrer). Empty omits the header.
+	ReferrerPolicy string
+
+	// ContentSecurityPolicy sets Content-Security-Policy. Empty omits the header.
+	// Test new policies with ContentSecurityPolicyReportOnly first to avoid blocking
+	// legitimate scripts, styles, or third-party integrations.
+	ContentSecurityPolicy string
+
+	// ContentSecurityPolicyReportOnly sets Content-Security-Policy-Report-Only so browsers
+	// report CSP violations without blocking resources. Empty omits the header.
+	ContentSecurityPolicyReportOnly string
+
+	// PermissionsPolicy sets Permissions-Policy (e.g., "camera=(), microphone=()").
+	// Empty omits the header.
+	PermissionsPolicy string
+
+	// CrossOriginOpenerPolicy sets Cross-Origin-Opener-Policy (e.g., COOPSameOriginAllowPopups,
+	// COOPSameOrigin). Empty omits the header.
+	//
+	// Caution: COOPSameOrigin severs window.opener for cross-origin popups and can break
+	// OAuth/SSO or payment popup flows.
+	CrossOriginOpenerPolicy string
+
+	// CrossOriginResourcePolicy sets Cross-Origin-Resource-Policy (e.g., CORPSameOrigin,
+	// CORPSameSite, CORPCrossOrigin). Empty omits the header.
+	//
+	// Caution: Setting CORPSameOrigin or CORPSameSite globally blocks cross-origin loading
+	// of images, scripts, and other assets even when CORS headers allow it.
 	CrossOriginResourcePolicy string
 }
 
-// Security sets standard HTTP security response headers on every response.
-// Strict-Transport-Security is only set when hstsMaxAge > 0.
+// DefaultSecurityOptions returns a safe baseline SecurityOptions configuration with
+// X-Frame-Options set to SAMEORIGIN and Referrer-Policy set to
+// strict-origin-when-cross-origin. High-impact headers (HSTS, CSP, Permissions-Policy,
+// COOP, and CORP) remain disabled until explicitly enabled.
+//
+// Start from DefaultSecurityOptions when customizing headers with SecurityWithOptions
+// so baseline protections are preserved.
+func DefaultSecurityOptions() SecurityOptions {
+	return SecurityOptions{
+		FrameOptions:   FrameOptionsSameOrigin,
+		ReferrerPolicy: ReferrerPolicyStrictOriginWhenCrossOrigin,
+	}
+}
+
+// Security sets safe default HTTP security response headers on every response:
+// X-Content-Type-Options: nosniff, X-Frame-Options: SAMEORIGIN, and
+// Referrer-Policy: strict-origin-when-cross-origin.
+//
+// Strict-Transport-Security is only set when hstsMaxAge > 0 (in seconds) and applies
+// only to the current host. To opt into includeSubDomains, preload, or additional
+// headers such as Content-Security-Policy, start from DefaultSecurityOptions and pass
+// the result to SecurityWithOptions.
 func Security(hstsMaxAge int) func(http.Handler) http.Handler {
-	return SecurityWithOptions(SecurityOptions{
-		HSTSMaxAge:            hstsMaxAge,
-		HSTSIncludeSubDomains: true,
-		FrameOptions:          "SAMEORIGIN",
-		ReferrerPolicy:        "strict-origin-when-cross-origin",
-	})
+	opts := DefaultSecurityOptions()
+	opts.HSTSMaxAge = hstsMaxAge
+	return SecurityWithOptions(opts)
 }
 
 // SecurityWithOptions sets configurable HTTP security response headers on every response.
+// X-Content-Type-Options: nosniff is always set; all other headers are only set when
+// configured on opts. Headers are applied before calling the next handler so downstream
+// handlers may override or remove individual headers per route.
 func SecurityWithOptions(opts SecurityOptions) func(http.Handler) http.Handler {
 	var hstsValue string
 	if opts.HSTSMaxAge > 0 {
 		hstsValue = fmt.Sprintf("max-age=%d", opts.HSTSMaxAge)
 		if opts.HSTSIncludeSubDomains {
 			hstsValue += "; includeSubDomains"
-		}
-		if opts.HSTSPreload {
-			hstsValue += "; preload"
+			if opts.HSTSPreload && opts.HSTSMaxAge >= HSTSOneYear {
+				hstsValue += "; preload"
+			}
 		}
 	}
 
@@ -59,6 +171,9 @@ func SecurityWithOptions(opts SecurityOptions) func(http.Handler) http.Handler {
 				}
 				if opts.ContentSecurityPolicy != "" {
 					h.Set("Content-Security-Policy", opts.ContentSecurityPolicy)
+				}
+				if opts.ContentSecurityPolicyReportOnly != "" {
+					h.Set("Content-Security-Policy-Report-Only", opts.ContentSecurityPolicyReportOnly)
 				}
 				if opts.PermissionsPolicy != "" {
 					h.Set("Permissions-Policy", opts.PermissionsPolicy)

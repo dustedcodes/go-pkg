@@ -66,7 +66,7 @@ Keep external dependencies as few as possible to minimize supply-chain risk, mai
 | `http/webfile` | Uploaded `multipart.File` helpers | Sniff bytes via `http.DetectContentType(buff[:n])` before trusting filename extensions; stream `Hash` via `io.Copy`; always seek back to `io.SeekStart`. |
 | `http/middleware/assets` | CSS/JS bundler & static server | Protect `devMode` reloads with `sync.RWMutex`; serve static files via `os.OpenInRoot` + `http.ServeContent`; never panic on client write errors; use `minify/v2` and SHA-256 cache busting. |
 | `http/middleware/firewall` | Body limits & IP allowlist | Fail closed on empty allowlist; parse IPv4 & IPv6 via `net.SplitHostPort` + `netip.ParseAddr` (unmapped). |
-| `http/middleware/headers` | Security response headers | Omit `Strict-Transport-Security` when `HSTSMaxAge <= 0`; support CSP/Permissions/COOP via `SecurityWithOptions`. |
+| `http/middleware/headers` | Security response headers | Omit `Strict-Transport-Security` when `HSTSMaxAge <= 0`; `Security` leaves `includeSubDomains` opt-in; guard `HSTSPreload` on `HSTSIncludeSubDomains && HSTSMaxAge >= HSTSOneYear`; provide `DefaultSecurityOptions` and support CSP/CSP-Report-Only/Permissions/COOP/CORP via `SecurityWithOptions`. |
 | `http/middleware/healthz` | Liveness probe (`/ping`) | Handle `GET` and `HEAD` only; omit body on `HEAD`. |
 | `http/middleware/mware` | Middleware composition | Skip `nil` entries; outermost middleware executes first. |
 | `http/middleware/proxy` | Reverse proxy headers | Combine all `r.Header.Values("X-Forwarded-For")` headers; validate IPs via `netip.ParseAddr`; prefer `*FromTrusted` with `[]netip.Prefix`. |

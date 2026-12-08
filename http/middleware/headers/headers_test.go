@@ -12,23 +12,64 @@ func TestSecurity(t *testing.T) {
 	})
 
 	rec := httptest.NewRecorder()
-	Security(31536000)(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	Security(HSTSOneYear)(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 
-	if got := rec.Header().Get("Strict-Transport-Security"); got != "max-age=31536000; includeSubDomains" {
-		t.Errorf("HSTS = %q", got)
+	want := map[string]string{
+		"Strict-Transport-Security":           "max-age=31536000",
+		"X-Content-Type-Options":              "nosniff",
+		"X-Frame-Options":                     FrameOptionsSameOrigin,
+		"Referrer-Policy":                     ReferrerPolicyStrictOriginWhenCrossOrigin,
+		"Content-Security-Policy":             "",
+		"Content-Security-Policy-Report-Only": "",
+		"Permissions-Policy":                  "",
+		"Cross-Origin-Opener-Policy":          "",
+		"Cross-Origin-Resource-Policy":        "",
 	}
-	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Errorf("X-Content-Type-Options = %q", got)
-	}
-	if got := rec.Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
-		t.Errorf("X-Frame-Options = %q", got)
+	for k, v := range want {
+		if got := rec.Header().Get(k); got != v {
+			t.Errorf("%s = %q, want %q", k, got, v)
+		}
 	}
 
-	// hstsMaxAge <= 0 omits HSTS header.
-	rec2 := httptest.NewRecorder()
-	Security(0)(ok).ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/", nil))
-	if got := rec2.Header().Get("Strict-Transport-Security"); got != "" {
-		t.Errorf("expected empty HSTS when maxAge=0, got %q", got)
+	// hstsMaxAge <= 0 omits HSTS header while keeping other defaults.
+	for _, maxAge := range []int{0, -1} {
+		rec2 := httptest.NewRecorder()
+		Security(maxAge)(ok).ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/", nil))
+		if got := rec2.Header().Get("Strict-Transport-Security"); got != "" {
+			t.Errorf("maxAge=%d: expected empty HSTS, got %q", maxAge, got)
+		}
+		if got := rec2.Header().Get("X-Frame-Options"); got != FrameOptionsSameOrigin {
+			t.Errorf("maxAge=%d: X-Frame-Options = %q, want %q", maxAge, got, FrameOptionsSameOrigin)
+		}
+		if got := rec2.Header().Get("Referrer-Policy"); got != ReferrerPolicyStrictOriginWhenCrossOrigin {
+			t.Errorf("maxAge=%d: Referrer-Policy = %q, want %q", maxAge, got, ReferrerPolicyStrictOriginWhenCrossOrigin)
+		}
+	}
+}
+
+func TestDefaultSecurityOptions(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	opts := DefaultSecurityOptions()
+	opts.ContentSecurityPolicyReportOnly = "default-src 'self'"
+
+	rec := httptest.NewRecorder()
+	SecurityWithOptions(opts)(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	want := map[string]string{
+		"Strict-Transport-Security":           "",
+		"X-Content-Type-Options":              "nosniff",
+		"X-Frame-Options":                     FrameOptionsSameOrigin,
+		"Referrer-Policy":                     ReferrerPolicyStrictOriginWhenCrossOrigin,
+		"Content-Security-Policy":             "",
+		"Content-Security-Policy-Report-Only": "default-src 'self'",
+	}
+	for k, v := range want {
+		if got := rec.Header().Get(k); got != v {
+			t.Errorf("%s = %q, want %q", k, got, v)
+		}
 	}
 }
 
@@ -38,33 +79,131 @@ func TestSecurityWithOptions(t *testing.T) {
 	})
 
 	mw := SecurityWithOptions(SecurityOptions{
-		HSTSMaxAge:                63072000,
-		HSTSIncludeSubDomains:     true,
-		HSTSPreload:               true,
-		FrameOptions:              "DENY",
-		ReferrerPolicy:            "no-referrer",
-		ContentSecurityPolicy:     "default-src 'self'",
-		PermissionsPolicy:         "camera=()",
-		CrossOriginOpenerPolicy:   "same-origin",
-		CrossOriginResourcePolicy: "same-site",
+		HSTSMaxAge:                      HSTSTwoYears,
+		HSTSIncludeSubDomains:           true,
+		HSTSPreload:                     true,
+		FrameOptions:                    FrameOptionsDeny,
+		ReferrerPolicy:                  ReferrerPolicyNoReferrer,
+		ContentSecurityPolicy:           "default-src 'self'",
+		ContentSecurityPolicyReportOnly: "default-src 'none'",
+		PermissionsPolicy:               "camera=()",
+		CrossOriginOpenerPolicy:         COOPSameOrigin,
+		CrossOriginResourcePolicy:       CORPSameSite,
 	})
 
 	rec := httptest.NewRecorder()
 	mw(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	want := map[string]string{
-		"Strict-Transport-Security":    "max-age=63072000; includeSubDomains; preload",
-		"X-Content-Type-Options":       "nosniff",
-		"X-Frame-Options":              "DENY",
-		"Referrer-Policy":              "no-referrer",
-		"Content-Security-Policy":      "default-src 'self'",
-		"Permissions-Policy":           "camera=()",
-		"Cross-Origin-Opener-Policy":   "same-origin",
-		"Cross-Origin-Resource-Policy": "same-site",
+		"Strict-Transport-Security":           "max-age=63072000; includeSubDomains; preload",
+		"X-Content-Type-Options":              "nosniff",
+		"X-Frame-Options":                     "DENY",
+		"Referrer-Policy":                     "no-referrer",
+		"Content-Security-Policy":             "default-src 'self'",
+		"Content-Security-Policy-Report-Only": "default-src 'none'",
+		"Permissions-Policy":                  "camera=()",
+		"Cross-Origin-Opener-Policy":          "same-origin",
+		"Cross-Origin-Resource-Policy":        "same-site",
 	}
 	for k, v := range want {
 		if got := rec.Header().Get(k); got != v {
 			t.Errorf("%s = %q, want %q", k, got, v)
 		}
+	}
+}
+
+func TestSecurityWithOptionsZeroValue(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	rec := httptest.NewRecorder()
+	SecurityWithOptions(SecurityOptions{})(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, want %q", got, "nosniff")
+	}
+	omitted := []string{
+		"Strict-Transport-Security",
+		"X-Frame-Options",
+		"Referrer-Policy",
+		"Content-Security-Policy",
+		"Content-Security-Policy-Report-Only",
+		"Permissions-Policy",
+		"Cross-Origin-Opener-Policy",
+		"Cross-Origin-Resource-Policy",
+	}
+	for _, h := range omitted {
+		if got := rec.Header().Get(h); got != "" {
+			t.Errorf("%s = %q, want empty", h, got)
+		}
+	}
+}
+
+func TestHSTSPreloadGuard(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	tests := []struct {
+		name string
+		opts SecurityOptions
+		want string
+	}{
+		{
+			name: "preload ignored without includeSubDomains",
+			opts: SecurityOptions{
+				HSTSMaxAge:            HSTSOneYear,
+				HSTSIncludeSubDomains: false,
+				HSTSPreload:           true,
+			},
+			want: "max-age=31536000",
+		},
+		{
+			name: "preload ignored when max-age below one year",
+			opts: SecurityOptions{
+				HSTSMaxAge:            HSTSOneDay,
+				HSTSIncludeSubDomains: true,
+				HSTSPreload:           true,
+			},
+			want: "max-age=86400; includeSubDomains",
+		},
+		{
+			name: "preload included at exactly one year with includeSubDomains",
+			opts: SecurityOptions{
+				HSTSMaxAge:            HSTSOneYear,
+				HSTSIncludeSubDomains: true,
+				HSTSPreload:           true,
+			},
+			want: "max-age=31536000; includeSubDomains; preload",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			SecurityWithOptions(tc.opts)(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			if got := rec.Header().Get("Strict-Transport-Security"); got != tc.want {
+				t.Errorf("Strict-Transport-Security = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDownstreamOverride(t *testing.T) {
+	custom := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Del("X-Frame-Options")
+		w.Header().Set("Referrer-Policy", ReferrerPolicyNoReferrer)
+		w.WriteHeader(http.StatusOK)
+	})
+
+	rec := httptest.NewRecorder()
+	Security(0)(custom).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if got := rec.Header().Get("X-Frame-Options"); got != "" {
+		t.Errorf("X-Frame-Options = %q, want empty after downstream Del", got)
+	}
+	if got := rec.Header().Get("Referrer-Policy"); got != ReferrerPolicyNoReferrer {
+		t.Errorf("Referrer-Policy = %q, want %q", got, ReferrerPolicyNoReferrer)
 	}
 }

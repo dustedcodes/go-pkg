@@ -37,7 +37,7 @@ Utilities and middleware built on top of `net/http`:
 - `http/htmlview` — Buffered HTML template view rendering helpers with optional dev hot reload (`NewWriter`, `NewWriterFS` for `fs.FS`/`embed.FS`).
 - `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`), SHA-256 cache buster, and static file server confined with `os.OpenInRoot` (`NewMiddleware`, `NewMiddlewareFS` for `fs.FS`/`embed.FS`).
 - `http/middleware/firewall` — Request size limiting (`LimitRequestSize`), fail-closed IPv4/IPv6 IP allowlisting (`RestrictByIP`), and fail-closed `Host` allowlisting (`AllowHosts`).
-- `http/middleware/headers` — Security headers middleware (`Security`, `SecurityWithOptions`, including CSP, Permissions-Policy, COOP, and CORP).
+- `http/middleware/headers` — Security headers middleware (`Security`, `DefaultSecurityOptions`, `SecurityWithOptions`, and header/HSTS duration constants, including CSP, CSP-Report-Only, Permissions-Policy, COOP, and CORP).
 - `http/middleware/healthz` — `GET`/`HEAD /ping` liveness probe.
 - `http/middleware/mware` — Middleware chain composition (`Bind`).
 - `http/middleware/proxy` — Reverse proxy forwarding header helpers. Prefer `GetRealIPFromTrusted` and `ForwardedHeadersFromTrusted` with explicit trusted proxy CIDRs (`[]netip.Prefix`).
