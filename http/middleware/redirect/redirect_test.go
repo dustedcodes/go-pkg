@@ -1,6 +1,7 @@
 package redirect
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -57,7 +58,11 @@ func TestForceHTTPS_AndHosts(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	h := ForceHTTPSFromTrusted(true, nil, "example.com")(ok)
+	httpsMW, err := ForceHTTPSFromTrusted(true, nil, "example.com")
+	if err != nil {
+		t.Fatalf("ForceHTTPSFromTrusted failed: %v", err)
+	}
+	h := httpsMW(ok)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "http://example.com/login?next=/app", nil)
 	// Crafted RequestURI with @evil.com must not cause open redirect.
@@ -89,7 +94,11 @@ func TestForceHTTPSFromTrusted_BlocksSpoofedForwardedProto(t *testing.T) {
 	})
 
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
-	h := ForceHTTPSFromTrusted(true, trusted, "example.com")(ok)
+	httpsMW, err := ForceHTTPSFromTrusted(true, trusted, "example.com")
+	if err != nil {
+		t.Fatalf("ForceHTTPSFromTrusted failed: %v", err)
+	}
+	h := httpsMW(ok)
 
 	// Untrusted client sends spoofed X-Forwarded-Proto: https -> must STILL redirect to HTTPS.
 	rec := httptest.NewRecorder()
@@ -129,8 +138,23 @@ func TestRedirect_CaseInsensitiveMapCloneAndProxyComposition(t *testing.T) {
 	})
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 
+	// Enabled with no usable hosts returns ErrNoAllowedHosts; disabled returns pass-through.
+	if _, err := ForceHTTPSFromTrusted(true, trusted); !errors.Is(err, ErrNoAllowedHosts) {
+		t.Fatalf("zero hosts err = %v, want ErrNoAllowedHosts", err)
+	}
+	if _, err := ForceHTTPSFromTrusted(true, trusted, "", "   "); !errors.Is(err, ErrNoAllowedHosts) {
+		t.Fatalf("blank hosts err = %v, want ErrNoAllowedHosts", err)
+	}
+	if disabledMW, err := ForceHTTPSFromTrusted(false, trusted); err != nil || disabledMW == nil {
+		t.Fatalf("disabled ForceHTTPSFromTrusted nonNil=%t err=%v", disabledMW != nil, err)
+	}
+
 	// Case-insensitive ForceHTTPSFromTrusted.
-	httpsMW := ForceHTTPSFromTrusted(true, trusted, "example.com")(ok)
+	httpsFactory, err := ForceHTTPSFromTrusted(true, trusted, "example.com")
+	if err != nil {
+		t.Fatalf("ForceHTTPSFromTrusted failed: %v", err)
+	}
+	httpsMW := httpsFactory(ok)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "http://EXAMPLE.COM/login", nil)
 	req.RemoteAddr = "198.51.100.9:1234"

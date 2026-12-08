@@ -186,6 +186,7 @@ go test -fuzz=FuzzUnpad -fuzztime=10s ./security/pkcs7
 go test -fuzz=FuzzDecryptGCM -fuzztime=10s ./security/aes
 go test -fuzz=FuzzValidate -fuzztime=10s ./security/token
 go test -fuzz=FuzzDecode -fuzztime=10s ./encoding/base62
+go test -fuzz=FuzzProxyParsers -fuzztime=10s ./http/middleware/proxy
 go test -fuzz=FuzzParseForwarded -fuzztime=10s ./logging/middlewares/httplogger
 go test -fuzz=FuzzParseLevel -fuzztime=10s ./logging/handlers/logfmt
 go test -fuzz=FuzzParseEnv -fuzztime=10s ./config/dotenv

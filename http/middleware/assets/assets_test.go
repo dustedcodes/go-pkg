@@ -86,10 +86,14 @@ func TestAssets_ValidationMethodsAndOptions(t *testing.T) {
 	}
 
 	fsys := fstest.MapFS{
-		"a.js":     &fstest.MapFile{Data: []byte("const a = 1")},
-		"b.js":     &fstest.MapFile{Data: []byte("(function(){ console.log(a) })()")},
-		"doc.pdf":  &fstest.MapFile{Data: []byte("%PDF-1.4")},
-		"font.ttf": &fstest.MapFile{Data: []byte{0x00, 0x01}},
+		"a.js":                           &fstest.MapFile{Data: []byte("const a = 1")},
+		"b.js":                           &fstest.MapFile{Data: []byte("(function(){ console.log(a) })()")},
+		"doc.pdf":                        &fstest.MapFile{Data: []byte("%PDF-1.4")},
+		"font.ttf":                       &fstest.MapFile{Data: []byte{0x00, 0x01}},
+		".config/creds.json":             &fstest.MapFile{Data: []byte(`{"secret":"nope"}`)},
+		".secret.txt":                    &fstest.MapFile{Data: []byte("hidden")},
+		".well-known/security.txt":       &fstest.MapFile{Data: []byte("Contact: mailto:sec@example.com\n")},
+		".well-known/.hidden-nested.txt": &fstest.MapFile{Data: []byte("nested-hidden")},
 	}
 	mw, err := NewFS(fsys, Options{
 		CacheControl:   "public, max-age=3600",
@@ -136,6 +140,20 @@ func TestAssets_ValidationMethodsAndOptions(t *testing.T) {
 	handler.ServeHTTP(recTTF, httptest.NewRequest(http.MethodGet, "/font.ttf", nil))
 	if recTTF.Code != http.StatusOK || recTTF.Header().Get("Content-Type") != "font/ttf" {
 		t.Fatalf("ttf response: code=%d ct=%q", recTTF.Code, recTTF.Header().Get("Content-Type"))
+	}
+
+	// Hidden files and directories are skipped, except .well-known.
+	for _, hiddenPath := range []string{"/.config/creds.json", "/.secret.txt", "/.well-known/.hidden-nested.txt"} {
+		recHidden := httptest.NewRecorder()
+		handler.ServeHTTP(recHidden, httptest.NewRequest(http.MethodGet, hiddenPath, nil))
+		if recHidden.Code != http.StatusNotFound {
+			t.Errorf("hidden path %q returned %d, want 404", hiddenPath, recHidden.Code)
+		}
+	}
+	recWK := httptest.NewRecorder()
+	handler.ServeHTTP(recWK, httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil))
+	if recWK.Code != http.StatusOK || !strings.Contains(recWK.Body.String(), "sec@example.com") {
+		t.Fatalf(".well-known/security.txt response: code=%d body=%q", recWK.Code, recWK.Body.String())
 	}
 }
 

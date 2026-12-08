@@ -363,6 +363,10 @@ func shortSHA256Hex(content string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+func isHiddenEntry(name string) bool {
+	return strings.HasPrefix(name, ".") && name != "." && name != ".well-known"
+}
+
 func (m *Middleware) initAssets() error {
 	logInfo := func(msg, path string) {
 		if m.logger != nil {
@@ -415,7 +419,16 @@ func (m *Middleware) initAssets() error {
 			if walkErr != nil {
 				return walkErr
 			}
-			if d.IsDir() || path == "." {
+			if path == "." {
+				return nil
+			}
+			if isHiddenEntry(d.Name()) {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
 				return nil
 			}
 			return handleEntry(path, func() ([]byte, error) {
@@ -426,6 +439,15 @@ func (m *Middleware) initAssets() error {
 		err = filepath.WalkDir(m.dirPath, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
+			}
+			if path == m.dirPath {
+				return nil
+			}
+			if isHiddenEntry(d.Name()) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 			if d.IsDir() {
 				return nil

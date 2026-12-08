@@ -67,11 +67,12 @@ func TestRequestAttributes(t *testing.T) {
 			},
 		},
 		{
-			name: "X-Forwarded Headers Walk Right-To-Left Skipping Trusted Proxies",
+			name: "X-Forwarded Headers Walk Right-To-Left And Ignore Spoofed X-Real-IP / Leading Host",
 			headers: map[string]string{
+				"X-Real-IP":         "6.6.6.6",
 				"X-Forwarded-For":   "1.2.3.4, 203.0.113.55, 10.0.0.2",
-				"X-Forwarded-Host":  "example.com:8080",
-				"X-Forwarded-Proto": "https",
+				"X-Forwarded-Host":  "evil.com, example.com:8080",
+				"X-Forwarded-Proto": "http, https",
 			},
 			remoteAddr:     "127.0.0.1:12345",
 			trustedProxies: loopbackTrusted,

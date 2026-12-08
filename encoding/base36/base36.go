@@ -2,10 +2,29 @@
 package base36
 
 import (
-	"fmt"
+	"errors"
 	"strconv"
 	"strings"
 )
+
+var (
+	// ErrEmptyInput indicates that an empty string was passed to a Decode function.
+	ErrEmptyInput = errors.New("base36: empty input")
+	// ErrInvalidInput indicates that the input contains invalid syntax or characters.
+	ErrInvalidInput = errors.New("base36: invalid input")
+	// ErrOverflow indicates that the decoded value exceeds the target integer type bounds.
+	ErrOverflow = errors.New("base36: integer overflow")
+)
+
+func classifyParseError(str string, err error) error {
+	if str == "" {
+		return ErrEmptyInput
+	}
+	if errors.Is(err, strconv.ErrRange) {
+		return ErrOverflow
+	}
+	return ErrInvalidInput
+}
 
 // EncodeToString encodes an integer into an uppercase Base36 string (0-9, A-Z).
 func EncodeToString(num int) string {
@@ -23,29 +42,31 @@ func EncodeUint64(num uint64) string {
 }
 
 // Decode decodes a case-insensitive Base36 string into an integer.
-// It returns an error if str is empty, contains invalid characters, or overflows int.
+// It returns ErrEmptyInput, ErrInvalidInput, or ErrOverflow without echoing raw input.
 func Decode(str string) (int, error) {
 	v, err := strconv.ParseInt(str, 36, 0)
 	if err != nil {
-		return 0, fmt.Errorf("base36: invalid input: %w", err)
+		return 0, classifyParseError(str, err)
 	}
 	return int(v), nil
 }
 
 // DecodeInt64 decodes a case-insensitive Base36 string into a signed 64-bit integer.
+// It returns ErrEmptyInput, ErrInvalidInput, or ErrOverflow without echoing raw input.
 func DecodeInt64(str string) (int64, error) {
 	v, err := strconv.ParseInt(str, 36, 64)
 	if err != nil {
-		return 0, fmt.Errorf("base36: invalid input: %w", err)
+		return 0, classifyParseError(str, err)
 	}
 	return v, nil
 }
 
 // DecodeUint64 decodes a case-insensitive Base36 string into an unsigned 64-bit integer.
+// It returns ErrEmptyInput, ErrInvalidInput, or ErrOverflow without echoing raw input.
 func DecodeUint64(str string) (uint64, error) {
 	v, err := strconv.ParseUint(str, 36, 64)
 	if err != nil {
-		return 0, fmt.Errorf("base36: invalid input: %w", err)
+		return 0, classifyParseError(str, err)
 	}
 	return v, nil
 }

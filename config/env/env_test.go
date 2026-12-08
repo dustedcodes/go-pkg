@@ -98,8 +98,12 @@ func TestErrorReturningHelpersAndNoSecretLeak(t *testing.T) {
 	if err != nil || len(prefixes) != 3 {
 		t.Fatalf("GetPrefixes = (%v, %v)", prefixes, err)
 	}
-	t.Setenv("TEST_BAD_PREFIXES", "not-a-cidr")
-	if _, err := GetPrefixes("TEST_BAD_PREFIXES"); err == nil {
+	t.Setenv("TEST_BAD_PREFIXES", "SECRET_BAD_CIDR_VALUE")
+	_, badPrefErr := GetPrefixes("TEST_BAD_PREFIXES")
+	if badPrefErr == nil {
 		t.Fatal("expected error for invalid prefix")
+	}
+	if strings.Contains(badPrefErr.Error(), "SECRET_BAD_CIDR_VALUE") {
+		t.Errorf("GetPrefixes error leaked raw env var value: %v", badPrefErr)
 	}
 }

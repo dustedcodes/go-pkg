@@ -334,6 +334,18 @@ func lastForwardedProto(elements []ForwardedElement) string {
 	return ""
 }
 
+func lastHeaderToken(values []string) string {
+	var last string
+	for _, headerVal := range values {
+		for part := range strings.SplitSeq(headerVal, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				last = trimmed
+			}
+		}
+	}
+	return last
+}
+
 func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr {
 	// Log according to OpenTelemetry HTTP Server Semantic Conventions:
 	// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server
@@ -359,7 +371,7 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 	if host == "" {
 		if trustForwardHeaders {
 			host, port = firstHostPort(
-				r.Header.Get("X-Forwarded-Host"),
+				lastHeaderToken(r.Header.Values("X-Forwarded-Host")),
 				r.Host,
 			)
 		} else {
@@ -371,7 +383,7 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 	// Priority: Forwarded > X-Forwarded-Proto > TLS > Default (http)
 	scheme := lastForwardedProto(forwarded)
 	if scheme == "" && trustForwardHeaders {
-		scheme = r.Header.Get("X-Forwarded-Proto")
+		scheme = lastHeaderToken(r.Header.Values("X-Forwarded-Proto"))
 	}
 	if scheme == "" {
 		if r.TLS != nil {
@@ -392,7 +404,7 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 	}
 
 	// Determine Client Address
-	// Priority: Forwarded > X-Real-IP > X-Forwarded-For > RemoteAddr
+	// Priority: Forwarded > X-Forwarded-For (right-to-left skipping trusted proxies) > RemoteAddr
 	clientAddress := ""
 	clientPort := -1
 
@@ -403,7 +415,6 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 	if clientAddress == "" {
 		if trustForwardHeaders {
 			clientAddress, clientPort = firstHostPort(
-				r.Header.Get("X-Real-IP"),
 				proxy.ClientIPFromXFF(r.Header.Values("X-Forwarded-For"), opts.trustedProxies),
 				r.RemoteAddr,
 			)

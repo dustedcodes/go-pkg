@@ -117,7 +117,7 @@ func (v *Validator) currentTime() time.Time {
 
 func (v *Validator) validateV2(kind, tok string) (*ValidatedToken, error) {
 	if v == nil || len(v.keys) == 0 {
-		return nil, ErrV2Disabled
+		return nil, fmt.Errorf("%w: %w", ErrInvalidToken, ErrV2Disabled)
 	}
 
 	parts := strings.Split(tok, ".")
@@ -128,7 +128,7 @@ func (v *Validator) validateV2(kind, tok string) (*ValidatedToken, error) {
 	keyID := parts[1]
 	key, ok := v.keys[keyID]
 	if !ok {
-		return nil, ErrUnknownKeyID
+		return nil, fmt.Errorf("%w: %w", ErrInvalidToken, ErrUnknownKeyID)
 	}
 
 	strictBase64 := base64.RawURLEncoding.Strict()
@@ -172,7 +172,7 @@ func (v *Validator) validateV2(kind, tok string) (*ValidatedToken, error) {
 
 func (v *Validator) validateV1(kind, tok string) (*ValidatedToken, error) {
 	if v == nil || len(v.encryptionKey) == 0 || len(v.signingKey) == 0 {
-		return nil, ErrLegacyDisabled
+		return nil, fmt.Errorf("%w: %w", ErrInvalidToken, ErrLegacyDisabled)
 	}
 
 	// Decompose the token into the two core parts: signature and encrypted data.

@@ -205,21 +205,23 @@ func Test_GCM_KeyRotationAndLegacyMigration(t *testing.T) {
 	}
 
 	// Expired v2 token fails.
-	expiredV2, err := genK2.Generate("session", []byte("old"), -time.Second)
+	genK2.now = func() time.Time { return time.Now().Add(-2 * time.Minute) }
+	expiredV2, err := genK2.Generate("session", []byte("old"), time.Minute)
+	genK2.now = time.Now
 	if err != nil {
 		t.Fatalf("expired Generate failed: %v", err)
 	}
-	if _, _, valErr := validator.Validate("session", expiredV2); valErr == nil {
-		t.Error("expected error for expired v2 token")
+	if _, _, valErr := validator.Validate("session", expiredV2); !errors.Is(valErr, ErrExpired) {
+		t.Errorf("expected ErrExpired for expired v2 token, got %v", valErr)
 	}
 
-	// GCM-only validator rejects legacy v1 tokens.
+	// GCM-only validator rejects legacy v1 tokens and wraps both ErrLegacyDisabled and ErrInvalidToken.
 	strictV2, err := NewGCMValidator(map[string][]byte{"k2": key2})
 	if err != nil {
 		t.Fatalf("strict NewGCMValidator failed: %v", err)
 	}
-	if _, _, valErr := strictV2.Validate("session", tokV1); valErr == nil {
-		t.Error("expected strict v2 validator to reject v1 token")
+	if _, _, valErr := strictV2.Validate("session", tokV1); !errors.Is(valErr, ErrLegacyDisabled) || !errors.Is(valErr, ErrInvalidToken) {
+		t.Errorf("strict v2 validator v1 err = %v, want ErrLegacyDisabled & ErrInvalidToken", valErr)
 	}
 }
 
@@ -293,8 +295,17 @@ func Test_SentinelErrorsKeyIDValidationAndValidateToken(t *testing.T) {
 		t.Fatalf("unexpected v1 ValidatedToken: %+v", vt1)
 	}
 
-	// Expired token wraps ErrExpired.
-	expTok, err := genV2.Generate("session", []byte("old"), -time.Second)
+	// Non-positive TTL rejected with ErrInvalidTTL.
+	for _, badTTL := range []time.Duration{0, -time.Second} {
+		if _, ttlErr := genV2.Generate("session", []byte("x"), badTTL); !errors.Is(ttlErr, ErrInvalidTTL) {
+			t.Errorf("Generate(ttl=%v) err = %v, want ErrInvalidTTL", badTTL, ttlErr)
+		}
+	}
+
+	// Expired token wraps ErrExpired (distinct from ErrInvalidToken).
+	genV2.now = func() time.Time { return time.Now().Add(-2 * time.Minute) }
+	expTok, err := genV2.Generate("session", []byte("old"), time.Minute)
+	genV2.now = time.Now
 	if err != nil {
 		t.Fatalf("Generate expired failed: %v", err)
 	}
@@ -302,9 +313,9 @@ func Test_SentinelErrorsKeyIDValidationAndValidateToken(t *testing.T) {
 		t.Fatalf("expired token err = %v, want ErrExpired", err)
 	}
 
-	// Unknown key ID wraps ErrUnknownKeyID.
+	// Unknown key ID wraps both ErrUnknownKeyID and ErrInvalidToken.
 	unknown := strings.Replace(tok, "v2.k_2026-01.", "v2.other.", 1)
-	if _, err := v.ValidateToken("session", unknown); !errors.Is(err, ErrUnknownKeyID) {
-		t.Fatalf("unknown keyID err = %v, want ErrUnknownKeyID", err)
+	if _, err := v.ValidateToken("session", unknown); !errors.Is(err, ErrUnknownKeyID) || !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("unknown keyID err = %v, want ErrUnknownKeyID & ErrInvalidToken", err)
 	}
 }

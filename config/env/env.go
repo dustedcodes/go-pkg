@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dustedcodes/go-pkg/internal/netutil"
 )
 
 // GetOrDefault returns the value of a given environment variable
@@ -155,7 +157,7 @@ func GetSlice(key, sep string, fallback []string) []string {
 
 // GetPrefixes parses a comma-separated list of CIDR prefixes (e.g., "10.0.0.0/8") and/or
 // bare IP addresses (e.g., "127.0.0.1", "::1") from key. Returns nil, nil when key is unset
-// or whitespace-only.
+// or whitespace-only. Parse errors identify key without echoing the raw variable value.
 func GetPrefixes(key string) ([]netip.Prefix, error) {
 	val, ok := os.LookupEnv(key)
 	if !ok || strings.TrimSpace(val) == "" {
@@ -163,24 +165,14 @@ func GetPrefixes(key string) ([]netip.Prefix, error) {
 	}
 	var prefixes []netip.Prefix
 	for part := range strings.SplitSeq(val, ",") {
-		s := strings.TrimSpace(part)
-		if s == "" {
+		if strings.TrimSpace(part) == "" {
 			continue
 		}
-		if strings.Contains(s, "/") {
-			p, err := netip.ParsePrefix(s)
-			if err != nil {
-				return nil, fmt.Errorf("env: invalid CIDR prefix in %q: %w", key, err)
-			}
-			prefixes = append(prefixes, p.Masked())
-			continue
-		}
-		addr, err := netip.ParseAddr(s)
+		p, err := netutil.ParsePrefix(part)
 		if err != nil {
-			return nil, fmt.Errorf("env: invalid IP address in %q: %w", key, err)
+			return nil, fmt.Errorf("env: invalid prefix in %q: %w", key, err)
 		}
-		addr = addr.Unmap()
-		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		prefixes = append(prefixes, p)
 	}
 	return prefixes, nil
 }

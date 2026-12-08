@@ -20,6 +20,8 @@ var (
 	ErrEmptyKey = errors.New("sig: signing key must not be empty")
 	// ErrNilHasher indicates that a nil HashFactory was provided.
 	ErrNilHasher = errors.New("sig: hash factory must not be nil")
+	// ErrUninitialized indicates that a nil or zero-value Signer was used without calling New/NewSHA256.
+	ErrUninitialized = errors.New("sig: signer is not initialized")
 )
 
 // Signer computes and verifies HMAC signatures using a validated, cloned key.
@@ -49,13 +51,24 @@ func NewSHA256(key []byte) (*Signer, error) {
 	return New(sha256.New, key)
 }
 
+func (s *Signer) isReady() bool {
+	return s != nil && s.hasher != nil && len(s.key) > 0
+}
+
 // Sign computes the HMAC signature of msg.
+// Returns nil without panicking if s is nil or zero-initialized.
 func (s *Signer) Sign(msg []byte) []byte {
+	if !s.isReady() {
+		return nil
+	}
 	return Compute(s.hasher, s.key, msg)
 }
 
 // SignReader streams r into the HMAC and returns the computed signature.
 func (s *Signer) SignReader(r io.Reader) ([]byte, error) {
+	if !s.isReady() {
+		return nil, ErrUninitialized
+	}
 	if r == nil {
 		return nil, errors.New("sig: reader must not be nil")
 	}
@@ -67,12 +80,20 @@ func (s *Signer) SignReader(r io.Reader) ([]byte, error) {
 }
 
 // Verify checks signature against msg in constant time.
+// Returns false without panicking if s is nil or zero-initialized.
 func (s *Signer) Verify(msg, signature []byte) bool {
+	if !s.isReady() {
+		return false
+	}
 	return Validate(s.hasher, s.key, msg, signature)
 }
 
 // VerifyHex decodes a hex-encoded signature and verifies it against msg in constant time.
+// Returns false without panicking if s is nil or zero-initialized.
 func (s *Signer) VerifyHex(msg []byte, hexSig string) bool {
+	if !s.isReady() {
+		return false
+	}
 	rawSig, err := hex.DecodeString(hexSig)
 	if err != nil {
 		return false

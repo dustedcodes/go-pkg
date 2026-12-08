@@ -1,6 +1,8 @@
 package base36
 
 import (
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -49,9 +51,22 @@ func Test_Decode(t *testing.T) {
 		areEqual(t, tt.want, got)
 	}
 
-	for _, bad := range []string{"", "!", "٢", "ZZZZZZZZZZZZZZZZZZZZ"} {
-		if _, err := Decode(bad); err == nil {
-			t.Errorf("Decode(%q) expected error", bad)
+	for _, bad := range []struct {
+		input string
+		want  error
+	}{
+		{"", ErrEmptyInput},
+		{"!", ErrInvalidInput},
+		{"s3cr3t!value", ErrInvalidInput},
+		{"٢", ErrInvalidInput},
+		{"ZZZZZZZZZZZZZZZZZZZZ", ErrOverflow},
+	} {
+		_, err := Decode(bad.input)
+		if !errors.Is(err, bad.want) {
+			t.Errorf("Decode(%q) err = %v, want %v", bad.input, err, bad.want)
+		}
+		if bad.input != "" && strings.Contains(err.Error(), bad.input) {
+			t.Errorf("Decode(%q) error echoed raw input: %v", bad.input, err)
 		}
 	}
 

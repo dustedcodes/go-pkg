@@ -85,7 +85,7 @@ func RestrictByPrefix(
 // If unauthorized is nil, HTTP 421 Misdirected Request is returned.
 func AllowHosts(
 	allowedHosts []string,
-	unauthorized http.HandlerFunc,
+	unauthorized http.Handler,
 ) func(http.Handler) http.Handler {
 	allowed := make(map[string]struct{}, len(allowedHosts))
 	for _, host := range allowedHosts {
@@ -96,16 +96,16 @@ func AllowHosts(
 
 	deny := unauthorized
 	if deny == nil {
-		deny = func(w http.ResponseWriter, _ *http.Request) {
+		deny = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, http.StatusText(http.StatusMisdirectedRequest), http.StatusMisdirectedRequest)
-		}
+		})
 	}
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				if len(allowed) == 0 {
-					deny(w, r)
+					deny.ServeHTTP(w, r)
 					return
 				}
 				reqHost := strings.ToLower(strings.TrimSpace(r.Host))
@@ -113,7 +113,7 @@ func AllowHosts(
 					next.ServeHTTP(w, r)
 					return
 				}
-				deny(w, r)
+				deny.ServeHTTP(w, r)
 			})
 	}
 }

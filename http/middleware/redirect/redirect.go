@@ -2,6 +2,7 @@
 package redirect
 
 import (
+	"errors"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -15,6 +16,9 @@ const (
 	httpProto  = "http"
 	httpsProto = "https"
 )
+
+// ErrNoAllowedHosts is returned by ForceHTTPSFromTrusted when enabled with no non-empty hosts.
+var ErrNoAllowedHosts = errors.New("redirect: ForceHTTPSFromTrusted requires at least one non-empty host when enabled")
 
 func redirectStatus(method string) int {
 	if method == http.MethodGet || method == http.MethodHead {
@@ -54,7 +58,11 @@ func safeFullURL(
 
 // ForceHTTPSFromTrusted redirects matching HTTP requests to HTTPS for allowlisted hosts
 // (case-insensitive), honoring X-Forwarded-Proto ONLY when the immediate peer is within
-// trustedProxies. At least one host must be provided; passing no hosts disables redirection.
+// trustedProxies.
+//
+// When enable is false, a pass-through middleware and nil error are returned (even if hosts is empty).
+// When enable is true and no non-empty host remains after trimming, ErrNoAllowedHosts is returned
+// so misconfigured/empty host lists cannot silently disable HTTPS enforcement.
 //
 // This middleware composes safely with proxy.ForwardedHeadersFromTrusted in either order
 // by delegating peer-trust and HTTPS detection to proxy.IsHTTPS.
@@ -62,9 +70,9 @@ func ForceHTTPSFromTrusted(
 	enable bool,
 	trustedProxies []netip.Prefix,
 	hosts ...string,
-) func(http.Handler) http.Handler {
+) (func(http.Handler) http.Handler, error) {
 	if !enable {
-		return func(next http.Handler) http.Handler { return next }
+		return func(next http.Handler) http.Handler { return next }, nil
 	}
 	trusted := slices.Clone(trustedProxies)
 	allowHosts := make(map[string]string, len(hosts))
@@ -74,7 +82,7 @@ func ForceHTTPSFromTrusted(
 		}
 	}
 	if len(allowHosts) == 0 {
-		return func(next http.Handler) http.Handler { return next }
+		return nil, ErrNoAllowedHosts
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
@@ -89,7 +97,7 @@ func ForceHTTPSFromTrusted(
 				next.ServeHTTP(w, r)
 			},
 		)
-	}
+	}, nil
 }
 
 // TrailingSlash redirects requests with a trailing slash (other than "/")

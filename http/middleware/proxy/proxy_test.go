@@ -214,3 +214,20 @@ func TestSharedTrustHelpers(t *testing.T) {
 		t.Errorf("GetRealIPFromTrusted XFF = %q, want 203.0.113.9", gotRealIP)
 	}
 }
+
+func FuzzProxyParsers(f *testing.F) {
+	f.Add("10.0.0.1:443", "10.0.0.0/8", "1.2.3.4, 203.0.113.9, 10.0.0.2")
+	f.Add("[fd12::1]:8443", "fd00::/8", "2001:db8::1, fd12::1")
+	f.Add("[::1]", "::1", "")
+	f.Add("garbage", "not-a-cidr", ",,,")
+
+	f.Fuzz(func(_ *testing.T, remoteAddr, entry, xff string) {
+		prefixes, err := ParseTrustedProxies(entry)
+		if err == nil {
+			_ = IsTrustedPeer(remoteAddr, prefixes)
+			_ = ClientIPFromXFF([]string{xff}, prefixes)
+		}
+		_ = IsTrustedPeer(remoteAddr, nil)
+		_ = ClientIPFromXFF([]string{xff}, nil)
+	})
+}

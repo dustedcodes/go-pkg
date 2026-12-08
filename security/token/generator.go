@@ -27,6 +27,8 @@ var (
 	ErrUnknownKeyID = errors.New("token: unknown key ID")
 	// ErrInvalidKind indicates that the token kind argument is empty or contains '.'.
 	ErrInvalidKind = errors.New("token: invalid kind")
+	// ErrInvalidTTL indicates that a non-positive TTL was passed to Generate.
+	ErrInvalidTTL = errors.New("token: ttl must be positive")
 	// ErrLegacyDisabled indicates that a v1 token was presented to a validator without legacy keys configured.
 	ErrLegacyDisabled = errors.New("token: legacy v1 tokens are not enabled")
 	// ErrV2Disabled indicates that a v2 token was presented to a validator without v2 keys configured.
@@ -82,14 +84,17 @@ func NewGCMGenerator(keyID string, encryptionKey []byte) (*Generator, error) {
 	}, nil
 }
 
-// Generate encrypts and authenticates data with a token kind and time-to-live.
-// kind must be non-empty and must not contain '.'.
+// Generate encrypts and authenticates data with a token kind and positive time-to-live.
+// kind must be non-empty and must not contain '.'. ttl must be > 0.
 func (g *Generator) Generate(kind string, data []byte, ttl time.Duration) (string, error) {
 	if g == nil || len(g.encryptionKey) == 0 {
 		return "", ErrUninitialized
 	}
 	if kind == "" || strings.Contains(kind, ".") {
 		return "", fmt.Errorf("%w: must be non-empty and must not contain '.'", ErrInvalidKind)
+	}
+	if ttl <= 0 {
+		return "", ErrInvalidTTL
 	}
 
 	nowFn := g.now

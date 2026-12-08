@@ -108,9 +108,9 @@ func TestAllowHosts_CaseInsensitiveAndFailClosed(t *testing.T) {
 	}
 
 	// Custom unauthorized handler.
-	customMW := AllowHosts([]string{"example.com"}, func(w http.ResponseWriter, _ *http.Request) {
+	customMW := AllowHosts([]string{"example.com"}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
-	})(okHandler)
+	}))(okHandler)
 	recCustom := httptest.NewRecorder()
 	reqCustom := httptest.NewRequest(http.MethodGet, "http://evil.com/", nil)
 	customMW.ServeHTTP(recCustom, reqCustom)

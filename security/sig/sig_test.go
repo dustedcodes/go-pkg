@@ -91,4 +91,16 @@ func Test_Signer(t *testing.T) {
 	if err != nil || !bytes.Equal(streamMac, mac) {
 		t.Fatalf("SignReader = (%x, %v), want %x", streamMac, err, mac)
 	}
+
+	// Zero-value Signer must not panic.
+	var zero Signer
+	if got := zero.Sign(msg); got != nil {
+		t.Errorf("zero Signer.Sign = %x, want nil", got)
+	}
+	if _, err := zero.SignReader(strings.NewReader("hi")); !errors.Is(err, ErrUninitialized) {
+		t.Errorf("zero Signer.SignReader err = %v, want ErrUninitialized", err)
+	}
+	if zero.Verify(msg, mac) || zero.VerifyHex(msg, hex.EncodeToString(mac)) {
+		t.Error("zero Signer.Verify must return false")
+	}
 }

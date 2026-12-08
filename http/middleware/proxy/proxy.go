@@ -10,6 +10,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/dustedcodes/go-pkg/internal/netutil"
 )
 
 const https = "https"
@@ -53,24 +55,11 @@ func withOriginalPeerAddr(r *http.Request) *http.Request {
 func ParseTrustedProxies(entries ...string) ([]netip.Prefix, error) {
 	prefixes := make([]netip.Prefix, 0, len(entries))
 	for _, raw := range entries {
-		s := strings.TrimSpace(raw)
-		if s == "" {
-			return nil, fmt.Errorf("proxy: empty trusted proxy entry")
-		}
-		if strings.Contains(s, "/") {
-			p, err := netip.ParsePrefix(s)
-			if err != nil {
-				return nil, fmt.Errorf("proxy: invalid CIDR prefix %q: %w", s, err)
-			}
-			prefixes = append(prefixes, p.Masked())
-			continue
-		}
-		addr, err := netip.ParseAddr(s)
+		p, err := netutil.ParsePrefix(raw)
 		if err != nil {
-			return nil, fmt.Errorf("proxy: invalid IP address %q: %w", s, err)
+			return nil, fmt.Errorf("proxy: %w", err)
 		}
-		addr = addr.Unmap()
-		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		prefixes = append(prefixes, p)
 	}
 	return prefixes, nil
 }
