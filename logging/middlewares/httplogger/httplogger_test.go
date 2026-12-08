@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"reflect"
 	"regexp"
 	"strings"
@@ -411,4 +412,81 @@ func TestNewUUIDv4AndSanitizeRequestID(t *testing.T) {
 
 func httpStatusStr(v int) string {
 	return strings.TrimSpace(slog.IntValue(v).String())
+}
+
+func TestRequestScopedTrustedProxiesAndDisableHeaderLogging(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+
+	t.Run("Untrusted peer cannot spoof forwarding headers", func(t *testing.T) {
+		var buf bytes.Buffer
+		mw := RequestScoped(Config{
+			BaseHandler:          logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+			LogRequest:           true,
+			DisableHeaderLogging: true,
+			TrustedProxies:       trusted,
+		})
+		handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/blog", nil)
+		req.RemoteAddr = "198.51.100.42:55555"
+		req.Header.Set("Forwarded", "for=1.2.3.4;host=evil.com;proto=https")
+		req.Header.Set("X-Forwarded-For", "1.2.3.4")
+		req.Header.Set("X-Forwarded-Host", "evil.com")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("X-Real-IP", "1.2.3.4")
+		req.Header.Set("X-Custom-Header", "should-not-log")
+		req.Header.Set("User-Agent", "TestAgent")
+
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+		out := buf.String()
+
+		for _, want := range []string{
+			"client.address=198.51.100.42",
+			"server.address=example.com",
+			"url.scheme=http",
+			"user_agent.original=TestAgent",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output %q missing %q", out, want)
+			}
+		}
+		for _, forbid := range []string{"1.2.3.4", "evil.com", "http.request.header.", "should-not-log"} {
+			if strings.Contains(out, forbid) {
+				t.Errorf("output %q should not contain %q", out, forbid)
+			}
+		}
+	})
+
+	t.Run("Trusted proxy forwarding headers are honored", func(t *testing.T) {
+		var buf bytes.Buffer
+		mw := RequestScoped(Config{
+			BaseHandler:    logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+			LogRequest:     true,
+			TrustedProxies: trusted,
+		})
+		handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		req := httptest.NewRequest(http.MethodGet, "http://internal:3000/blog", nil)
+		req.RemoteAddr = "10.0.1.5:443"
+		req.Header.Set("X-Forwarded-For", "203.0.113.10")
+		req.Header.Set("X-Forwarded-Host", "dusted.codes")
+		req.Header.Set("X-Forwarded-Proto", "https")
+
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+		out := buf.String()
+
+		for _, want := range []string{
+			"client.address=203.0.113.10",
+			"server.address=dusted.codes",
+			"url.scheme=https",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output %q missing %q", out, want)
+			}
+		}
+	})
 }

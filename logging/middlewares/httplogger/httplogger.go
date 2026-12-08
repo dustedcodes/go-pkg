@@ -52,6 +52,13 @@ type Config struct {
 	// ExcludeHeaders is an additional list of header names to exclude from logging
 	// (sensitive headers such as Authorization and Cookie are always excluded by default).
 	ExcludeHeaders []string
+	// DisableHeaderLogging omits individual http.request.header.* attributes from completed
+	// request logs while preserving standard semantic convention fields (user_agent.original, etc.).
+	DisableHeaderLogging bool
+	// TrustedProxies restricts which immediate peer CIDRs are trusted for Forwarded,
+	// X-Forwarded-Host, X-Forwarded-Proto, X-Real-IP, and X-Forwarded-For headers when
+	// extracting request log attributes. When empty, forwarding headers are parsed as before.
+	TrustedProxies []netip.Prefix
 }
 
 type responseRecorder struct {
@@ -148,6 +155,7 @@ func statusLogLevel(statusCode int) slog.Level {
 // and optionally logs completed HTTP requests with status code, response size, and duration.
 func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 	excludeMap := buildExcludeMap(cfg.ExcludeHeaders)
+	trustedProxies := slices.Clone(cfg.TrustedProxies)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
@@ -202,7 +210,12 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 					return
 				}
 
-				attrs := requestAttributesWithMap(r, excludeMap, cfg.IncludeQuery)
+				attrs := requestAttributesWithOptions(r, attrOptions{
+					excludeMap:           excludeMap,
+					includeQuery:         cfg.IncludeQuery,
+					disableHeaderLogging: cfg.DisableHeaderLogging,
+					trustedProxies:       trustedProxies,
+				})
 				attrs = append(attrs,
 					slog.Int("http.response.status_code", rec.statusCode),
 					slog.Int64("http.response.body.size", rec.bytesWritten),
@@ -214,18 +227,53 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 	}
 }
 
+type attrOptions struct {
+	excludeMap           map[string]struct{}
+	includeQuery         bool
+	disableHeaderLogging bool
+	trustedProxies       []netip.Prefix
+}
+
+func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
+	if len(trustedProxies) == 0 {
+		return true
+	}
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, prefix := range trustedProxies {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
 // requestAttributes extracts attributes from the HTTP request following
 // OpenTelemetry HTTP Server Semantic Conventions.
 func requestAttributes(r *http.Request, excludeHeaders []string) []slog.Attr {
-	return requestAttributesWithMap(r, buildExcludeMap(excludeHeaders), false)
+	return requestAttributesWithOptions(r, attrOptions{
+		excludeMap: buildExcludeMap(excludeHeaders),
+	})
 }
 
-func requestAttributesWithMap(r *http.Request, excludeMap map[string]struct{}, includeQuery bool) []slog.Attr {
+func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr {
 	// Log according to OpenTelemetry HTTP Server Semantic Conventions:
 	// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server
 
-	// Handle Forwarded header (RFC 7239)
-	forwarded := ParseForwarded(r.Header.Get("Forwarded"))
+	trustForwardHeaders := isTrustedPeer(r.RemoteAddr, opts.trustedProxies)
+
+	// Handle Forwarded header (RFC 7239) when forwarding headers are trusted.
+	var forwarded []ForwardedElement
+	if trustForwardHeaders {
+		forwarded = ParseForwarded(r.Header.Get("Forwarded"))
+	}
 
 	// Determine Host and Port
 	// Priority: Forwarded > X-Forwarded-Host > Host header
@@ -237,10 +285,14 @@ func requestAttributesWithMap(r *http.Request, excludeMap map[string]struct{}, i
 	}
 
 	if host == "" {
-		host, port = firstHostPort(
-			r.Header.Get("X-Forwarded-Host"),
-			r.Host,
-		)
+		if trustForwardHeaders {
+			host, port = firstHostPort(
+				r.Header.Get("X-Forwarded-Host"),
+				r.Host,
+			)
+		} else {
+			host, port = splitHostPort(r.Host)
+		}
 	}
 
 	// Determine Scheme
@@ -249,7 +301,7 @@ func requestAttributesWithMap(r *http.Request, excludeMap map[string]struct{}, i
 	if len(forwarded) > 0 && forwarded[0].Proto != "" {
 		scheme = forwarded[0].Proto
 	}
-	if scheme == "" {
+	if scheme == "" && trustForwardHeaders {
 		scheme = r.Header.Get("X-Forwarded-Proto")
 	}
 	if scheme == "" {
@@ -280,11 +332,15 @@ func requestAttributesWithMap(r *http.Request, excludeMap map[string]struct{}, i
 	}
 
 	if clientAddress == "" {
-		clientAddress, clientPort = firstHostPort(
-			r.Header.Get("X-Real-IP"),
-			parseXForwardedFor(strings.Join(r.Header.Values("X-Forwarded-For"), ",")),
-			r.RemoteAddr,
-		)
+		if trustForwardHeaders {
+			clientAddress, clientPort = firstHostPort(
+				r.Header.Get("X-Real-IP"),
+				parseXForwardedFor(strings.Join(r.Header.Values("X-Forwarded-For"), ",")),
+				r.RemoteAddr,
+			)
+		} else {
+			clientAddress, clientPort = splitHostPort(r.RemoteAddr)
+		}
 	}
 
 	networkProtocol := "http"
@@ -320,7 +376,7 @@ func requestAttributesWithMap(r *http.Request, excludeMap map[string]struct{}, i
 	if clientPort != -1 {
 		requestAttrs = append(requestAttrs, slog.Int("client.port", clientPort))
 	}
-	if includeQuery && r.URL.RawQuery != "" {
+	if opts.includeQuery && r.URL.RawQuery != "" {
 		requestAttrs = append(requestAttrs, slog.String("url.query", r.URL.RawQuery))
 	}
 
@@ -332,16 +388,18 @@ func requestAttributesWithMap(r *http.Request, excludeMap map[string]struct{}, i
 		}
 	}
 
-	// Add non-excluded request headers in deterministic order.
-	for _, name := range slices.Sorted(maps.Keys(r.Header)) {
-		lowerName := strings.ToLower(name)
-		if _, excluded := excludeMap[lowerName]; excluded {
-			continue
+	// Add non-excluded request headers in deterministic order unless disabled.
+	if !opts.disableHeaderLogging {
+		for _, name := range slices.Sorted(maps.Keys(r.Header)) {
+			lowerName := strings.ToLower(name)
+			if _, excluded := opts.excludeMap[lowerName]; excluded {
+				continue
+			}
+			// Join multiple header values with a comma, as per RFC 9110.
+			joinedValues := strings.Join(r.Header[name], ",")
+			attrKey := fmt.Sprintf("http.request.header.%s", lowerName)
+			requestAttrs = append(requestAttrs, slog.String(attrKey, joinedValues))
 		}
-		// Join multiple header values with a comma, as per RFC 9110.
-		joinedValues := strings.Join(r.Header[name], ",")
-		attrKey := fmt.Sprintf("http.request.header.%s", lowerName)
-		requestAttrs = append(requestAttrs, slog.String(attrKey, joinedValues))
 	}
 
 	return requestAttrs
