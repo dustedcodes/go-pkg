@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 )
 
 func TestAssets_BundlesServesAndDevModeRaceSafe(t *testing.T) {
@@ -70,4 +71,57 @@ func TestAssets_BundlesServesAndDevModeRaceSafe(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestAssets_FSAndEmptyJSBundle(t *testing.T) {
+	if _, err := NewMiddlewareFS(nil, "", false, false); err == nil {
+		t.Fatal("expected error for nil fsys")
+	}
+
+	fsys := fstest.MapFS{
+		"output.css":  &fstest.MapFile{Data: []byte("body { color: #000000; }")},
+		"robots.txt":  &fstest.MapFile{Data: []byte("User-agent: *\n")},
+		"favicon.ico": &fstest.MapFile{Data: []byte{0x00, 0x01, 0x02}},
+	}
+
+	mw, err := NewMiddlewareFS(fsys, "public, max-age=3600", false, false)
+	if err != nil {
+		t.Fatalf("NewMiddlewareFS failed: %v", err)
+	}
+
+	if mw.CSS.VirtualFileName == "" {
+		t.Fatal("expected non-empty CSS VirtualFileName")
+	}
+	if mw.JS.VirtualFileName != "" || len(mw.JS.Contents) != 0 {
+		t.Fatalf("expected empty JS bundle when no .js files exist, got %q (%d bytes)", mw.JS.VirtualFileName, len(mw.JS.Contents))
+	}
+
+	notFound := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	handler := mw.ServeFiles(notFound)
+
+	// Serve embedded CSS bundle.
+	recCSS := httptest.NewRecorder()
+	handler.ServeHTTP(recCSS, httptest.NewRequest(http.MethodGet, mw.CSS.VirtualFileName, nil))
+	if recCSS.Code != http.StatusOK || !strings.Contains(recCSS.Header().Get("Content-Type"), "text/css") {
+		t.Fatalf("CSS response: code=%d ct=%q", recCSS.Code, recCSS.Header().Get("Content-Type"))
+	}
+	if recCSS.Header().Get("Cache-Control") != "public, max-age=3600" {
+		t.Errorf("Cache-Control = %q", recCSS.Header().Get("Cache-Control"))
+	}
+
+	// Serve embedded static file.
+	recTxt := httptest.NewRecorder()
+	handler.ServeHTTP(recTxt, httptest.NewRequest(http.MethodGet, "/robots.txt", nil))
+	if recTxt.Code != http.StatusOK || recTxt.Body.String() != "User-agent: *\n" {
+		t.Fatalf("robots.txt response: code=%d body=%q", recTxt.Code, recTxt.Body.String())
+	}
+
+	// Unknown route passes through to next handler.
+	recMiss := httptest.NewRecorder()
+	handler.ServeHTTP(recMiss, httptest.NewRequest(http.MethodGet, "/missing", nil))
+	if recMiss.Code != http.StatusNotFound {
+		t.Fatalf("missing path status = %d, want 404", recMiss.Code)
+	}
 }
