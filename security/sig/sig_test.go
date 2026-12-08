@@ -76,7 +76,10 @@ func Test_Signer(t *testing.T) {
 	key[0] = 'X'
 
 	msg := []byte("webhook payload")
-	mac := s.Sign(msg)
+	mac, err := s.Sign(msg)
+	if err != nil {
+		t.Fatalf("Sign failed: %v", err)
+	}
 	if !s.Verify(msg, mac) {
 		t.Fatal("Verify failed for valid signature")
 	}
@@ -92,10 +95,10 @@ func Test_Signer(t *testing.T) {
 		t.Fatalf("SignReader = (%x, %v), want %x", streamMac, err, mac)
 	}
 
-	// Zero-value Signer must not panic.
+	// Zero-value Signer returns ErrUninitialized / false without panicking.
 	var zero Signer
-	if got := zero.Sign(msg); got != nil {
-		t.Errorf("zero Signer.Sign = %x, want nil", got)
+	if _, err := zero.Sign(msg); !errors.Is(err, ErrUninitialized) {
+		t.Errorf("zero Signer.Sign err = %v, want ErrUninitialized", err)
 	}
 	if _, err := zero.SignReader(strings.NewReader("hi")); !errors.Is(err, ErrUninitialized) {
 		t.Errorf("zero Signer.SignReader err = %v, want ErrUninitialized", err)

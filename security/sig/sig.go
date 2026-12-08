@@ -56,12 +56,12 @@ func (s *Signer) isReady() bool {
 }
 
 // Sign computes the HMAC signature of msg.
-// Returns nil without panicking if s is nil or zero-initialized.
-func (s *Signer) Sign(msg []byte) []byte {
+// Returns ErrUninitialized if s is nil or zero-initialized.
+func (s *Signer) Sign(msg []byte) ([]byte, error) {
 	if !s.isReady() {
-		return nil
+		return nil, ErrUninitialized
 	}
-	return Compute(s.hasher, s.key, msg)
+	return Compute(s.hasher, s.key, msg), nil
 }
 
 // SignReader streams r into the HMAC and returns the computed signature.

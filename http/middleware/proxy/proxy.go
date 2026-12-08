@@ -98,8 +98,20 @@ func IsTrustedRequest(r *http.Request, trustedProxies []netip.Prefix) bool {
 	return IsTrustedPeer(PeerAddr(r), trustedProxies)
 }
 
+func lastHeaderToken(values []string) string {
+	var last string
+	for _, headerVal := range values {
+		for part := range strings.SplitSeq(headerVal, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				last = trimmed
+			}
+		}
+	}
+	return last
+}
+
 // IsHTTPS reports whether r arrived over HTTPS — either directly via TLS or via
-// X-Forwarded-Proto: https from a peer within trustedProxies.
+// the last X-Forwarded-Proto token ("https") from a peer within trustedProxies.
 func IsHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
 	if r == nil || !strings.HasPrefix(r.Proto, "HTTP") {
 		return false
@@ -110,7 +122,7 @@ func IsHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
 	if !IsTrustedRequest(r, trustedProxies) {
 		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), https)
+	return strings.EqualFold(lastHeaderToken(r.Header.Values("X-Forwarded-Proto")), https)
 }
 
 // ClientIPFromXFF extracts the client IP from one or more X-Forwarded-For header values

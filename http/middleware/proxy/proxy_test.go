@@ -182,9 +182,17 @@ func TestSharedTrustHelpers(t *testing.T) {
 
 	reqTrusted := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
 	reqTrusted.RemoteAddr = "10.0.0.5:443"
-	reqTrusted.Header.Set("X-Forwarded-Proto", "https")
+	reqTrusted.Header.Add("X-Forwarded-Proto", "http")
+	reqTrusted.Header.Add("X-Forwarded-Proto", "https")
 	if !IsHTTPS(reqTrusted, trusted) {
-		t.Error("trusted proxy X-Forwarded-Proto: https must return true")
+		t.Error("trusted proxy last X-Forwarded-Proto: https must return true")
+	}
+
+	reqSpoofedLead := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	reqSpoofedLead.RemoteAddr = "10.0.0.5:443"
+	reqSpoofedLead.Header.Set("X-Forwarded-Proto", "https, http")
+	if IsHTTPS(reqSpoofedLead, trusted) {
+		t.Error("trusted proxy with trailing X-Forwarded-Proto: http must return false")
 	}
 
 	// ClientIPFromXFF walks right-to-left skipping trusted proxies.
