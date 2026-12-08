@@ -128,3 +128,22 @@ func FuzzDecryptGCM(f *testing.F) {
 		_, _ = DecryptGCM(key, ciphertext, aad)
 	})
 }
+
+func Test_NewGCM_AndSentinels(t *testing.T) {
+	if _, err := NewGCM([]byte("short")); err == nil {
+		t.Fatal("expected invalid key length error")
+	}
+	key := bytes.Repeat([]byte{0x77}, 32)
+	g, err := NewGCM(key)
+	if err != nil {
+		t.Fatalf("NewGCM failed: %v", err)
+	}
+	ct, err := g.Encrypt([]byte("hello"), []byte("aad"))
+	if err != nil {
+		t.Fatalf("GCM.Encrypt failed: %v", err)
+	}
+	pt, err := g.Decrypt(ct, []byte("aad"))
+	if err != nil || string(pt) != "hello" {
+		t.Fatalf("GCM.Decrypt = (%q, %v)", pt, err)
+	}
+}

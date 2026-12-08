@@ -52,7 +52,8 @@ func DigitsCheck(minCount int) ValidateFunc {
 	return genericValidateFunc(unicode.IsDigit, minCount, pluralize("digit", minCount))
 }
 
-// SpecialCharCheck validates that a password contains at least minCount special characters.
+// SpecialCharCheck validates that a password contains at least minCount special characters
+// from the set: !@£$%^&*()_-+={}[]€#:;"'|\?/<>,.~`§±
 func SpecialCharCheck(minCount int) ValidateFunc {
 	const special = "!@£$%^&*()_-+={}[]€#:;\"'|\\?/<>,.~`§±"
 	check := func(r rune) bool {
@@ -71,11 +72,34 @@ func LengthCheck(minLength int) ValidateFunc {
 	}
 }
 
+// MinLengthCheck is an alias for LengthCheck for clearer pairing with MaxLengthCheck.
+func MinLengthCheck(minLength int) ValidateFunc {
+	return LengthCheck(minLength)
+}
+
+// MaxLengthCheck validates that a password does not exceed maxLength characters (runes),
+// helping bound CPU/memory work when hashing untrusted password inputs.
+func MaxLengthCheck(maxLength int) ValidateFunc {
+	return func(password string) (bool, string) {
+		if utf8.RuneCountInString(password) > maxLength {
+			return false, fmt.Sprintf("Password must not exceed %d characters", maxLength)
+		}
+		return true, ""
+	}
+}
+
 // Policy combines multiple password validation functions into a single PolicyFunc.
+// Nil entries in funcs are skipped.
 func Policy(funcs ...ValidateFunc) PolicyFunc {
+	checks := make([]ValidateFunc, 0, len(funcs))
+	for _, f := range funcs {
+		if f != nil {
+			checks = append(checks, f)
+		}
+	}
 	return func(password string) (bool, []string) {
 		var violations []string
-		for _, f := range funcs {
+		for _, f := range checks {
 			if ok, violation := f(password); !ok {
 				violations = append(violations, violation)
 			}
@@ -84,7 +108,8 @@ func Policy(funcs ...ValidateFunc) PolicyFunc {
 	}
 }
 
-// DefaultPolicy is the default password policy.
+// DefaultPolicy is the default password policy. Do not mutate this variable;
+// use Policy(...) to construct custom policies.
 var DefaultPolicy = Policy(
 	LengthCheck(8),
 	UpperCaseCheck(1),

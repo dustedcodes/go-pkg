@@ -18,9 +18,40 @@ import (
 
 const v2Prefix = "v2"
 
+var (
+	// ErrExpired indicates that a valid token has passed its expiration timestamp.
+	ErrExpired = errors.New("token: expired")
+	// ErrInvalidToken indicates that a token is empty, malformed, tampered, or fails authentication.
+	ErrInvalidToken = errors.New("token: invalid token")
+	// ErrUnknownKeyID indicates that a v2 token references a key ID not present in the validator's key ring.
+	ErrUnknownKeyID = errors.New("token: unknown key ID")
+	// ErrInvalidKind indicates that the token kind argument is empty or contains '.'.
+	ErrInvalidKind = errors.New("token: invalid kind")
+	// ErrLegacyDisabled indicates that a v1 token was presented to a validator without legacy keys configured.
+	ErrLegacyDisabled = errors.New("token: legacy v1 tokens are not enabled")
+	// ErrV2Disabled indicates that a v2 token was presented to a validator without v2 keys configured.
+	ErrV2Disabled = errors.New("token: v2 tokens are not enabled")
+	// ErrUninitialized indicates that a zero-value Generator was used without calling a constructor.
+	ErrUninitialized = errors.New("token: generator is not initialized")
+)
+
 func validAESKeyLen(key []byte) bool {
 	n := len(key)
 	return n == 16 || n == 24 || n == 32
+}
+
+func validKeyID(keyID string) bool {
+	if keyID == "" {
+		return false
+	}
+	for i := range len(keyID) {
+		c := keyID[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 func v2AAD(keyID, kind string) []byte {
@@ -38,7 +69,9 @@ type Generator struct {
 
 // NewGenerator creates a legacy v1 (AES-CBC + HMAC-SHA256) token generator.
 // encryptionKey must be 16, 24, or 32 bytes; signingKey must be non-empty.
-// Prefer NewGCMGenerator for new deployments.
+//
+// Deprecated: Use NewGCMGenerator for v2 AES-GCM (AEAD) tokens with key rotation
+// and error returns instead of panics.
 func NewGenerator(
 	encryptionKey []byte,
 	signingKey []byte,
@@ -57,10 +90,11 @@ func NewGenerator(
 }
 
 // NewGCMGenerator creates a v2 AES-GCM (AEAD) token generator bound to keyID for key rotation.
-// keyID must be non-empty and must not contain '.'; encryptionKey must be 16, 24, or 32 bytes.
+// keyID must be non-empty and contain only URL-safe characters [A-Za-z0-9_-];
+// encryptionKey must be 16, 24, or 32 bytes.
 func NewGCMGenerator(keyID string, encryptionKey []byte) (*Generator, error) {
-	if keyID == "" || strings.Contains(keyID, ".") {
-		return nil, errors.New("keyID must be non-empty and must not contain '.'")
+	if !validKeyID(keyID) {
+		return nil, errors.New("keyID must be non-empty and contain only [A-Za-z0-9_-]")
 	}
 	if !validAESKeyLen(encryptionKey) {
 		return nil, errors.New("encryptionKey must be 16, 24, or 32 bytes long")
@@ -76,11 +110,18 @@ func NewGCMGenerator(keyID string, encryptionKey []byte) (*Generator, error) {
 // Generate encrypts and authenticates data with a token kind and time-to-live.
 // kind must be non-empty and must not contain '.'.
 func (g *Generator) Generate(kind string, data []byte, ttl time.Duration) (string, error) {
+	if g == nil || len(g.encryptionKey) == 0 {
+		return "", ErrUninitialized
+	}
 	if kind == "" || strings.Contains(kind, ".") {
-		return "", errors.New("token kind must be non-empty and must not contain '.'")
+		return "", fmt.Errorf("%w: must be non-empty and must not contain '.'", ErrInvalidKind)
 	}
 
-	expiry := g.now().UTC().Add(ttl)
+	nowFn := g.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	expiry := nowFn().UTC().Add(ttl)
 	encodedData := base64.RawURLEncoding.EncodeToString(data)
 
 	if g.useGCM {
@@ -99,7 +140,7 @@ func (g *Generator) Generate(kind string, data []byte, ttl time.Duration) (strin
 
 	plainText := fmt.Sprintf("%s.%s.%s", kind, encodedData, expiry.Format(time.RFC3339))
 
-	ciphertext, err := aes.Encrypt(g.encryptionKey, []byte(plainText))
+	ciphertext, err := aes.EncryptCBC(g.encryptionKey, []byte(plainText))
 	if err != nil {
 		return "", fmt.Errorf("could not generate token: %w", err)
 	}

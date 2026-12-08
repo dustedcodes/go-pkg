@@ -211,3 +211,24 @@ func Test_ValidatePassword_WithCorrectPasswordAndOutdatedHash_ReturnsTrueAndTrue
 	areEqual(t, true, actual)
 	areEqual(t, true, requiresUpgrade)
 }
+
+func Test_ZeroValueAndHashVerifyHelpers(t *testing.T) {
+	if _, err := Hash(""); err == nil {
+		t.Fatal("expected error for empty password in Hash")
+	}
+	h, err := Hash("CorrectHorseBatteryStaple!")
+	if err != nil {
+		t.Fatalf("Hash failed: %v", err)
+	}
+	ok, needsUpgrade := Verify("CorrectHorseBatteryStaple!", h)
+	areEqual(t, true, ok)
+	areEqual(t, false, needsUpgrade)
+
+	// Zero-value Hasher and Validator must work without panicking.
+	var zh Hasher
+	var zv Validator
+	h2 := zh.ComputeHash("ZeroValuePass!1")
+	ok2, upgrade2 := zv.ValidatePassword("ZeroValuePass!1", h2)
+	areEqual(t, true, ok2)
+	areEqual(t, false, upgrade2)
+}

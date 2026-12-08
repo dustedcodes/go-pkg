@@ -8,15 +8,33 @@ import (
 )
 
 const (
+	// ContentType is the standard HTTP Content-Type header for RSS 2.0 XML feeds.
+	ContentType = "application/rss+xml; charset=utf-8"
+
 	// RSSTimeFormat is the RFC 1123Z date-time layout used by RSS 2.0 feeds.
 	RSSTimeFormat = time.RFC1123Z
+
+	defaultRSSVersion = "2.0"
 )
 
 func formatTime(t time.Time, loc *time.Location) string {
+	if t.IsZero() {
+		return ""
+	}
 	if loc == nil {
 		loc = time.UTC
 	}
 	return t.In(loc).Format(RSSTimeFormat)
+}
+
+func formatContact(email, name string) string {
+	if email == "" {
+		return ""
+	}
+	if name != "" {
+		return email + " (" + name + ")"
+	}
+	return email
 }
 
 // Image specifies a GIF, JPEG, or PNG image that can be displayed with an RSS channel.
@@ -125,13 +143,18 @@ func (i *Item) SetLink(link string) *Item {
 	return i
 }
 
-// SetAuthor sets the email address (and optional name) of the author of the item.
-func (i *Item) SetAuthor(email, name string) *Item {
-	author := email
-	if name != "" {
-		author += " (" + name + ")"
+// NewItem creates a new RSS item with both title and description.
+func NewItem(title, description string) *Item {
+	return &Item{
+		Title:       title,
+		Description: description,
 	}
-	i.Author = author
+}
+
+// SetAuthor sets the email address (and optional name) of the author of the item.
+// If email is empty, Author is cleared to avoid emitting malformed RFC 822 values.
+func (i *Item) SetAuthor(email, name string) *Item {
+	i.Author = formatContact(email, name)
 	return i
 }
 
@@ -220,22 +243,16 @@ func (c *Channel) SetCopyright(copyright string) *Channel {
 }
 
 // SetManagingEditor sets the email address for the person responsible for editorial content.
+// If email is empty, ManagingEditor is cleared.
 func (c *Channel) SetManagingEditor(email, name string) *Channel {
-	managingEditor := email
-	if name != "" {
-		managingEditor += " (" + name + ")"
-	}
-	c.ManagingEditor = managingEditor
+	c.ManagingEditor = formatContact(email, name)
 	return c
 }
 
 // SetWebMaster sets the email address for the person responsible for technical issues.
+// If email is empty, WebMaster is cleared.
 func (c *Channel) SetWebMaster(email, name string) *Channel {
-	webMaster := email
-	if name != "" {
-		webMaster += " (" + name + ")"
-	}
-	c.WebMaster = webMaster
+	c.WebMaster = formatContact(email, name)
 	return c
 }
 
@@ -308,10 +325,14 @@ func NewFeed(channel *Channel) *Feed {
 }
 
 func (f *Feed) toXML(indent bool) ([]byte, error) {
-	if indent {
-		return xml.MarshalIndent(f, "", "  ")
+	feedCopy := *f
+	if feedCopy.Version == "" {
+		feedCopy.Version = defaultRSSVersion
 	}
-	return xml.Marshal(f)
+	if indent {
+		return xml.MarshalIndent(&feedCopy, "", "  ")
+	}
+	return xml.Marshal(&feedCopy)
 }
 
 // ToXML returns the XML representation of the RSS feed.

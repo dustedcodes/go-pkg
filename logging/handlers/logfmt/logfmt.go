@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,11 @@ const (
 	ansiLightPurple = 95
 	ansiWhite       = 97
 )
+
+type handlerOp struct {
+	group string
+	attrs []slog.Attr
+}
 
 // Options configures a logfmt Handler.
 type Options struct {
@@ -59,15 +65,18 @@ type Options struct {
 // slog.TextHandler with UTC RFC3339Nano timestamps, automatic OpenTelemetry trace
 // correlation, optional static service attributes, and an optional colorized dev mode.
 type Handler struct {
-	inner         slog.Handler
-	replaceAttr   func([]string, slog.Attr) slog.Attr
-	writer        io.Writer
-	buf           *bytes.Buffer
-	mu            *sync.Mutex
-	color         bool
-	disableTrace  bool
-	hasTraceAttrs bool
-	groupDepth    int
+	inner        slog.Handler
+	base         slog.Handler // top-level handler captured before entering the first group
+	ops          []handlerOp  // group/attr operations applied after base
+	replaceAttr  func([]string, slog.Attr) slog.Attr
+	writer       io.Writer
+	buf          *bytes.Buffer
+	mu           *sync.Mutex
+	color        bool
+	disableTrace bool
+	hasTraceID   bool
+	hasSpanID    bool
+	groupDepth   int
 }
 
 // NewHandler creates a new logfmt Handler configured with opts.
@@ -144,62 +153,119 @@ func (h *Handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	if len(attrs) == 0 {
 		return h
 	}
-	hasTrace := h.hasTraceAttrs || (h.groupDepth == 0 && attrsContainTraceID(attrs))
+	hasTraceID := h.hasTraceID
+	hasSpanID := h.hasSpanID
+	if h.groupDepth == 0 {
+		tFound, sFound := attrsContainTrace(attrs)
+		hasTraceID = hasTraceID || tFound
+		hasSpanID = hasSpanID || sFound
+	}
+
+	var ops []handlerOp
+	if h.groupDepth > 0 {
+		ops = make([]handlerOp, len(h.ops), len(h.ops)+1)
+		copy(ops, h.ops)
+		ops = append(ops, handlerOp{attrs: slices.Clone(attrs)})
+	}
+
 	return &Handler{
-		inner:         h.inner.WithAttrs(attrs),
-		replaceAttr:   h.replaceAttr,
-		writer:        h.writer,
-		buf:           h.buf,
-		mu:            h.mu,
-		color:         h.color,
-		disableTrace:  h.disableTrace,
-		hasTraceAttrs: hasTrace,
-		groupDepth:    h.groupDepth,
+		inner:        h.inner.WithAttrs(attrs),
+		base:         h.base,
+		ops:          ops,
+		replaceAttr:  h.replaceAttr,
+		writer:       h.writer,
+		buf:          h.buf,
+		mu:           h.mu,
+		color:        h.color,
+		disableTrace: h.disableTrace,
+		hasTraceID:   hasTraceID,
+		hasSpanID:    hasSpanID,
+		groupDepth:   h.groupDepth,
 	}
 }
 
 // WithGroup returns a new Handler with the given group appended to the receiver's
 // existing groups. If name is empty, it returns the receiver unchanged.
+// Automatic OpenTelemetry trace_id and span_id extraction continues to emit at the
+// top level even when one or more groups are active.
 func (h *Handler) WithGroup(name string) slog.Handler {
 	if name == "" {
 		return h
 	}
+	base := h.base
+	if h.groupDepth == 0 {
+		base = h.inner
+	}
+	ops := make([]handlerOp, len(h.ops), len(h.ops)+1)
+	copy(ops, h.ops)
+	ops = append(ops, handlerOp{group: name})
+
 	return &Handler{
-		inner:         h.inner.WithGroup(name),
-		replaceAttr:   h.replaceAttr,
-		writer:        h.writer,
-		buf:           h.buf,
-		mu:            h.mu,
-		color:         h.color,
-		disableTrace:  h.disableTrace,
-		hasTraceAttrs: h.hasTraceAttrs,
-		groupDepth:    h.groupDepth + 1,
+		inner:        h.inner.WithGroup(name),
+		base:         base,
+		ops:          ops,
+		replaceAttr:  h.replaceAttr,
+		writer:       h.writer,
+		buf:          h.buf,
+		mu:           h.mu,
+		color:        h.color,
+		disableTrace: h.disableTrace,
+		hasTraceID:   h.hasTraceID,
+		hasSpanID:    h.hasSpanID,
+		groupDepth:   h.groupDepth + 1,
 	}
 }
 
 // Handle formats and writes a single slog.Record.
 func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
-	if !h.disableTrace && !h.hasTraceAttrs && h.groupDepth == 0 && ctx != nil {
-		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() && !recordHasTraceID(r) {
-			r = r.Clone()
-			r.AddAttrs(
-				slog.String("trace_id", sc.TraceID().String()),
-				slog.String("span_id", sc.SpanID().String()),
-			)
+	target := h.inner
+
+	if !h.disableTrace && ctx != nil {
+		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+			if h.groupDepth == 0 {
+				recTrace, recSpan := recordHasTrace(r)
+				needTrace := !h.hasTraceID && !recTrace
+				needSpan := !h.hasSpanID && !recSpan
+				if needTrace || needSpan {
+					r = r.Clone()
+					if needTrace {
+						r.AddAttrs(slog.String("trace_id", sc.TraceID().String()))
+					}
+					if needSpan {
+						r.AddAttrs(slog.String("span_id", sc.SpanID().String()))
+					}
+				}
+			} else if h.base != nil && (!h.hasTraceID || !h.hasSpanID) {
+				var traceAttrs []slog.Attr
+				if !h.hasTraceID {
+					traceAttrs = append(traceAttrs, slog.String("trace_id", sc.TraceID().String()))
+				}
+				if !h.hasSpanID {
+					traceAttrs = append(traceAttrs, slog.String("span_id", sc.SpanID().String()))
+				}
+				target = h.base.WithAttrs(traceAttrs)
+				for _, op := range h.ops {
+					if op.group != "" {
+						target = target.WithGroup(op.group)
+					} else if len(op.attrs) > 0 {
+						target = target.WithAttrs(op.attrs)
+					}
+				}
+			}
 		}
 	}
 
 	if h.color {
-		return h.handleColor(ctx, r)
+		return h.handleColor(ctx, target, r)
 	}
 
-	if err := h.inner.Handle(ctx, r); err != nil {
+	if err := target.Handle(ctx, r); err != nil {
 		return fmt.Errorf("logfmt: handling record: %w", err)
 	}
 	return nil
 }
 
-func (h *Handler) handleColor(ctx context.Context, r slog.Record) error {
+func (h *Handler) handleColor(ctx context.Context, target slog.Handler, r slog.Record) error {
 	var timestamp string
 	if !r.Time.IsZero() {
 		timeAttr := slog.Time(slog.TimeKey, r.Time.UTC())
@@ -218,16 +284,20 @@ func (h *Handler) handleColor(ctx context.Context, r slog.Record) error {
 	}
 
 	var level string
+	levelVal := r.Level
 	levelAttr := slog.Attr{
 		Key:   slog.LevelKey,
 		Value: slog.AnyValue(r.Level),
 	}
 	if h.replaceAttr != nil {
 		levelAttr = h.replaceAttr(nil, levelAttr)
+		if replaced, ok := levelAttr.Value.Any().(slog.Level); ok {
+			levelVal = replaced
+		}
 	}
 	if !levelAttr.Equal(slog.Attr{}) {
 		levelStr := fmt.Sprintf("%-5s", levelAttr.Value.String())
-		level = colorizeLevel(r.Level, levelStr)
+		level = colorizeLevel(levelVal, levelStr)
 	}
 
 	var msg string
@@ -239,7 +309,7 @@ func (h *Handler) handleColor(ctx context.Context, r slog.Record) error {
 		msg = colorize(ansiWhite, msgAttr.Value.String())
 	}
 
-	attrText, err := h.formatColorAttrs(ctx, r)
+	attrText, err := h.formatColorAttrs(ctx, target, r)
 	if err != nil {
 		return err
 	}
@@ -273,14 +343,14 @@ func (h *Handler) handleColor(ctx context.Context, r slog.Record) error {
 	return nil
 }
 
-func (h *Handler) formatColorAttrs(ctx context.Context, r slog.Record) (string, error) {
+func (h *Handler) formatColorAttrs(ctx context.Context, target slog.Handler, r slog.Record) (string, error) {
 	h.mu.Lock()
 	defer func() {
 		h.buf.Reset()
 		h.mu.Unlock()
 	}()
 
-	if err := h.inner.Handle(ctx, r); err != nil {
+	if err := target.Handle(ctx, r); err != nil {
 		return "", fmt.Errorf("logfmt: formatting attributes: %w", err)
 	}
 	return strings.TrimSpace(h.buf.String()), nil
@@ -315,25 +385,41 @@ func suppressDefaults(next func([]string, slog.Attr) slog.Attr) func([]string, s
 	}
 }
 
-func attrsContainTraceID(attrs []slog.Attr) bool {
+func attrsContainTrace(attrs []slog.Attr) (hasTraceID, hasSpanID bool) {
 	for _, a := range attrs {
-		if a.Key == "trace_id" {
-			return true
+		if a.Key == "" && a.Value.Kind() == slog.KindGroup {
+			t, s := attrsContainTrace(a.Value.Group())
+			hasTraceID = hasTraceID || t
+			hasSpanID = hasSpanID || s
+			continue
+		}
+		switch a.Key {
+		case "trace_id":
+			hasTraceID = true
+		case "span_id":
+			hasSpanID = true
 		}
 	}
-	return false
+	return hasTraceID, hasSpanID
 }
 
-func recordHasTraceID(r slog.Record) bool {
-	found := false
+func recordHasTrace(r slog.Record) (hasTraceID, hasSpanID bool) {
 	r.Attrs(func(a slog.Attr) bool {
-		if a.Key == "trace_id" {
-			found = true
-			return false
+		if a.Key == "" && a.Value.Kind() == slog.KindGroup {
+			t, s := attrsContainTrace(a.Value.Group())
+			hasTraceID = hasTraceID || t
+			hasSpanID = hasSpanID || s
+			return !hasTraceID || !hasSpanID
 		}
-		return true
+		switch a.Key {
+		case "trace_id":
+			hasTraceID = true
+		case "span_id":
+			hasSpanID = true
+		}
+		return !hasTraceID || !hasSpanID
 	})
-	return found
+	return hasTraceID, hasSpanID
 }
 
 func colorize(code int, v string) string {

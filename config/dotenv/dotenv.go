@@ -2,19 +2,26 @@
 package dotenv
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 type envEntry struct {
 	key string
 	val string
 }
 
-func parseEnv(data []byte, filePath string) ([]envEntry, error) {
+func parseEnv(data []byte, source string) ([]envEntry, error) {
+	data = bytes.TrimPrefix(data, utf8BOM)
+
 	var entries []envEntry
+	indexByKey := make(map[string]int)
 	lineNum := 0
 	for rawLine := range strings.SplitSeq(string(data), "\n") {
 		lineNum++
@@ -23,17 +30,19 @@ func parseEnv(data []byte, filePath string) ([]envEntry, error) {
 			continue
 		}
 
-		// Strip optional leading "export " prefix.
-		line = strings.TrimPrefix(line, "export ")
+		// Strip optional leading "export" followed by ASCII space or tab.
+		if rest, ok := strings.CutPrefix(line, "export"); ok && len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t') {
+			line = strings.TrimLeft(rest, " \t")
+		}
 
 		key, val, ok := strings.Cut(line, "=")
 		if !ok {
-			return nil, fmt.Errorf("cannot parse .env file %s at line %d: missing '='", filePath, lineNum)
+			return nil, fmt.Errorf("cannot parse .env %s at line %d: missing '='", source, lineNum)
 		}
 
 		key = strings.TrimSpace(key)
 		if key == "" {
-			return nil, fmt.Errorf("cannot parse .env file %s at line %d: empty key", filePath, lineNum)
+			return nil, fmt.Errorf("cannot parse .env %s at line %d: empty key", source, lineNum)
 		}
 
 		val = strings.TrimSpace(val)
@@ -41,15 +50,49 @@ func parseEnv(data []byte, filePath string) ([]envEntry, error) {
 			val = val[1 : len(val)-1]
 		}
 
-		entries = append(entries, envEntry{key: key, val: val})
+		// Later definitions of the same key within the same file override earlier ones.
+		if idx, exists := indexByKey[key]; exists {
+			entries[idx].val = val
+		} else {
+			indexByKey[key] = len(entries)
+			entries = append(entries, envEntry{key: key, val: val})
+		}
 	}
 	return entries, nil
 }
 
+// Parse reads .env content from r and returns the parsed key-value pairs without modifying
+// process environment variables. Later definitions of duplicate keys win.
+func Parse(r io.Reader) (map[string]string, error) {
+	if r == nil {
+		return nil, errors.New("dotenv: reader must not be nil")
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read .env input: %w", err)
+	}
+	entries, err := parseEnv(data, "input")
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		result[entry.key] = entry.val
+	}
+	return result, nil
+}
+
+// LoadOptional loads key=value pairs from filePath if the file exists, returning nil
+// when the file does not exist. Pre-existing process environment variables are not overwritten.
+func LoadOptional(filePath string) error {
+	return Load(filePath, true)
+}
+
 // Load reads key=value pairs from filePath and sets them as environment variables
-// on the current process. Existing environment variables are not overwritten.
-// Blank lines and lines starting with '#' are ignored, and surrounding single or
-// double quotes on values are stripped.
+// on the current process. Existing environment variables are not overwritten, while
+// duplicate keys within the same file take the last value.
+// Blank lines and lines starting with '#' are ignored, leading UTF-8 BOMs and optional
+// "export" prefixes are stripped, and surrounding single or double quotes on values are stripped.
 // If optional is true and the file does not exist, Load returns nil.
 func Load(filePath string, optional bool) error {
 	//nolint:gosec // filePath is intentionally provided by the caller to load a .env file.

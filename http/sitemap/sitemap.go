@@ -4,7 +4,24 @@ package sitemap
 import (
 	"encoding/xml"
 	"fmt"
+	"strconv"
 	"time"
+)
+
+// ContentType is the standard HTTP Content-Type header for XML sitemaps.
+const ContentType = "application/xml; charset=utf-8"
+
+const defaultSitemapXMLNS = "http://www.sitemaps.org/schemas/sitemap/0.9"
+
+// Standard sitemap changefreq directive values.
+const (
+	ChangeFreqAlways  = "always"
+	ChangeFreqHourly  = "hourly"
+	ChangeFreqDaily   = "daily"
+	ChangeFreqWeekly  = "weekly"
+	ChangeFreqMonthly = "monthly"
+	ChangeFreqYearly  = "yearly"
+	ChangeFreqNever   = "never"
 )
 
 // URL represents a single <url> entry in a sitemap.
@@ -21,22 +38,34 @@ func NewURL(loc string) *URL {
 }
 
 // SetLastMod sets the last modification date of the URL (YYYY-MM-DD).
+// A zero time.Time clears LastMod so it is omitted from XML output.
 func (u *URL) SetLastMod(lastMod time.Time) *URL {
-	u.LastMod = lastMod.Format("2006-01-02")
+	if lastMod.IsZero() {
+		u.LastMod = ""
+	} else {
+		u.LastMod = lastMod.Format("2006-01-02")
+	}
 	return u
 }
 
 // SetChangeFreq sets the change frequency of the URL.
-// Valid values are: always, hourly, daily, weekly, monthly, yearly, never.
+// Use the ChangeFreq* constants (ChangeFreqAlways through ChangeFreqNever).
 func (u *URL) SetChangeFreq(changeFreq string) *URL {
 	u.ChangeFreq = changeFreq
 	return u
 }
 
-// SetPriority sets the priority of the URL.
-// Valid values are: 0.0 to 1.0.
+// SetPriority sets the priority of the URL as a raw string ("0.0" to "1.0").
+// Prefer SetPriorityFloat for type-safe numeric input.
 func (u *URL) SetPriority(priority string) *URL {
 	u.Priority = priority
+	return u
+}
+
+// SetPriorityFloat sets the priority of the URL from a float64 clamped to [0.0, 1.0].
+func (u *URL) SetPriorityFloat(priority float64) *URL {
+	clamped := min(max(priority, 0.0), 1.0)
+	u.Priority = strconv.FormatFloat(clamped, 'f', 1, 64)
 	return u
 }
 
@@ -49,7 +78,7 @@ type URLSet struct {
 
 // NewURLSet creates a new URLSet with the standard Sitemap namespace.
 func NewURLSet() *URLSet {
-	return &URLSet{XMLNS: "http://www.sitemaps.org/schemas/sitemap/0.9"}
+	return &URLSet{XMLNS: defaultSitemapXMLNS}
 }
 
 // AddURL appends a URL entry to the URLSet.
@@ -59,10 +88,14 @@ func (u *URLSet) AddURL(url *URL) *URLSet {
 }
 
 func (u *URLSet) toXML(indent bool) ([]byte, error) {
-	if indent {
-		return xml.MarshalIndent(u, "", "  ")
+	setCopy := *u
+	if setCopy.XMLNS == "" {
+		setCopy.XMLNS = defaultSitemapXMLNS
 	}
-	return xml.Marshal(u)
+	if indent {
+		return xml.MarshalIndent(&setCopy, "", "  ")
+	}
+	return xml.Marshal(&setCopy)
 }
 
 // ToXML returns the XML representation of the sitemap.

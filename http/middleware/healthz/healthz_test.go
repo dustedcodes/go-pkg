@@ -1,6 +1,8 @@
 package healthz
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -33,5 +35,25 @@ func TestLivenessProbe(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/ping", nil))
 	if !nextCalled || rec.Code != http.StatusTeapot {
 		t.Fatalf("POST /ping should pass through, got code=%d nextCalled=%v", rec.Code, nextCalled)
+	}
+}
+
+func TestProbe_CustomPathReadinessAndNoStore(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+
+	ready := Probe("/readyz", func(context.Context) error { return nil })(next)
+	recOK := httptest.NewRecorder()
+	ready.ServeHTTP(recOK, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if recOK.Code != http.StatusOK || recOK.Body.String() != "ok" || recOK.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("readyz OK: code=%d body=%q cc=%q", recOK.Code, recOK.Body.String(), recOK.Header().Get("Cache-Control"))
+	}
+
+	unready := Probe("/readyz", func(context.Context) error { return errors.New("db down") })(next)
+	recFail := httptest.NewRecorder()
+	unready.ServeHTTP(recFail, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if recFail.Code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz fail: code=%d, want 503", recFail.Code)
 	}
 }

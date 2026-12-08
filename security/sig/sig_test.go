@@ -2,6 +2,9 @@ package sig
 
 import (
 	"bytes"
+	"encoding/hex"
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -53,5 +56,39 @@ func Test_HmacSha256_WithRandomMessageAndRandomKey_ReturnsCorrectHash(t *testing
 
 	if !bytes.Equal(expected, actual) {
 		t.Error("Expected:", expected, "Actual:", actual)
+	}
+}
+
+func Test_Signer(t *testing.T) {
+	if _, err := NewSHA256(nil); !errors.Is(err, ErrEmptyKey) {
+		t.Fatalf("NewSHA256(nil) err = %v, want ErrEmptyKey", err)
+	}
+	if _, err := New(nil, []byte("secret")); !errors.Is(err, ErrNilHasher) {
+		t.Fatalf("New(nil, key) err = %v, want ErrNilHasher", err)
+	}
+
+	key := []byte("super-secret-key")
+	s, err := NewSHA256(key)
+	if err != nil {
+		t.Fatalf("NewSHA256 failed: %v", err)
+	}
+	// Mutating caller key must not affect Signer.
+	key[0] = 'X'
+
+	msg := []byte("webhook payload")
+	mac := s.Sign(msg)
+	if !s.Verify(msg, mac) {
+		t.Fatal("Verify failed for valid signature")
+	}
+	if !s.VerifyHex(msg, hex.EncodeToString(mac)) {
+		t.Fatal("VerifyHex failed for valid signature")
+	}
+	if s.VerifyHex(msg, "not-hex") {
+		t.Fatal("VerifyHex accepted invalid hex")
+	}
+
+	streamMac, err := s.SignReader(strings.NewReader(string(msg)))
+	if err != nil || !bytes.Equal(streamMac, mac) {
+		t.Fatalf("SignReader = (%x, %v), want %x", streamMac, err, mac)
 	}
 }

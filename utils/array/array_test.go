@@ -21,7 +21,7 @@ func Test_ContainsMoreThan(t *testing.T) {
 	}
 
 	for _, testCase := range testCases {
-		actual := ContainsMoreThan(testCase.Array, testCase.MoreThan...)
+		actual := ContainsOtherThan(testCase.Array, testCase.MoreThan...)
 		assert.Equal(t, testCase.Expected, actual)
 	}
 }

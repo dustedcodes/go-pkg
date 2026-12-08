@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -122,5 +123,42 @@ func TestAllowHosts_CaseInsensitiveAndFailClosed(t *testing.T) {
 	customMW.ServeHTTP(recCustom, reqCustom)
 	if recCustom.Code != http.StatusBadRequest {
 		t.Fatalf("custom unauthorized status = %d, want 400", recCustom.Code)
+	}
+}
+
+func TestRestrictByPrefix(t *testing.T) {
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// Empty prefix list fails closed.
+	recEmpty := httptest.NewRecorder()
+	reqEmpty := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqEmpty.RemoteAddr = "10.0.0.1:1234"
+	RestrictByPrefix(nil, nil)(okHandler).ServeHTTP(recEmpty, reqEmpty)
+	if recEmpty.Code != http.StatusForbidden {
+		t.Fatalf("empty prefixes status = %d, want 403", recEmpty.Code)
+	}
+
+	mw := RestrictByPrefix([]netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("fd00::/8"),
+	}, nil)(okHandler)
+
+	for _, tc := range []struct {
+		addr string
+		want int
+	}{
+		{"10.42.1.5:8080", http.StatusOK},
+		{"[fd12::1]:443", http.StatusOK},
+		{"198.51.100.1:1234", http.StatusForbidden},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = tc.addr
+		mw.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("addr=%q status=%d, want %d", tc.addr, rec.Code, tc.want)
+		}
 	}
 }

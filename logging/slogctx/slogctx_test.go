@@ -58,3 +58,34 @@ func TestWithAttrs(t *testing.T) {
 		t.Errorf("expected user.id=u_42 in output %q", out)
 	}
 }
+
+func TestContextLoggingAndGroupHelpers(t *testing.T) {
+	var buf bytes.Buffer
+	base := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	ctx := WithLogger(context.Background(), base)
+	ctx = WithAttrs(ctx, slog.String("tenant", "acme"))
+	ctx = WithGroup(ctx, "db")
+
+	Debug(ctx, "debug-msg", "q", 1)
+	Info(ctx, "info-msg", "q", 2)
+	Warn(ctx, "warn-msg", "q", 3)
+	Error(ctx, "err-msg", "q", 4)
+	LogAttrs(ctx, slog.LevelInfo, "attrs-msg", slog.Int("rows", 5))
+
+	out := buf.String()
+	for _, want := range []string{
+		"tenant=acme",
+		"msg=debug-msg",
+		"db.q=1",
+		"msg=info-msg",
+		"msg=warn-msg",
+		"msg=err-msg",
+		"msg=attrs-msg",
+		"db.rows=5",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in %q", want, out)
+		}
+	}
+}

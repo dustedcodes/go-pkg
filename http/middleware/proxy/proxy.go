@@ -5,6 +5,8 @@
 package proxy
 
 import (
+	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -13,6 +15,55 @@ import (
 )
 
 const https = "https"
+
+type peerAddrContextKey struct{}
+
+// PeerAddrFromContext returns the original immediate peer address (r.RemoteAddr) captured
+// before proxy middleware rewrote r.RemoteAddr to the forwarded client IP.
+// Downstream middlewares such as redirect.ForceHTTPSFromTrusted use this to verify proxy
+// trust even when proxy middleware runs earlier in the chain.
+func PeerAddrFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	addr, ok := ctx.Value(peerAddrContextKey{}).(string)
+	return addr, ok && addr != ""
+}
+
+func withOriginalPeerAddr(r *http.Request) *http.Request {
+	if _, ok := PeerAddrFromContext(r.Context()); ok || r.RemoteAddr == "" {
+		return r
+	}
+	return r.WithContext(context.WithValue(r.Context(), peerAddrContextKey{}, r.RemoteAddr))
+}
+
+// ParseTrustedProxies parses a list of CIDR prefixes (e.g., "10.0.0.0/8", "fd00::/8")
+// and/or bare IP addresses (e.g., "127.0.0.1", "::1") into normalized netip.Prefix values.
+// Bare IPv4 addresses become /32 prefixes and bare IPv6 addresses become /128 prefixes.
+func ParseTrustedProxies(entries ...string) ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, 0, len(entries))
+	for _, raw := range entries {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return nil, fmt.Errorf("proxy: empty trusted proxy entry")
+		}
+		if strings.Contains(s, "/") {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, fmt.Errorf("proxy: invalid CIDR prefix %q: %w", s, err)
+			}
+			prefixes = append(prefixes, p.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			return nil, fmt.Errorf("proxy: invalid IP address %q: %w", s, err)
+		}
+		addr = addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, nil
+}
 
 func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
 	if len(trustedProxies) == 0 {
@@ -36,8 +87,10 @@ func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
 }
 
 // GetRealIP inspects headersToCheck in order and sets r.RemoteAddr to the first valid
-// IP address found. Only use this behind a trusted reverse proxy that controls these headers;
-// prefer GetRealIPFromTrusted to enforce a trusted proxy CIDR allowlist.
+// IP address found.
+//
+// Deprecated: Use GetRealIPFromTrusted with an explicit list of trusted proxy CIDRs
+// so untrusted clients cannot spoof forwarding headers.
 func GetRealIP(headersToCheck ...string) func(http.Handler) http.Handler {
 	return getRealIP(nil, false, headersToCheck...)
 }
@@ -45,6 +98,10 @@ func GetRealIP(headersToCheck ...string) func(http.Handler) http.Handler {
 // GetRealIPFromTrusted inspects headersToCheck in order and sets r.RemoteAddr to the first
 // valid IP address found, ONLY when the immediate peer (r.RemoteAddr) is within trustedProxies.
 // If trustedProxies is empty, forwarding headers are never trusted.
+//
+// Caution: Use this only with single-value headers overwritten by your edge proxy (such as
+// "CF-Connecting-IP", "True-Client-IP", or "X-Real-IP"). Do not pass "X-Forwarded-For" here,
+// because clients can prepend forged leftmost entries; use ForwardedHeadersFromTrusted instead.
 func GetRealIPFromTrusted(
 	trustedProxies []netip.Prefix,
 	headersToCheck ...string,
@@ -61,7 +118,11 @@ func getRealIP(
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				if enforceTrusted && !isTrustedPeer(r.RemoteAddr, trustedProxies) {
+				peerAddr := r.RemoteAddr
+				if orig, ok := PeerAddrFromContext(r.Context()); ok {
+					peerAddr = orig
+				}
+				if enforceTrusted && !isTrustedPeer(peerAddr, trustedProxies) {
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -75,6 +136,7 @@ func getRealIP(
 						val = strings.TrimSpace(first)
 					}
 					if addr, err := netip.ParseAddr(val); err == nil {
+						r = withOriginalPeerAddr(r)
 						r.RemoteAddr = addr.Unmap().String()
 						break
 					}
@@ -88,9 +150,8 @@ func getRealIP(
 // ForwardedHeaders parses X-Forwarded-For and X-Forwarded-Proto headers and updates
 // r.URL.Scheme, r.URL.Host, and r.RemoteAddr accordingly.
 //
-// Set proxyCount to the number of trusted proxies in front of the service so that
-// spoofed values prepended by the caller are ignored. Prefer ForwardedHeadersFromTrusted
-// to also verify that the immediate peer belongs to a trusted proxy CIDR.
+// Deprecated: Use ForwardedHeadersFromTrusted with an explicit list of trusted proxy CIDRs
+// so untrusted clients cannot spoof forwarding headers.
 func ForwardedHeaders(proxyCount int) func(http.Handler) http.Handler {
 	return forwardedHeaders(nil, false, proxyCount)
 }
@@ -98,6 +159,11 @@ func ForwardedHeaders(proxyCount int) func(http.Handler) http.Handler {
 // ForwardedHeadersFromTrusted behaves like ForwardedHeaders, except X-Forwarded-For
 // and X-Forwarded-Proto are ONLY honored when the immediate peer (r.RemoteAddr) is
 // within trustedProxies. If trustedProxies is empty, forwarding headers are ignored.
+//
+// Set proxyCount to the number of trusted proxies in front of the service so that
+// spoofed values prepended by the caller are ignored. The original peer address is
+// preserved in r.Context() (via PeerAddrFromContext) so downstream trusted-proxy
+// middlewares such as redirect.ForceHTTPSFromTrusted compose safely in any order.
 func ForwardedHeadersFromTrusted(
 	trustedProxies []netip.Prefix,
 	proxyCount int,
@@ -120,8 +186,13 @@ func forwardedHeaders(
 					r.URL.Scheme = https
 				}
 
+				peerAddr := r.RemoteAddr
+				if orig, ok := PeerAddrFromContext(r.Context()); ok {
+					peerAddr = orig
+				}
+
 				// Skip if no trusted proxies are configured or peer is untrusted.
-				if proxyCount <= 0 || (enforceTrusted && !isTrustedPeer(r.RemoteAddr, trustedProxies)) {
+				if proxyCount <= 0 || (enforceTrusted && !isTrustedPeer(peerAddr, trustedProxies)) {
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -153,6 +224,7 @@ func forwardedHeaders(
 
 				idx := max(len(ips)-proxyCount, 0)
 				if addr, err := netip.ParseAddr(ips[idx]); err == nil {
+					r = withOriginalPeerAddr(r)
 					r.RemoteAddr = addr.Unmap().String()
 				}
 

@@ -2,19 +2,24 @@
 package pkcs7
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"errors"
 	"fmt"
 )
 
-// ErrInvalidPadding indicates that PKCS#7 padding bytes are malformed.
-var ErrInvalidPadding = errors.New("pkcs7: invalid padding")
+var (
+	// ErrInvalidPadding indicates that PKCS#7 padding bytes or input length are malformed.
+	ErrInvalidPadding = errors.New("pkcs7: invalid padding")
+	// ErrInvalidBlockSize indicates that blockSize is outside the valid range [1, 255].
+	ErrInvalidBlockSize = errors.New("pkcs7: invalid block size")
+)
 
 // Pad adds PKCS#7 padding to data for a given blockSize (1..255).
 // It always returns a newly allocated slice and does not mutate data.
 func Pad(data []byte, blockSize int) ([]byte, error) {
 	if blockSize < 1 || blockSize > 255 {
-		return nil, fmt.Errorf("pkcs7: invalid block size %d", blockSize)
+		return nil, fmt.Errorf("%w: %d", ErrInvalidBlockSize, blockSize)
 	}
 
 	padLen := blockSize - (len(data) % blockSize)
@@ -31,12 +36,13 @@ func Pad(data []byte, blockSize int) ([]byte, error) {
 }
 
 // Unpad validates and removes PKCS#7 padding from data in constant time.
+// It returns a freshly cloned slice so mutations do not alias data.
 func Unpad(data []byte, blockSize int) ([]byte, error) {
 	if blockSize < 1 || blockSize > 255 {
-		return nil, fmt.Errorf("pkcs7: invalid block size %d", blockSize)
+		return nil, fmt.Errorf("%w: %d", ErrInvalidBlockSize, blockSize)
 	}
 	if len(data) == 0 || len(data)%blockSize != 0 {
-		return nil, fmt.Errorf("pkcs7: invalid data length %d", len(data))
+		return nil, fmt.Errorf("%w: invalid data length %d", ErrInvalidPadding, len(data))
 	}
 
 	padByte := data[len(data)-1]
@@ -61,5 +67,5 @@ func Unpad(data []byte, blockSize int) ([]byte, error) {
 		return nil, ErrInvalidPadding
 	}
 
-	return data[:len(data)-padLen], nil
+	return bytes.Clone(data[:len(data)-padLen]), nil
 }

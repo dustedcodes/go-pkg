@@ -220,7 +220,27 @@ func parsePasswordHash(pwdh string) (*passwordHash, error) {
 // Hash Generator
 // ------------------
 
+// ErrEmptyPassword is returned by Hash when the provided password is empty.
+var ErrEmptyPassword = errors.New("pwd: password must not be empty")
+
+// Hash generates a salted password hash using the default Argon2id strategy.
+// It returns ErrEmptyPassword if password is empty (since empty passwords are
+// always rejected by Verify / ValidatePassword).
+func Hash(password string) (string, error) {
+	if password == "" {
+		return "", ErrEmptyPassword
+	}
+	return NewHasher().ComputeHash(password), nil
+}
+
+// Verify checks whether password matches passwordHash using the default validator
+// and reports whether the stored hash uses an outdated strategy and should be re-hashed.
+func Verify(password, passwordHash string) (ok, needsUpgrade bool) {
+	return NewValidator().ValidatePassword(password, passwordHash)
+}
+
 // Hasher computes salted password hashes using the configured hashing strategy.
+// A zero-value Hasher uses the default Argon2id strategy and CSPRNG salt generator.
 type Hasher struct {
 	generateSalt saltFunc
 	computeHash  hashFunc
@@ -245,26 +265,37 @@ func newHasher(
 }
 
 func (h *Hasher) computePasswordHash(password string) *passwordHash {
-	if h.generateSalt == nil {
-		panic("generateSalt cannot be nil")
+	generateSalt := h.generateSalt
+	if generateSalt == nil {
+		generateSalt = rng.GenerateBytes
 	}
-	if h.computeHash == nil {
-		panic("computeHash cannot be nil")
+	strategy := h.strategy
+	if strategy == "" {
+		strategy = defaultStrategy
+	}
+	computeHash := h.computeHash
+	if computeHash == nil {
+		var err error
+		computeHash, err = createPasswordHashingStrategy(strategy)
+		if err != nil {
+			panic(fmt.Errorf("failed to create a hash function: %w", err))
+		}
 	}
 
-	salt := h.generateSalt(32)
-	hash := h.computeHash([]byte(password), salt)
+	salt := generateSalt(32)
+	hash := computeHash([]byte(password), salt)
 
 	return &passwordHash{
 		salt:       salt,
 		hash:       hash,
-		strategy:   h.strategy,
+		strategy:   strategy,
 		base64Salt: base64.StdEncoding.EncodeToString(salt),
 		base64Hash: base64.StdEncoding.EncodeToString(hash),
 	}
 }
 
 // ComputeHash generates a salted password hash string suitable for storage.
+// Note: ValidatePassword rejects empty passwords; prefer Hash to reject empty input with an error.
 func (h *Hasher) ComputeHash(password string) string {
 	return h.computePasswordHash(password).String()
 }
@@ -282,6 +313,7 @@ func NewHasher() *Hasher {
 // ------------------
 
 // Validator verifies plaintext passwords against stored password hashes.
+// A zero-value Validator uses the default parser and Argon2id target strategy.
 type Validator struct {
 	parseHash          parseHashFunc
 	computeHashFactory hashFuncFactory
@@ -301,8 +333,13 @@ func newValidator(
 }
 
 func (v *Validator) validatePassword(p string, pwdh *passwordHash) (ok, needsUpgrade bool) {
-	if v.computeHashFactory == nil {
-		panic("computeHashFactory cannot be nil")
+	computeHashFactory := v.computeHashFactory
+	if computeHashFactory == nil {
+		computeHashFactory = createPasswordHashingStrategy
+	}
+	targetStrategy := v.defaultStrategy
+	if targetStrategy == "" {
+		targetStrategy = defaultStrategy
 	}
 
 	// Return early if nothing to compare.
@@ -311,7 +348,7 @@ func (v *Validator) validatePassword(p string, pwdh *passwordHash) (ok, needsUpg
 	}
 
 	// Get the hashing function.
-	computeHash, err := v.computeHashFactory(pwdh.strategy)
+	computeHash, err := computeHashFactory(pwdh.strategy)
 	if err != nil {
 		return false, false
 	}
@@ -321,17 +358,18 @@ func (v *Validator) validatePassword(p string, pwdh *passwordHash) (ok, needsUpg
 
 	// Set return values and finish.
 	ok = compare.Hashes(pwdh.hash, computedHash)
-	needsUpgrade = ok && pwdh.strategy != v.defaultStrategy
+	needsUpgrade = ok && pwdh.strategy != targetStrategy
 	return ok, needsUpgrade
 }
 
 // ValidatePassword checks whether password matches passwordHash and reports whether
 // the stored hash uses an outdated strategy and should be re-hashed.
 func (v *Validator) ValidatePassword(password, passwordHash string) (ok, needsUpgrade bool) {
-	if v.parseHash == nil {
-		panic("parseHash cannot be nil")
+	parseHash := v.parseHash
+	if parseHash == nil {
+		parseHash = parsePasswordHash
 	}
-	pwdh, err := v.parseHash(passwordHash)
+	pwdh, err := parseHash(passwordHash)
 	if err != nil {
 		return false, false
 	}

@@ -30,3 +30,31 @@ func TestBind_OrderAndNilSkip(t *testing.T) {
 		t.Fatalf("execution order = %v, want %v", order, want)
 	}
 }
+
+func TestBind_ClonesSliceAndGuardsNilNext(t *testing.T) {
+	var called []string
+	mws := []Middleware{
+		func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = append(called, "orig")
+				next.ServeHTTP(w, r)
+			})
+		},
+	}
+	bound := Bind(mws...)
+	mws[0] = func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			called = append(called, "mutated")
+			next.ServeHTTP(w, r)
+		})
+	}
+
+	rec := httptest.NewRecorder()
+	bound(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("nil next status = %d, want 404", rec.Code)
+	}
+	if !reflect.DeepEqual(called, []string{"orig"}) {
+		t.Fatalf("called = %v, want [orig]", called)
+	}
+}

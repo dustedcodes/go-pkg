@@ -2,6 +2,7 @@ package token
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -217,4 +218,58 @@ func FuzzValidate(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, kind, tok string) {
 		_, _, _ = v.Validate(kind, tok)
 	})
+}
+
+func Test_SentinelErrorsKeyIDValidationAndValidateToken(t *testing.T) {
+	key := bytes.Repeat([]byte{0x44}, 32)
+	legacyEnc, legacySig := testKeys()
+
+	// Reject non-URL-safe keyIDs.
+	for _, badKID := range []string{"", "a.b", "a/b", "a?b", "k1\n", "k 1"} {
+		if _, err := NewGCMGenerator(badKID, key); err == nil {
+			t.Errorf("expected error for invalid keyID %q", badKID)
+		}
+	}
+
+	// Zero-value Generator returns ErrUninitialized rather than panicking.
+	var zeroGen Generator
+	if _, err := zeroGen.Generate("session", []byte("x"), time.Minute); !errors.Is(err, ErrUninitialized) {
+		t.Fatalf("zero Generator err = %v, want ErrUninitialized", err)
+	}
+
+	genV2, err := NewGCMGenerator("k_2026-01", key)
+	if err != nil {
+		t.Fatalf("NewGCMGenerator failed: %v", err)
+	}
+	v, err := NewGCMValidator(map[string][]byte{"k_2026-01": key}, LegacyKeys{EncryptionKey: legacyEnc, SigningKey: legacySig})
+	if err != nil {
+		t.Fatalf("NewGCMValidator failed: %v", err)
+	}
+
+	tok, err := genV2.Generate("session", []byte("payload"), time.Minute)
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+	vt, err := v.ValidateToken("session", tok)
+	if err != nil {
+		t.Fatalf("ValidateToken failed: %v", err)
+	}
+	if vt.KeyID != "k_2026-01" || vt.Version != 2 || vt.IsLegacy || string(vt.Data) != "payload" {
+		t.Fatalf("unexpected ValidatedToken: %+v", vt)
+	}
+
+	// Expired token wraps ErrExpired.
+	expTok, err := genV2.Generate("session", []byte("old"), -time.Second)
+	if err != nil {
+		t.Fatalf("Generate expired failed: %v", err)
+	}
+	if _, err := v.ValidateToken("session", expTok); !errors.Is(err, ErrExpired) {
+		t.Fatalf("expired token err = %v, want ErrExpired", err)
+	}
+
+	// Unknown key ID wraps ErrUnknownKeyID.
+	unknown := strings.Replace(tok, "v2.k_2026-01.", "v2.other.", 1)
+	if _, err := v.ValidateToken("session", unknown); !errors.Is(err, ErrUnknownKeyID) {
+		t.Fatalf("unknown keyID err = %v, want ErrUnknownKeyID", err)
+	}
 }

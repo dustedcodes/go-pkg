@@ -1,9 +1,10 @@
 // Package httplogger provides HTTP middleware that attaches a request-scoped slog.Logger
-// and optionally logs completed HTTP requests with attributes following OpenTelemetry
+// and logs completed HTTP requests with attributes following OpenTelemetry
 // HTTP Server Semantic Conventions.
 package httplogger
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -17,13 +18,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
 	"github.com/dustedcodes/go-pkg/logging/slogctx"
 	"go.opentelemetry.io/otel/trace"
 )
 
 const maxRequestIDLen = 128
 
-// defaultExcludedHeaders are sensitive headers excluded from request logs by default.
+type requestIDContextKey struct{}
+
+// defaultExcludedHeaders are sensitive headers always excluded from request logs.
 var defaultExcludedHeaders = []string{
 	"authorization",
 	"cookie",
@@ -34,31 +38,63 @@ var defaultExcludedHeaders = []string{
 }
 
 // Config holds configuration for the RequestScoped middleware.
+// The zero value provides safe production defaults: completed requests are logged,
+// query strings and arbitrary request headers are omitted, and proxy forwarding headers
+// are ignored unless TrustedProxies (or TrustAllProxies) is explicitly configured.
 type Config struct {
 	// BaseHandler is the base slog.Handler to use for the request logger.
 	// If nil, the default logger's handler is used.
 	BaseHandler slog.Handler
-	// AddTrace attaches OpenTelemetry trace_id and span_id attributes onto the
-	// request-scoped logger when a valid span exists in the request context.
-	// When using a context-aware handler such as logfmt.Handler (which extracts
-	// trace context automatically), this can be left false.
+	// AddTrace attaches static OpenTelemetry trace_id and span_id attributes onto the
+	// request-scoped logger at request start when a valid span exists in context.
+	//
+	// Caution: Leave false when using a context-aware handler such as logfmt.Handler
+	// (which extracts the active span dynamically). Enabling AddTrace pins the initial
+	// span_id for the entire request and breaks child-span correlation.
 	AddTrace bool
-	// LogRequest logs completed HTTP requests with request metadata, response status
-	// code, response body size, and duration. Status codes >= 500 log at ERROR,
-	// >= 400 log at WARN, and all others log at INFO.
-	LogRequest bool
+	// DisableRequestLogging suppresses completed-request log entries while still
+	// attaching the request-scoped logger and request ID to the request context.
+	DisableRequestLogging bool
 	// IncludeQuery determines whether to log URL query strings (disabled by default to avoid leaking secrets).
 	IncludeQuery bool
+	// IncludeHeaders is an explicit opt-in allowlist of request header names to log as
+	// http.request.header.<name> attributes (matching OpenTelemetry semconv opt-in guidance).
+	// When empty, arbitrary request headers are not logged. Sensitive headers in
+	// defaultExcludedHeaders and ExcludeHeaders are still omitted.
+	IncludeHeaders []string
 	// ExcludeHeaders is an additional list of header names to exclude from logging
-	// (sensitive headers such as Authorization and Cookie are always excluded by default).
+	// (sensitive headers such as Authorization and Cookie are always excluded).
 	ExcludeHeaders []string
-	// DisableHeaderLogging omits individual http.request.header.* attributes from completed
-	// request logs while preserving standard semantic convention fields (user_agent.original, etc.).
-	DisableHeaderLogging bool
 	// TrustedProxies restricts which immediate peer CIDRs are trusted for Forwarded,
-	// X-Forwarded-Host, X-Forwarded-Proto, X-Real-IP, and X-Forwarded-For headers when
-	// extracting request log attributes. When empty, forwarding headers are parsed as before.
+	// X-Forwarded-Host, X-Forwarded-Proto, X-Real-IP, and X-Forwarded-For headers.
+	// When empty (and TrustAllProxies is false), forwarding headers are ignored (fail closed).
 	TrustedProxies []netip.Prefix
+	// TrustAllProxies explicitly opts in to trusting proxy forwarding headers from any peer.
+	// Only enable this when the service is strictly unreachable except through trusted proxies.
+	TrustAllProxies bool
+	// Skip optionally suppresses completed-request logging for matching requests
+	// (e.g., liveness probes such as /ping or /healthz) while still attaching the logger to context.
+	Skip func(r *http.Request) bool
+	// WriteRequestIDHeader echoes the resolved request.id back to the caller in the
+	// X-Request-ID response header when true.
+	WriteRequestIDHeader bool
+}
+
+// DefaultConfig returns a Config with safe production defaults.
+func DefaultConfig() Config {
+	return Config{}
+}
+
+// RequestIDFromContext returns the sanitized or generated request ID attached to ctx
+// by RequestScoped, or "" if none is present.
+func RequestIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if id, ok := ctx.Value(requestIDContextKey{}).(string); ok {
+		return id
+	}
+	return ""
 }
 
 type responseRecorder struct {
@@ -89,30 +125,30 @@ func (r *responseRecorder) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// Unwrap returns the underlying http.ResponseWriter so http.ResponseController
-// and optional interfaces (http.Flusher, http.Hijacker) continue to work.
+// Unwrap exposes the underlying http.ResponseWriter so http.ResponseController
+// and optional interfaces (Flusher, Hijacker) continue to work seamlessly.
 func (r *responseRecorder) Unwrap() http.ResponseWriter {
 	return r.ResponseWriter
 }
 
-func buildExcludeMap(excludeHeaders []string) map[string]struct{} {
-	excludeMap := make(map[string]struct{}, len(defaultExcludedHeaders)+len(excludeHeaders))
-	for _, h := range defaultExcludedHeaders {
-		excludeMap[h] = struct{}{}
+func statusLogLevel(statusCode int) slog.Level {
+	switch {
+	case statusCode >= http.StatusInternalServerError:
+		return slog.LevelError
+	case statusCode >= http.StatusBadRequest:
+		return slog.LevelWarn
+	default:
+		return slog.LevelInfo
 	}
-	for _, h := range excludeHeaders {
-		excludeMap[strings.ToLower(h)] = struct{}{}
-	}
-	return excludeMap
 }
 
 func newUUIDv4() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(fmt.Errorf("httplogger: reading random bytes for UUID: %w", err))
-	}
-	b[6] = (b[6] & 0x0f) | 0x40 // Version 4
-	b[8] = (b[8] & 0x3f) | 0x80 // Variant RFC 9562
+	// crypto/rand.Read never fails in Go 1.24+ (crashes unrecoverably on OS RNG failure).
+	_, _ = rand.Read(b[:])
+	// Set version (4) and variant (RFC 9562 / 10xx).
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
 
 	var dst [36]byte
 	hex.Encode(dst[0:8], b[0:4])
@@ -128,32 +164,49 @@ func newUUIDv4() string {
 }
 
 func sanitizeRequestID(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || len(raw) > maxRequestIDLen {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > maxRequestIDLen {
 		return newUUIDv4()
 	}
-	for _, r := range raw {
-		if r < 0x20 || r == 0x7f {
+	for i := range len(s) {
+		c := s[i]
+		// Reject ASCII control characters (including CR/LF/NUL) and DEL.
+		if c < 0x20 || c == 0x7f {
 			return newUUIDv4()
 		}
 	}
-	return raw
+	return s
 }
 
-func statusLogLevel(statusCode int) slog.Level {
-	switch {
-	case statusCode >= http.StatusInternalServerError:
-		return slog.LevelError
-	case statusCode >= http.StatusBadRequest:
-		return slog.LevelWarn
-	default:
-		return slog.LevelInfo
+func buildHeaderSet(headers []string) map[string]struct{} {
+	if len(headers) == 0 {
+		return nil
 	}
+	m := make(map[string]struct{}, len(headers))
+	for _, h := range headers {
+		if normalized := strings.ToLower(strings.TrimSpace(h)); normalized != "" {
+			m[normalized] = struct{}{}
+		}
+	}
+	return m
 }
 
-// RequestScoped creates a middleware that adds a request-scoped logger to the context
-// and optionally logs completed HTTP requests with status code, response size, and duration.
+func buildExcludeMap(excludeHeaders []string) map[string]struct{} {
+	m := make(map[string]struct{}, len(defaultExcludedHeaders)+len(excludeHeaders))
+	for _, h := range defaultExcludedHeaders {
+		m[h] = struct{}{}
+	}
+	for _, h := range excludeHeaders {
+		m[strings.ToLower(strings.TrimSpace(h))] = struct{}{}
+	}
+	return m
+}
+
+// RequestScoped returns an HTTP middleware that creates a request-scoped slog.Logger
+// (with request.id), stores it and the request ID in the request context, and logs
+// completed HTTP requests with status code, response size, and duration unless disabled.
 func RequestScoped(cfg Config) func(http.Handler) http.Handler {
+	includeMap := buildHeaderSet(cfg.IncludeHeaders)
 	excludeMap := buildExcludeMap(cfg.ExcludeHeaders)
 	trustedProxies := slices.Clone(cfg.TrustedProxies)
 
@@ -164,6 +217,9 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 
 				// Parse a sanitized X-Request-ID header or generate a new UUID.
 				requestID := sanitizeRequestID(r.Header.Get("X-Request-ID"))
+				if cfg.WriteRequestIDHeader {
+					w.Header().Set("X-Request-ID", requestID)
+				}
 
 				var handler slog.Handler
 				if cfg.BaseHandler != nil {
@@ -187,12 +243,13 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 					}
 				}
 
-				// Create a request-scoped logger and add it to the request context.
+				// Create a request-scoped logger and add it + request ID to the request context.
 				logger := slog.New(reqHandler)
+				ctx = context.WithValue(ctx, requestIDContextKey{}, requestID)
 				ctx = slogctx.WithLogger(ctx, logger)
 				r = r.WithContext(ctx)
 
-				if !cfg.LogRequest {
+				if cfg.DisableRequestLogging || (cfg.Skip != nil && cfg.Skip(r)) {
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -211,10 +268,11 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 				}
 
 				attrs := requestAttributesWithOptions(r, attrOptions{
-					excludeMap:           excludeMap,
-					includeQuery:         cfg.IncludeQuery,
-					disableHeaderLogging: cfg.DisableHeaderLogging,
-					trustedProxies:       trustedProxies,
+					includeMap:      includeMap,
+					excludeMap:      excludeMap,
+					includeQuery:    cfg.IncludeQuery,
+					trustedProxies:  trustedProxies,
+					trustAllProxies: cfg.TrustAllProxies,
 				})
 				attrs = append(attrs,
 					slog.Int("http.response.status_code", rec.statusCode),
@@ -228,15 +286,19 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 }
 
 type attrOptions struct {
-	excludeMap           map[string]struct{}
-	includeQuery         bool
-	disableHeaderLogging bool
-	trustedProxies       []netip.Prefix
+	includeMap      map[string]struct{}
+	excludeMap      map[string]struct{}
+	includeQuery    bool
+	trustedProxies  []netip.Prefix
+	trustAllProxies bool
 }
 
-func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
-	if len(trustedProxies) == 0 {
+func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix, trustAll bool) bool {
+	if trustAll {
 		return true
+	}
+	if len(trustedProxies) == 0 {
+		return false
 	}
 	host := remoteAddr
 	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
@@ -255,24 +317,100 @@ func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
 	return false
 }
 
-// requestAttributes extracts attributes from the HTTP request following
-// OpenTelemetry HTTP Server Semantic Conventions.
-func requestAttributes(r *http.Request, excludeHeaders []string) []slog.Attr {
-	return requestAttributesWithOptions(r, attrOptions{
-		excludeMap: buildExcludeMap(excludeHeaders),
-	})
+func isInPrefixes(hostport string, prefixes []netip.Prefix) bool {
+	if len(prefixes) == 0 {
+		return false
+	}
+	host, _ := splitHostPort(hostport)
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, prefix := range prefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func selectClientFromXFF(xffValues []string, trustedProxies []netip.Prefix) string {
+	var ips []string
+	for _, headerVal := range xffValues {
+		for part := range strings.SplitSeq(headerVal, ",") {
+			if ip := strings.TrimSpace(part); ip != "" {
+				ips = append(ips, ip)
+			}
+		}
+	}
+	if len(ips) == 0 {
+		return ""
+	}
+	// Walk right-to-left skipping trusted proxies to resist spoofed leftmost entries.
+	for _, ip := range slices.Backward(ips) {
+		if !isInPrefixes(ip, trustedProxies) {
+			return ip
+		}
+	}
+	return ips[0]
+}
+
+func parseAllForwarded(values []string) []ForwardedElement {
+	var all []ForwardedElement
+	for _, v := range values {
+		all = append(all, ParseForwarded(v)...)
+	}
+	return all
+}
+
+func selectClientFromForwarded(elements []ForwardedElement, trustedProxies []netip.Prefix) string {
+	var firstFor string
+	for _, elem := range slices.Backward(elements) {
+		f := strings.TrimSpace(elem.For)
+		if f == "" {
+			continue
+		}
+		firstFor = f
+		if !isInPrefixes(f, trustedProxies) {
+			return f
+		}
+	}
+	return firstFor
+}
+
+func lastForwardedHost(elements []ForwardedElement) string {
+	for _, elem := range slices.Backward(elements) {
+		if h := strings.TrimSpace(elem.Host); h != "" {
+			return h
+		}
+	}
+	return ""
+}
+
+func lastForwardedProto(elements []ForwardedElement) string {
+	for _, elem := range slices.Backward(elements) {
+		if p := strings.TrimSpace(elem.Proto); p != "" {
+			return p
+		}
+	}
+	return ""
 }
 
 func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr {
 	// Log according to OpenTelemetry HTTP Server Semantic Conventions:
 	// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server
 
-	trustForwardHeaders := isTrustedPeer(r.RemoteAddr, opts.trustedProxies)
+	peerAddr := r.RemoteAddr
+	if orig, ok := proxy.PeerAddrFromContext(r.Context()); ok {
+		peerAddr = orig
+	}
+	trustForwardHeaders := isTrustedPeer(peerAddr, opts.trustedProxies, opts.trustAllProxies)
 
 	// Handle Forwarded header (RFC 7239) when forwarding headers are trusted.
 	var forwarded []ForwardedElement
 	if trustForwardHeaders {
-		forwarded = ParseForwarded(r.Header.Get("Forwarded"))
+		forwarded = parseAllForwarded(r.Header.Values("Forwarded"))
 	}
 
 	// Determine Host and Port
@@ -280,8 +418,8 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 	host := ""
 	port := -1
 
-	if len(forwarded) > 0 && forwarded[0].Host != "" {
-		host, port = splitHostPort(forwarded[0].Host)
+	if fwdHost := lastForwardedHost(forwarded); fwdHost != "" {
+		host, port = splitHostPort(fwdHost)
 	}
 
 	if host == "" {
@@ -297,10 +435,7 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 
 	// Determine Scheme
 	// Priority: Forwarded > X-Forwarded-Proto > TLS > Default (http)
-	scheme := ""
-	if len(forwarded) > 0 && forwarded[0].Proto != "" {
-		scheme = forwarded[0].Proto
-	}
+	scheme := lastForwardedProto(forwarded)
 	if scheme == "" && trustForwardHeaders {
 		scheme = r.Header.Get("X-Forwarded-Proto")
 	}
@@ -327,15 +462,15 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 	clientAddress := ""
 	clientPort := -1
 
-	if len(forwarded) > 0 && forwarded[0].For != "" {
-		clientAddress, clientPort = splitHostPort(forwarded[0].For)
+	if fwdFor := selectClientFromForwarded(forwarded, opts.trustedProxies); fwdFor != "" {
+		clientAddress, clientPort = splitHostPort(fwdFor)
 	}
 
 	if clientAddress == "" {
 		if trustForwardHeaders {
 			clientAddress, clientPort = firstHostPort(
 				r.Header.Get("X-Real-IP"),
-				parseXForwardedFor(strings.Join(r.Header.Values("X-Forwarded-For"), ",")),
+				selectClientFromXFF(r.Header.Values("X-Forwarded-For"), opts.trustedProxies),
 				r.RemoteAddr,
 			)
 		} else {
@@ -380,7 +515,7 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 		requestAttrs = append(requestAttrs, slog.String("url.query", r.URL.RawQuery))
 	}
 
-	peer, peerPort := splitHostPort(r.RemoteAddr)
+	peer, peerPort := splitHostPort(peerAddr)
 	if peer != "" {
 		requestAttrs = append(requestAttrs, slog.String("network.peer.address", peer))
 		if peerPort != -1 {
@@ -388,10 +523,13 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 		}
 	}
 
-	// Add non-excluded request headers in deterministic order unless disabled.
-	if !opts.disableHeaderLogging {
+	// Log explicitly opted-in request headers in deterministic order (excluding sensitive headers).
+	if len(opts.includeMap) > 0 {
 		for _, name := range slices.Sorted(maps.Keys(r.Header)) {
 			lowerName := strings.ToLower(name)
+			if _, included := opts.includeMap[lowerName]; !included {
+				continue
+			}
 			if _, excluded := opts.excludeMap[lowerName]; excluded {
 				continue
 			}
@@ -456,12 +594,4 @@ func firstHostPort(source ...string) (host string, port int) {
 		}
 	}
 	return host, port
-}
-
-// parseXForwardedFor extracts the first IP address from an X-Forwarded-For header value.
-func parseXForwardedFor(xForwardedFor string) string {
-	if first, _, found := strings.Cut(xForwardedFor, ","); found {
-		xForwardedFor = first
-	}
-	return strings.TrimSpace(xForwardedFor)
 }

@@ -7,6 +7,20 @@ import (
 	"time"
 )
 
+// ContentType is the standard HTTP Content-Type header for Atom 1.0 XML feeds.
+const ContentType = "application/atom+xml; charset=utf-8"
+
+const defaultAtomXMLNS = "http://www.w3.org/2005/Atom"
+
+// Standard Atom Link relation values (RFC 4287).
+const (
+	RelAlternate = "alternate"
+	RelEnclosure = "enclosure"
+	RelRelated   = "related"
+	RelSelf      = "self"
+	RelVia       = "via"
+)
+
 // Link defines a reference from an entry or feed to a Web resource.
 type Link struct {
 	// Required elements
@@ -160,8 +174,13 @@ func (s *Source) SetTitle(title string) *Source {
 }
 
 // SetUpdated sets the last time the source was modified.
+// A zero time.Time clears the field so it is omitted from XML output.
 func (s *Source) SetUpdated(updated time.Time) *Source {
-	s.Updated = updated.Format(time.RFC3339)
+	if updated.IsZero() {
+		s.Updated = ""
+	} else {
+		s.Updated = updated.Format(time.RFC3339)
+	}
 	return s
 }
 
@@ -249,8 +268,13 @@ func (e *Entry) AddContributor(contributor *Person) *Entry {
 }
 
 // SetPublished sets the time the entry was published.
+// A zero time.Time clears the field so it is omitted from XML output.
 func (e *Entry) SetPublished(published time.Time) *Entry {
-	e.Published = published.Format(time.RFC3339)
+	if published.IsZero() {
+		e.Published = ""
+	} else {
+		e.Published = published.Format(time.RFC3339)
+	}
 	return e
 }
 
@@ -364,10 +388,14 @@ func (f *Feed) AddEntry(entry *Entry) *Feed {
 }
 
 func (f *Feed) toXML(indent bool) ([]byte, error) {
-	if indent {
-		return xml.MarshalIndent(f, "", "  ")
+	feedCopy := *f
+	if feedCopy.Xmlns == "" {
+		feedCopy.Xmlns = defaultAtomXMLNS
 	}
-	return xml.Marshal(f)
+	if indent {
+		return xml.MarshalIndent(&feedCopy, "", "  ")
+	}
+	return xml.Marshal(&feedCopy)
 }
 
 // ToXML returns the XML representation of the Atom feed.

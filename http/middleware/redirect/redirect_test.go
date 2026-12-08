@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"testing"
+
+	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
 )
 
 func TestTrailingSlash_PreventsOpenRedirect(t *testing.T) {
@@ -118,5 +120,50 @@ func TestForceHTTPSFromTrusted_BlocksSpoofedForwardedProto(t *testing.T) {
 	hostsMW.ServeHTTP(rec3, req3)
 	if loc := rec3.Header().Get("Location"); loc != "http://example.com/page" {
 		t.Fatalf("HostsFromTrusted trusted spoofed proto: Location=%q", loc)
+	}
+}
+
+func TestRedirect_CaseInsensitiveMapCloneAndProxyComposition(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+
+	// Case-insensitive ForceHTTPSFromTrusted.
+	httpsMW := ForceHTTPSFromTrusted(true, trusted, "example.com")(ok)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://EXAMPLE.COM/login", nil)
+	req.RemoteAddr = "198.51.100.9:1234"
+	httpsMW.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != "https://example.com/login" {
+		t.Fatalf("uppercase Host bypassed ForceHTTPS: code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// Proxy middleware BEFORE redirect.ForceHTTPSFromTrusted must not loop.
+	composed := proxy.ForwardedHeadersFromTrusted(trusted, 1)(httpsMW)
+	recLoop := httptest.NewRecorder()
+	reqLoop := httptest.NewRequest(http.MethodGet, "http://example.com/app", nil)
+	reqLoop.RemoteAddr = "10.0.0.5:443"
+	reqLoop.Header.Set("X-Forwarded-For", "203.0.113.10")
+	reqLoop.Header.Set("X-Forwarded-Proto", "https")
+	composed.ServeHTTP(recLoop, reqLoop)
+	if recLoop.Code != http.StatusOK {
+		t.Fatalf("proxy->ForceHTTPSFromTrusted looped: code=%d loc=%q", recLoop.Code, recLoop.Header().Get("Location"))
+	}
+
+	// HostsFromTrusted clones caller map and matches case-insensitively while preserving https after proxy middleware.
+	hostMap := map[string]string{"WWW.Example.com": "example.com"}
+	hostsMW := proxy.ForwardedHeadersFromTrusted(trusted, 1)(HostsFromTrusted(hostMap, true, trusted)(ok))
+	hostMap["www.example.com"] = "evil.com"
+	delete(hostMap, "WWW.Example.com")
+
+	recHost := httptest.NewRecorder()
+	reqHost := httptest.NewRequest(http.MethodGet, "http://WWW.EXAMPLE.COM/docs", nil)
+	reqHost.RemoteAddr = "10.0.0.5:443"
+	reqHost.Header.Set("X-Forwarded-For", "203.0.113.10")
+	reqHost.Header.Set("X-Forwarded-Proto", "https")
+	hostsMW.ServeHTTP(recHost, reqHost)
+	if recHost.Code != http.StatusMovedPermanently || recHost.Header().Get("Location") != "https://example.com/docs" {
+		t.Fatalf("HostsFromTrusted composition failed: code=%d loc=%q", recHost.Code, recHost.Header().Get("Location"))
 	}
 }

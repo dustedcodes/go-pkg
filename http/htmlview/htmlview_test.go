@@ -1,6 +1,8 @@
 package htmlview
 
 import (
+	"errors"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -86,5 +88,60 @@ func TestWriter_WriteViewFS(t *testing.T) {
 		if rec.Body.String() != "<html><h1>Embedded</h1></html>" {
 			t.Errorf("body = %q", rec.Body.String())
 		}
+	}
+}
+
+type errResponseWriter struct {
+	header http.Header
+	code   int
+}
+
+func (e *errResponseWriter) Header() http.Header {
+	if e.header == nil {
+		e.header = http.Header{}
+	}
+	return e.header
+}
+func (e *errResponseWriter) WriteHeader(code int)      { e.code = code }
+func (e *errResponseWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+func TestNew_WithFuncsRenderAndSentinelErrors(t *testing.T) {
+	fsys := fstest.MapFS{
+		"layout.html": &fstest.MapFile{Data: []byte(`{{define "layout"}}<p>{{upper .}}</p>{{end}}`)},
+	}
+
+	if _, err := New(Options{FS: fsys}); err == nil {
+		t.Fatal("expected error for empty LayoutName")
+	}
+	if _, err := New(Options{
+		FS:            fsys,
+		LayoutName:    "missing_layout",
+		Funcs:         template.FuncMap{"upper": strings.ToUpper},
+		TemplateFiles: map[string][]string{"home": {"layout.html"}},
+	}); err == nil {
+		t.Fatal("expected error for missing layout definition")
+	}
+
+	w, err := New(Options{
+		FS:            fsys,
+		LayoutName:    "layout",
+		Funcs:         template.FuncMap{"upper": strings.ToUpper},
+		TemplateFiles: map[string][]string{"home": {"layout.html"}},
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+
+	out, err := w.Render("home", "hello")
+	if err != nil || string(out) != "<p>HELLO</p>" {
+		t.Fatalf("Render = (%q, %v), want <p>HELLO</p>", string(out), err)
+	}
+	if _, err := w.Render("nope", nil); !errors.Is(err, ErrTemplateNotFound) {
+		t.Fatalf("missing key err = %v, want ErrTemplateNotFound", err)
+	}
+
+	ew := &errResponseWriter{}
+	if err := w.WriteView(ew, http.StatusOK, "home", "hello"); !errors.Is(err, ErrWriteResponse) {
+		t.Fatalf("WriteView write failure err = %v, want ErrWriteResponse", err)
 	}
 }

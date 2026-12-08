@@ -46,3 +46,33 @@ func Test_KeysByValue(t *testing.T) {
 		}
 	}
 }
+
+func Test_KeysByValueOrderedAndDescending(t *testing.T) {
+	m := map[string]Foo{
+		"charlie": {Value: 2},
+		"alpha":   {Value: 2},
+		"bravo":   {Value: 2},
+		"delta":   {Value: 1},
+		"echo":    {Value: 3},
+	}
+
+	asc := KeysByValueOrdered(m, func(foo Foo) int { return foo.Value })
+	wantAsc := []string{"delta", "alpha", "bravo", "charlie", "echo"}
+	for i, item := range wantAsc {
+		if asc[i] != item {
+			t.Fatalf("KeysByValueOrdered = %v, want %v", asc, wantAsc)
+		}
+	}
+
+	desc := KeysByValueDescending(m, func(foo Foo) int { return foo.Value })
+	wantDesc := []string{"echo", "alpha", "bravo", "charlie", "delta"}
+	for i, item := range wantDesc {
+		if desc[i] != item {
+			t.Fatalf("KeysByValueDescending = %v, want %v", desc, wantDesc)
+		}
+	}
+
+	if got := KeysByValue(map[string]Foo{}, func(foo Foo) int { return foo.Value }); got != nil {
+		t.Fatalf("empty KeysByValue = %#v, want nil", got)
+	}
+}

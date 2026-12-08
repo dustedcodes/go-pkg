@@ -75,6 +75,51 @@ func TestLoad_MalformedLineDoesNotLeakValue(t *testing.T) {
 	}
 }
 
+func TestLoad_DuplicateKeyLastWinsBOMAndExportTab(t *testing.T) {
+	t.Setenv("DOTENV_PREEXISTING", "keep-me")
+
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	content := "\xef\xbb\xbfDOTENV_BOM=ok\n" +
+		"export\tDOTENV_TAB=tabval\n" +
+		"DOTENV_DUP=first\n" +
+		"DOTENV_DUP=second\n" +
+		"DOTENV_PREEXISTING=override-attempt\n"
+
+	if err := os.WriteFile(envPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("failed to write .env: %v", err)
+	}
+	t.Cleanup(func() {
+		for _, k := range []string{"DOTENV_BOM", "DOTENV_TAB", "DOTENV_DUP"} {
+			_ = os.Unsetenv(k)
+		}
+	})
+
+	if err := LoadOptional(envPath); err != nil {
+		t.Fatalf("LoadOptional failed: %v", err)
+	}
+	if got := os.Getenv("DOTENV_BOM"); got != "ok" {
+		t.Errorf("DOTENV_BOM = %q, want ok", got)
+	}
+	if got := os.Getenv("DOTENV_TAB"); got != "tabval" {
+		t.Errorf("DOTENV_TAB = %q, want tabval", got)
+	}
+	if got := os.Getenv("DOTENV_DUP"); got != "second" {
+		t.Errorf("DOTENV_DUP = %q, want second", got)
+	}
+	if got := os.Getenv("DOTENV_PREEXISTING"); got != "keep-me" {
+		t.Errorf("DOTENV_PREEXISTING = %q, want keep-me", got)
+	}
+
+	parsed, err := Parse(strings.NewReader(content))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if parsed["DOTENV_DUP"] != "second" || parsed["DOTENV_BOM"] != "ok" {
+		t.Fatalf("Parse got unexpected map: %#v", parsed)
+	}
+}
+
 func FuzzParseEnv(f *testing.F) {
 	f.Add([]byte("KEY=VALUE\n"))
 	f.Add([]byte("# comment\r\nexport FOO=\"bar baz\"\r\n"))

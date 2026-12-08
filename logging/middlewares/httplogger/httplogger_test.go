@@ -13,23 +13,33 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
 	"github.com/dustedcodes/go-pkg/logging/handlers/logfmt"
 	"github.com/dustedcodes/go-pkg/logging/slogctx"
 	"go.opentelemetry.io/otel/trace"
 )
 
 func TestRequestAttributes(t *testing.T) {
+	loopbackTrusted := []netip.Prefix{
+		netip.MustParsePrefix("127.0.0.1/32"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+	}
+
 	tests := []struct {
-		name           string
-		headers        map[string]string
-		remoteAddr     string
-		tls            bool
-		excludeHeaders []string
-		want           map[string]any
+		name            string
+		headers         map[string]string
+		remoteAddr      string
+		tls             bool
+		includeHeaders  []string
+		excludeHeaders  []string
+		trustedProxies  []netip.Prefix
+		trustAllProxies bool
+		want            map[string]any
+		forbidKeys      []string
 	}{
 		{
-			name:       "Basic Request",
-			headers:    map[string]string{"User-Agent": "Go-Test"},
+			name:       "Basic Request (Fail-Closed Defaults)",
+			headers:    map[string]string{"User-Agent": "Go-Test", "X-Custom": "ignored"},
 			remoteAddr: "127.0.0.1:12345",
 			want: map[string]any{
 				"network.protocol.name":    "http",
@@ -42,6 +52,7 @@ func TestRequestAttributes(t *testing.T) {
 				"client.port":              int64(12345),
 				"server.port":              int64(80),
 			},
+			forbidKeys: []string{"http.request.header.x-custom", "http.request.header.user-agent"},
 		},
 		{
 			name: "HTTPS Request",
@@ -56,28 +67,30 @@ func TestRequestAttributes(t *testing.T) {
 			},
 		},
 		{
-			name: "X-Forwarded Headers",
+			name: "X-Forwarded Headers Walk Right-To-Left Skipping Trusted Proxies",
 			headers: map[string]string{
-				"X-Forwarded-For":   "10.0.0.1, 10.0.0.2",
+				"X-Forwarded-For":   "1.2.3.4, 203.0.113.55, 10.0.0.2",
 				"X-Forwarded-Host":  "example.com:8080",
 				"X-Forwarded-Proto": "https",
 			},
-			remoteAddr: "127.0.0.1:12345",
+			remoteAddr:     "127.0.0.1:12345",
+			trustedProxies: loopbackTrusted,
 			want: map[string]any{
-				"client.address": "10.0.0.1",
+				"client.address": "203.0.113.55",
 				"server.address": "example.com",
 				"server.port":    int64(8080),
 				"url.scheme":     "https",
 			},
 		},
 		{
-			name: "Forwarded Header (RFC 7239)",
+			name: "Forwarded Header (RFC 7239) Walks Right-To-Left",
 			headers: map[string]string{
-				"Forwarded": "for=192.0.2.60;proto=http;by=203.0.113.43, for=198.51.100.17",
+				"Forwarded": "for=192.0.2.60;proto=http;by=203.0.113.43, for=198.51.100.17, for=10.0.0.9",
 			},
-			remoteAddr: "127.0.0.1:12345",
+			remoteAddr:     "127.0.0.1:12345",
+			trustedProxies: loopbackTrusted,
 			want: map[string]any{
-				"client.address": "192.0.2.60",
+				"client.address": "198.51.100.17",
 				"url.scheme":     "http",
 				"server.port":    int64(80),
 			},
@@ -87,7 +100,8 @@ func TestRequestAttributes(t *testing.T) {
 			headers: map[string]string{
 				"Forwarded": "host=api.example.com:8443;proto=https",
 			},
-			remoteAddr: "127.0.0.1:12345",
+			remoteAddr:      "127.0.0.1:12345",
+			trustAllProxies: true,
 			want: map[string]any{
 				"server.address": "api.example.com",
 				"server.port":    int64(8443),
@@ -95,28 +109,26 @@ func TestRequestAttributes(t *testing.T) {
 			},
 		},
 		{
-			name: "Default Sensitive Headers Excluded",
+			name: "Opt-In IncludeHeaders Still Redacts Sensitive And Excluded Headers",
 			headers: map[string]string{
 				"Authorization": "Bearer top-secret",
 				"Cookie":        "session=secret",
 				"X-API-Key":     "key-123",
-				"User-Agent":    "Go-Test",
-			},
-			want: map[string]any{
-				"http.request.header.user-agent": "Go-Test",
-			},
-		},
-		{
-			name: "Excluded Headers",
-			headers: map[string]string{
-				"Authorization": "Bearer secret",
-				"X-API-Key":     "12345",
 				"X-Custom":      "hide-me",
 				"User-Agent":    "Go-Test",
+				"X-Tenant-ID":   "acme",
 			},
-			excludeHeaders: []string{"Authorization", "x-api-key", "X-Custom"},
+			includeHeaders: []string{"Authorization", "Cookie", "X-API-Key", "X-Custom", "User-Agent", "X-Tenant-ID"},
+			excludeHeaders: []string{"X-Custom"},
 			want: map[string]any{
-				"http.request.header.user-agent": "Go-Test",
+				"http.request.header.user-agent":  "Go-Test",
+				"http.request.header.x-tenant-id": "acme",
+			},
+			forbidKeys: []string{
+				"http.request.header.authorization",
+				"http.request.header.cookie",
+				"http.request.header.x-api-key",
+				"http.request.header.x-custom",
 			},
 		},
 	}
@@ -132,7 +144,12 @@ func TestRequestAttributes(t *testing.T) {
 				req.TLS = &tls.ConnectionState{}
 			}
 
-			attrs := requestAttributes(req, tt.excludeHeaders)
+			attrs := requestAttributesWithOptions(req, attrOptions{
+				includeMap:      buildHeaderSet(tt.includeHeaders),
+				excludeMap:      buildExcludeMap(tt.excludeHeaders),
+				trustedProxies:  tt.trustedProxies,
+				trustAllProxies: tt.trustAllProxies,
+			})
 			attrMap := make(map[string]any, len(attrs))
 			for _, kv := range attrs {
 				attrMap[kv.Key] = kv.Value.Any()
@@ -144,11 +161,9 @@ func TestRequestAttributes(t *testing.T) {
 				}
 			}
 
-			// Check excluded headers (including sensitive defaults).
-			for _, h := range append(append([]string{}, defaultExcludedHeaders...), tt.excludeHeaders...) {
-				key := "http.request.header." + strings.ToLower(h)
+			for _, key := range tt.forbidKeys {
 				if _, exists := attrMap[key]; exists {
-					t.Errorf("Header %s should be excluded", h)
+					t.Errorf("Attribute %s should not be logged", key)
 				}
 			}
 		})
@@ -170,24 +185,32 @@ func TestRequestScopedLoggingAndLevels(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
+			// Zero-value defaults (only BaseHandler set): logging enabled, query & headers omitted.
 			mw := RequestScoped(Config{
-				BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
-				LogRequest:  true,
+				BaseHandler:          logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+				WriteRequestIDHeader: true,
 			})
 
+			var gotReqID string
 			handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if slogctx.GetLogger(r.Context()) == slog.Default() {
 					t.Error("expected request-scoped logger in context")
 				}
+				gotReqID = RequestIDFromContext(r.Context())
 				w.WriteHeader(tt.statusCode)
 				_, _ = w.Write([]byte(tt.body))
 			}))
 
 			req := httptest.NewRequest(http.MethodPost, "/orders?token=secret", strings.NewReader("payload"))
 			req.Header.Set("X-Request-ID", "req-abc-123")
+			req.Header.Set("X-Random-Secret", "should-not-log")
 			rec := httptest.NewRecorder()
 
 			handler.ServeHTTP(rec, req)
+
+			if gotReqID != "req-abc-123" || rec.Header().Get("X-Request-ID") != "req-abc-123" {
+				t.Errorf("request ID ctx=%q header=%q, want req-abc-123", gotReqID, rec.Header().Get("X-Request-ID"))
+			}
 
 			out := buf.String()
 			for _, want := range []string{
@@ -205,10 +228,50 @@ func TestRequestScopedLoggingAndLevels(t *testing.T) {
 					t.Errorf("output %q missing %q", out, want)
 				}
 			}
-			if strings.Contains(out, "token=secret") || strings.Contains(out, "url.query=") {
-				t.Errorf("query string must be omitted by default: %q", out)
+			for _, forbid := range []string{"token=secret", "url.query=", "should-not-log", "http.request.header."} {
+				if strings.Contains(out, forbid) {
+					t.Errorf("output %q must not contain %q by default", out, forbid)
+				}
 			}
 		})
+	}
+}
+
+func TestRequestScopedSkipAndDisableRequestLogging(t *testing.T) {
+	var buf bytes.Buffer
+	mw := RequestScoped(Config{
+		BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+		Skip: func(r *http.Request) bool {
+			return r.URL.Path == "/ping"
+		},
+	})
+
+	var reqID string
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqID = RequestIDFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ping", nil))
+	if reqID == "" {
+		t.Error("expected request ID in context even when request log is skipped")
+	}
+	if buf.Len() != 0 {
+		t.Errorf("expected no log output for skipped /ping, got %q", buf.String())
+	}
+
+	// DisableRequestLogging suppresses logs for all paths.
+	mwDisabled := RequestScoped(Config{
+		BaseHandler:           logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+		DisableRequestLogging: true,
+	})
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqID = RequestIDFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	})
+	mwDisabled(inner).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/orders", nil))
+	if buf.Len() != 0 {
+		t.Errorf("expected no log output when DisableRequestLogging=true, got %q", buf.String())
 	}
 }
 
@@ -216,17 +279,14 @@ func TestRequestScopedIncludeQueryAndSanitizeRequestID(t *testing.T) {
 	var buf bytes.Buffer
 	mw := RequestScoped(Config{
 		BaseHandler:  logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
-		LogRequest:   true,
 		IncludeQuery: true,
 	})
 
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// Return without explicit WriteHeader or Write -> should record 200 and 0 bytes.
 		_ = w
 	}))
 
 	req := httptest.NewRequest(http.MethodGet, "/search?q=golang", nil)
-	// Inject CRLF in X-Request-ID; must be replaced by a generated UUID.
 	req.Header.Set("X-Request-ID", "bad\r\nid")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -271,11 +331,10 @@ func TestRequestScopedTraceCorrelationWithLogfmt(t *testing.T) {
 			mw := RequestScoped(Config{
 				BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
 				AddTrace:    addTrace,
-				LogRequest:  true,
 			})
 
 			handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				slogctx.GetLogger(r.Context()).InfoContext(r.Context(), "inside handler")
+				slogctx.Info(r.Context(), "inside handler")
 				w.WriteHeader(http.StatusAccepted)
 			}))
 
@@ -303,7 +362,6 @@ func TestResponseRecorder1xxDuplicateAndUnwrap(t *testing.T) {
 	var buf bytes.Buffer
 	mw := RequestScoped(Config{
 		BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
-		LogRequest:  true,
 	})
 
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -311,10 +369,8 @@ func TestResponseRecorder1xxDuplicateAndUnwrap(t *testing.T) {
 		if err := rc.Flush(); err != nil {
 			t.Errorf("Flush via ResponseController failed: %v", err)
 		}
-		// 1xx informational header should not lock in the final status code.
 		w.WriteHeader(http.StatusEarlyHints)
 		w.WriteHeader(http.StatusCreated)
-		// Second final WriteHeader should be ignored.
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte("ok"))
 	}))
@@ -334,7 +390,6 @@ func TestRequestScopedConcurrent(t *testing.T) {
 	var buf bytes.Buffer
 	mw := RequestScoped(Config{
 		BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
-		LogRequest:  true,
 	})
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -414,16 +469,13 @@ func httpStatusStr(v int) string {
 	return strings.TrimSpace(slog.IntValue(v).String())
 }
 
-func TestRequestScopedTrustedProxiesAndDisableHeaderLogging(t *testing.T) {
+func TestRequestScopedTrustedProxiesFailClosedAndProxyComposition(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 
-	t.Run("Untrusted peer cannot spoof forwarding headers", func(t *testing.T) {
+	t.Run("Empty TrustedProxies fails closed", func(t *testing.T) {
 		var buf bytes.Buffer
 		mw := RequestScoped(Config{
-			BaseHandler:          logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
-			LogRequest:           true,
-			DisableHeaderLogging: true,
-			TrustedProxies:       trusted,
+			BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
 		})
 		handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
@@ -436,8 +488,6 @@ func TestRequestScopedTrustedProxiesAndDisableHeaderLogging(t *testing.T) {
 		req.Header.Set("X-Forwarded-Host", "evil.com")
 		req.Header.Set("X-Forwarded-Proto", "https")
 		req.Header.Set("X-Real-IP", "1.2.3.4")
-		req.Header.Set("X-Custom-Header", "should-not-log")
-		req.Header.Set("User-Agent", "TestAgent")
 
 		handler.ServeHTTP(httptest.NewRecorder(), req)
 		out := buf.String()
@@ -446,33 +496,31 @@ func TestRequestScopedTrustedProxiesAndDisableHeaderLogging(t *testing.T) {
 			"client.address=198.51.100.42",
 			"server.address=example.com",
 			"url.scheme=http",
-			"user_agent.original=TestAgent",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output %q missing %q", out, want)
 			}
 		}
-		for _, forbid := range []string{"1.2.3.4", "evil.com", "http.request.header.", "should-not-log"} {
+		for _, forbid := range []string{"1.2.3.4", "evil.com"} {
 			if strings.Contains(out, forbid) {
 				t.Errorf("output %q should not contain %q", out, forbid)
 			}
 		}
 	})
 
-	t.Run("Trusted proxy forwarding headers are honored", func(t *testing.T) {
+	t.Run("Trusted proxy forwarding headers resist leftmost spoofing and compose after proxy middleware", func(t *testing.T) {
 		var buf bytes.Buffer
-		mw := RequestScoped(Config{
+		logMW := RequestScoped(Config{
 			BaseHandler:    logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
-			LogRequest:     true,
 			TrustedProxies: trusted,
 		})
-		handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		handler := proxy.ForwardedHeadersFromTrusted(trusted, 1)(logMW(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
-		}))
+		})))
 
 		req := httptest.NewRequest(http.MethodGet, "http://internal:3000/blog", nil)
 		req.RemoteAddr = "10.0.1.5:443"
-		req.Header.Set("X-Forwarded-For", "203.0.113.10")
+		req.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.10")
 		req.Header.Set("X-Forwarded-Host", "dusted.codes")
 		req.Header.Set("X-Forwarded-Proto", "https")
 
@@ -483,10 +531,14 @@ func TestRequestScopedTrustedProxiesAndDisableHeaderLogging(t *testing.T) {
 			"client.address=203.0.113.10",
 			"server.address=dusted.codes",
 			"url.scheme=https",
+			"network.peer.address=10.0.1.5",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output %q missing %q", out, want)
 			}
+		}
+		if strings.Contains(out, "1.2.3.4") {
+			t.Errorf("spoofed leftmost IP leaked into logs: %q", out)
 		}
 	})
 }

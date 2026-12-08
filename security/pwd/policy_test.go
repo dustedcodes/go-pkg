@@ -65,3 +65,13 @@ func Test_LengthCheck_CountsRunesNotBytes(t *testing.T) {
 		t.Error("expected 8-rune Unicode password to pass LengthCheck(8)")
 	}
 }
+
+func Test_MaxLengthCheckAndNilPolicySkip(t *testing.T) {
+	p := Policy(nil, MinLengthCheck(4), MaxLengthCheck(8))
+	if ok, _ := p("12345678"); !ok {
+		t.Error("expected 8-rune password to pass")
+	}
+	if ok, _ := p("123456789"); ok {
+		t.Error("expected 9-rune password to fail MaxLengthCheck(8)")
+	}
+}

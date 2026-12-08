@@ -10,13 +10,15 @@ import (
 )
 
 // LimitRequestSize caps the size of incoming request bodies using http.MaxBytesReader.
+// Negative maxSize values are clamped to 0 (rejecting any non-empty body).
 func LimitRequestSize(
 	maxSize int64,
 ) func(http.Handler) http.Handler {
+	limit := max(maxSize, 0)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				r.Body = http.MaxBytesReader(w, r.Body, maxSize)
+				r.Body = http.MaxBytesReader(w, r.Body, limit)
 				next.ServeHTTP(w, r)
 			})
 	}
@@ -71,6 +73,50 @@ func RestrictByIP(
 					return
 				}
 				deny(w, r)
+			})
+	}
+}
+
+// RestrictByPrefix allows requests only when the client IP (r.RemoteAddr) falls within
+// one of the allowed CIDR prefixes. It fails closed when allowed is empty.
+// If unauthorized is nil, HTTP 403 Forbidden is returned.
+func RestrictByPrefix(
+	allowed []netip.Prefix,
+	unauthorized http.Handler,
+) func(http.Handler) http.Handler {
+	prefixes := make([]netip.Prefix, 0, len(allowed))
+	for _, p := range allowed {
+		if p.IsValid() {
+			prefixes = append(prefixes, p.Masked())
+		}
+	}
+
+	deny := unauthorized
+	if deny == nil {
+		deny = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		})
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(
+			func(w http.ResponseWriter, r *http.Request) {
+				if len(prefixes) == 0 {
+					deny.ServeHTTP(w, r)
+					return
+				}
+				requestIP, ok := extractIP(r.RemoteAddr)
+				if !ok {
+					deny.ServeHTTP(w, r)
+					return
+				}
+				for _, p := range prefixes {
+					if p.Contains(requestIP) {
+						next.ServeHTTP(w, r)
+						return
+					}
+				}
+				deny.ServeHTTP(w, r)
 			})
 	}
 }

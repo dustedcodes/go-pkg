@@ -87,6 +87,21 @@ func TestUnpad_MalformedPaddingDoesNotPanic(t *testing.T) {
 	if !errors.Is(err, ErrInvalidPadding) {
 		t.Errorf("expected ErrInvalidPadding, got %v", err)
 	}
+
+	// Unpad must clone returned slice so mutating it does not alias padded input.
+	padded, err := Pad([]byte("hello"), 16)
+	if err != nil {
+		t.Fatalf("Pad failed: %v", err)
+	}
+	orig := bytes.Clone(padded)
+	unpadded, err := Unpad(padded, 16)
+	if err != nil {
+		t.Fatalf("Unpad failed: %v", err)
+	}
+	unpadded[0] = 'X'
+	if !bytes.Equal(padded, orig) {
+		t.Error("mutating Unpad output mutated original padded input")
+	}
 }
 
 func FuzzUnpad(f *testing.F) {

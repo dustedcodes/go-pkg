@@ -51,7 +51,7 @@ func TestAssets_BundlesServesAndDevModeRaceSafe(t *testing.T) {
 		t.Fatalf("robots.txt response: code=%d body=%q", rec2.Code, rec2.Body.String())
 	}
 
-	// Dev mode concurrent requests (verified under -race).
+	// Dev mode concurrent requests + race-free CSSPath/JSPath reads (verified under -race).
 	devMW, err := NewMiddleware(dir, "", true, false)
 	if err != nil {
 		t.Fatalf("dev NewMiddleware failed: %v", err)
@@ -62,6 +62,10 @@ func TestAssets_BundlesServesAndDevModeRaceSafe(t *testing.T) {
 	for range 8 {
 		wg.Go(func() {
 			for _, p := range []string{"/output.dev.css", "/output.dev.js", "/robots.txt"} {
+				_ = devMW.CSSPath()
+				_ = devMW.JSPath()
+				_ = devMW.CSSBundle()
+				_ = devMW.JSBundle()
 				r := httptest.NewRecorder()
 				devHandler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, p, nil))
 				if r.Code != http.StatusOK {
@@ -71,6 +75,68 @@ func TestAssets_BundlesServesAndDevModeRaceSafe(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestAssets_ValidationMethodsAndOptions(t *testing.T) {
+	if _, err := NewMiddleware("", "", false, false); err == nil {
+		t.Fatal("expected error for empty dirPath")
+	}
+	if _, err := NewMiddleware("   ", "", false, false); err == nil {
+		t.Fatal("expected error for whitespace dirPath")
+	}
+
+	fsys := fstest.MapFS{
+		"a.js":     &fstest.MapFile{Data: []byte("const a = 1")},
+		"b.js":     &fstest.MapFile{Data: []byte("(function(){ console.log(a) })()")},
+		"doc.pdf":  &fstest.MapFile{Data: []byte("%PDF-1.4")},
+		"font.ttf": &fstest.MapFile{Data: []byte{0x00, 0x01}},
+	}
+	mw, err := NewFSWithOptions(fsys, Options{
+		CacheControl:   "public, max-age=3600",
+		ExtraMimeTypes: map[string]string{".pdf": "application/pdf"},
+	})
+	if err != nil {
+		t.Fatalf("NewFSWithOptions failed: %v", err)
+	}
+	notFound := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	handler := mw.ServeFiles(notFound)
+
+	// POST to JS bundle must be rejected with 405.
+	recPost := httptest.NewRecorder()
+	handler.ServeHTTP(recPost, httptest.NewRequest(http.MethodPost, mw.JSPath(), nil))
+	if recPost.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST bundle status = %d, want 405", recPost.Code)
+	}
+
+	// HEAD to JS bundle returns 200 with empty body and ETag.
+	recHead := httptest.NewRecorder()
+	handler.ServeHTTP(recHead, httptest.NewRequest(http.MethodHead, mw.JSPath(), nil))
+	if recHead.Code != http.StatusOK || recHead.Body.Len() != 0 || recHead.Header().Get("ETag") == "" {
+		t.Fatalf("HEAD bundle: code=%d bodyLen=%d etag=%q", recHead.Code, recHead.Body.Len(), recHead.Header().Get("ETag"))
+	}
+
+	// Conditional GET with matching ETag returns 304.
+	rec304 := httptest.NewRecorder()
+	req304 := httptest.NewRequest(http.MethodGet, mw.JSPath(), nil)
+	req304.Header.Set("If-None-Match", recHead.Header().Get("ETag"))
+	handler.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("conditional GET status = %d, want 304", rec304.Code)
+	}
+
+	// Extra MIME type (.pdf) and newly supported built-in type (.ttf) are served.
+	recPDF := httptest.NewRecorder()
+	handler.ServeHTTP(recPDF, httptest.NewRequest(http.MethodGet, "/doc.pdf", nil))
+	if recPDF.Code != http.StatusOK || recPDF.Header().Get("Content-Type") != "application/pdf" {
+		t.Fatalf("pdf response: code=%d ct=%q", recPDF.Code, recPDF.Header().Get("Content-Type"))
+	}
+	recTTF := httptest.NewRecorder()
+	handler.ServeHTTP(recTTF, httptest.NewRequest(http.MethodGet, "/font.ttf", nil))
+	if recTTF.Code != http.StatusOK || recTTF.Header().Get("Content-Type") != "font/ttf" {
+		t.Fatalf("ttf response: code=%d ct=%q", recTTF.Code, recTTF.Header().Get("Content-Type"))
+	}
 }
 
 func TestAssets_FSAndEmptyJSBundle(t *testing.T) {

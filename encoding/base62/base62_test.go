@@ -70,3 +70,16 @@ func FuzzDecode(f *testing.F) {
 		}
 	})
 }
+
+func Test_Int64Uint64AndSentinels(t *testing.T) {
+	encI64 := EncodeInt64(-9223372036854775808)
+	gotI64, err := DecodeInt64(encI64)
+	if err != nil || gotI64 != -9223372036854775808 {
+		t.Fatalf("DecodeInt64(%q) = (%d, %v)", encI64, gotI64, err)
+	}
+	encU64 := EncodeUint64(18446744073709551615)
+	gotU64, err := DecodeUint64(encU64)
+	if err != nil || gotU64 != 18446744073709551615 {
+		t.Fatalf("DecodeUint64(%q) = (%d, %v)", encU64, gotU64, err)
+	}
+}

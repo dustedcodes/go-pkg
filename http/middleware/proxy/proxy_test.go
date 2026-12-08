@@ -102,3 +102,43 @@ func TestTrustedProxies_IgnoresUntrustedPeersAndHonorsTrustedCIDRs(t *testing.T)
 		t.Fatalf("untrusted peer X-Real-IP was honored: addr=%q", gotAddr)
 	}
 }
+
+func TestPeerAddrFromContextAndParseTrustedProxies(t *testing.T) {
+	trusted, err := ParseTrustedProxies("10.0.0.0/8", "127.0.0.1", "::1")
+	if err != nil {
+		t.Fatalf("ParseTrustedProxies failed: %v", err)
+	}
+	if len(trusted) != 3 {
+		t.Fatalf("len(trusted) = %d, want 3", len(trusted))
+	}
+	if _, err := ParseTrustedProxies(""); err == nil {
+		t.Fatal("expected error for empty trusted proxy entry")
+	}
+	if _, err := ParseTrustedProxies("not-an-ip"); err == nil {
+		t.Fatal("expected error for invalid IP")
+	}
+	if _, err := ParseTrustedProxies("10.0.0.0/99"); err == nil {
+		t.Fatal("expected error for invalid CIDR")
+	}
+
+	var gotPeer string
+	var gotOK bool
+	var gotRemote string
+	h := ForwardedHeadersFromTrusted(trusted, 1)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPeer, gotOK = PeerAddrFromContext(r.Context())
+		gotRemote = r.RemoteAddr
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	req.RemoteAddr = "10.1.2.3:443"
+	req.Header.Set("X-Forwarded-For", "203.0.113.55")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	if !gotOK || gotPeer != "10.1.2.3:443" {
+		t.Fatalf("PeerAddrFromContext = (%q, %v), want (%q, true)", gotPeer, gotOK, "10.1.2.3:443")
+	}
+	if gotRemote != "203.0.113.55" {
+		t.Fatalf("RemoteAddr = %q, want 203.0.113.55", gotRemote)
+	}
+}

@@ -27,6 +27,8 @@ func TestParseLevel(t *testing.T) {
 		{name: "warn", input: "warn", want: slog.LevelWarn},
 		{name: "warning alias", input: "WARNING", want: slog.LevelWarn},
 		{name: "warning mixed", input: "  Warning  ", want: slog.LevelWarn},
+		{name: "warning offset plus", input: "WARNING+1", want: slog.LevelWarn + 1},
+		{name: "warning offset minus", input: "warning-2", want: slog.LevelWarn - 2},
 		{name: "error", input: "error", want: slog.LevelError},
 		{name: "slog offset plus", input: "INFO+2", want: slog.Level(2)},
 		{name: "slog offset minus", input: "ERROR-1", want: slog.Level(7)},
@@ -370,4 +372,44 @@ func FuzzParseLevel(f *testing.F) {
 		_, _ = ParseLevel(input)
 		_ = ParseLevelOrDefault(input, slog.LevelInfo)
 	})
+}
+
+func TestTraceExtractionWithGroup(t *testing.T) {
+	traceID, err := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	if err != nil {
+		t.Fatalf("TraceIDFromHex: %v", err)
+	}
+	spanID, err := trace.SpanIDFromHex("00f067aa0ba902b7")
+	if err != nil {
+		t.Fatalf("SpanIDFromHex: %v", err)
+	}
+	ctx := trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+	}))
+
+	var buf bytes.Buffer
+	logger := NewLogger(&Options{
+		Writer:      &buf,
+		ServiceName: "orders",
+	}).WithGroup("db").With("table", "users")
+
+	logger.InfoContext(ctx, "query ran", "rows", 3)
+
+	line := buf.String()
+	for _, want := range []string{
+		"service.name=orders",
+		"trace_id=4bf92f3577b34da6a3ce929d0e0e4736",
+		"span_id=00f067aa0ba902b7",
+		"db.table=users",
+		"db.rows=3",
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("grouped log %q missing %q", line, want)
+		}
+	}
+	if strings.Contains(line, "db.trace_id=") {
+		t.Errorf("trace_id should be top-level, not nested under db: %q", line)
+	}
 }

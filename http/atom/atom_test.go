@@ -1,6 +1,7 @@
 package atom
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -73,4 +74,20 @@ func Test_AtomFeed(t *testing.T) {
 </feed>`
 
 	areEqual(t, expected, string(bytes))
+}
+
+func Test_AtomFeed_ZeroDefaults(t *testing.T) {
+	entry := NewEntry("id1", NewText("Title"), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)).
+		SetPublished(time.Time{})
+	if entry.Published != "" {
+		t.Errorf("expected empty Published for zero time, got %q", entry.Published)
+	}
+
+	data, err := (&Feed{ID: "id", Title: NewText("Feed")}).ToXML(false, false)
+	if err != nil {
+		t.Fatalf("ToXML failed: %v", err)
+	}
+	if !strings.Contains(string(data), `xmlns="http://www.w3.org/2005/Atom"`) {
+		t.Errorf("expected default xmlns in %q", string(data))
+	}
 }

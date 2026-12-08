@@ -1,5 +1,7 @@
-// Package redirect provides HTTP middleware for HTTPS enforcement, host canonicalization,
-// and trailing-slash normalization.
+// Package redirect provides HTTP middleware for HTTPS, canonical host, and trailing-slash redirects.
+//
+// Security note: Prefer ForceHTTPSFromTrusted and HostsFromTrusted with an explicit
+// list of trusted proxy CIDRs so that untrusted clients cannot spoof X-Forwarded-Proto.
 package redirect
 
 import (
@@ -9,11 +11,13 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
 )
 
 const (
-	httpsProto = "https"
 	httpProto  = "http"
+	httpsProto = "https"
 )
 
 func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
@@ -44,8 +48,14 @@ func isHTTPS(r *http.Request, trustedProxies []netip.Prefix, enforceTrusted bool
 	if r.TLS != nil {
 		return true
 	}
-	if enforceTrusted && !isTrustedPeer(r.RemoteAddr, trustedProxies) {
-		return false
+	if enforceTrusted {
+		peerAddr := r.RemoteAddr
+		if orig, ok := proxy.PeerAddrFromContext(r.Context()); ok {
+			peerAddr = orig
+		}
+		if !isTrustedPeer(peerAddr, trustedProxies) {
+			return false
+		}
 	}
 	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), httpsProto)
 }
@@ -87,9 +97,11 @@ func safeFullURL(
 	return u.String()
 }
 
-// ForceHTTPS redirects matching HTTP requests to HTTPS for allowlisted hosts.
-// Prefer ForceHTTPSFromTrusted when untrusted clients can reach the service directly
-// so that spoofed X-Forwarded-Proto headers cannot bypass HTTPS enforcement.
+// ForceHTTPS redirects matching HTTP requests to HTTPS for allowlisted hosts
+// (case-insensitive). At least one host must be provided; passing no hosts disables redirection.
+//
+// Deprecated: Use ForceHTTPSFromTrusted with an explicit list of trusted proxy CIDRs
+// so spoofed X-Forwarded-Proto headers cannot bypass HTTPS enforcement.
 func ForceHTTPS(
 	enable bool,
 	hosts ...string,
@@ -97,8 +109,12 @@ func ForceHTTPS(
 	return forceHTTPS(enable, nil, false, hosts...)
 }
 
-// ForceHTTPSFromTrusted redirects matching HTTP requests to HTTPS for allowlisted hosts,
-// honoring X-Forwarded-Proto ONLY when the immediate peer (r.RemoteAddr) is within trustedProxies.
+// ForceHTTPSFromTrusted redirects matching HTTP requests to HTTPS for allowlisted hosts
+// (case-insensitive), honoring X-Forwarded-Proto ONLY when the immediate peer is within
+// trustedProxies. At least one host must be provided; passing no hosts disables redirection.
+//
+// This middleware composes safely with proxy.ForwardedHeadersFromTrusted in either order
+// by inspecting proxy.PeerAddrFromContext(r.Context()) when available.
 func ForceHTTPSFromTrusted(
 	enable bool,
 	trustedProxies []netip.Prefix,
@@ -113,13 +129,25 @@ func forceHTTPS(
 	enforceTrusted bool,
 	hosts ...string,
 ) func(http.Handler) http.Handler {
-	allowHosts := slices.Clone(hosts)
+	if !enable {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	allowHosts := make(map[string]string, len(hosts))
+	for _, h := range hosts {
+		if normalized := strings.ToLower(strings.TrimSpace(h)); normalized != "" {
+			allowHosts[normalized] = normalized
+		}
+	}
+	if len(allowHosts) == 0 {
+		return func(next http.Handler) http.Handler { return next }
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				if enable && slices.Contains(allowHosts, r.Host) && !isHTTPS(r, trustedProxies, enforceTrusted) {
-					target := safeFullURL(r, r.Host, httpsProto, trustedProxies, enforceTrusted)
-					//nolint:gosec // r.Host is explicitly validated against the allowlisted hosts slice.
+				reqHost := strings.ToLower(strings.TrimSpace(r.Host))
+				if canonical, ok := allowHosts[reqHost]; ok && !isHTTPS(r, trustedProxies, enforceTrusted) {
+					target := safeFullURL(r, canonical, httpsProto, trustedProxies, enforceTrusted)
+					//nolint:gosec // canonical comes from the allowlisted hosts map.
 					http.Redirect(w, r, target, redirectStatus(r.Method))
 					return
 				}
@@ -154,7 +182,10 @@ func TrailingSlash(next http.Handler) http.Handler {
 }
 
 // Hosts redirects requests from configured source hosts to their canonical destination hosts
-// (e.g. "www.example.com" -> "example.com").
+// (case-insensitive, e.g. "www.example.com" -> "example.com").
+//
+// Deprecated: Use HostsFromTrusted with an explicit list of trusted proxy CIDRs
+// so untrusted clients cannot spoof X-Forwarded-Proto.
 func Hosts(
 	hosts map[string]string,
 	enable bool,
@@ -162,8 +193,11 @@ func Hosts(
 	return redirectHosts(hosts, enable, nil, false)
 }
 
-// HostsFromTrusted behaves like Hosts, honoring X-Forwarded-Proto ONLY when the immediate
-// peer (r.RemoteAddr) is within trustedProxies.
+// HostsFromTrusted behaves like Hosts (case-insensitive source host matching), honoring
+// X-Forwarded-Proto ONLY when the immediate peer is within trustedProxies.
+//
+// The hosts map is cloned on construction so subsequent caller mutations cannot race.
+// This middleware composes safely with proxy.ForwardedHeadersFromTrusted in either order.
 func HostsFromTrusted(
 	hosts map[string]string,
 	enable bool,
@@ -178,16 +212,30 @@ func redirectHosts(
 	trustedProxies []netip.Prefix,
 	enforceTrusted bool,
 ) func(http.Handler) http.Handler {
+	if !enable {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	normalized := make(map[string]string, len(hosts))
+	for src, dst := range hosts {
+		k := strings.ToLower(strings.TrimSpace(src))
+		v := strings.TrimSpace(dst)
+		if k == "" || v == "" || strings.EqualFold(k, v) {
+			continue
+		}
+		normalized[k] = v
+	}
+	if len(normalized) == 0 {
+		return func(next http.Handler) http.Handler { return next }
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				if enable {
-					if dest, ok := hosts[r.Host]; ok {
-						target := safeFullURL(r, dest, "", trustedProxies, enforceTrusted)
-						//nolint:gosec // dest comes from the caller-configured canonical host redirect map.
-						http.Redirect(w, r, target, redirectStatus(r.Method))
-						return
-					}
+				reqHost := strings.ToLower(strings.TrimSpace(r.Host))
+				if dest, ok := normalized[reqHost]; ok {
+					target := safeFullURL(r, dest, "", trustedProxies, enforceTrusted)
+					//nolint:gosec // dest comes from the caller-configured canonical host redirect map.
+					http.Redirect(w, r, target, redirectStatus(r.Method))
+					return
 				}
 				next.ServeHTTP(w, r)
 			},

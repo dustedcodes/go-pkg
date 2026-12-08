@@ -1,7 +1,9 @@
 package rss
 
 import (
+	"strings"
 	"testing"
+	"time"
 )
 
 func areEqual[T comparable](t *testing.T, expected, actual T) {
@@ -95,4 +97,21 @@ func Test_ToXML_WithTwoItemsAndCategories(t *testing.T) {
 </rss>`
 
 	areEqual(t, expected, string(bytes))
+}
+
+func Test_RSS_DefaultsContactAndZeroTime(t *testing.T) {
+	item := NewItem("Title", "Desc").
+		SetAuthor("", "Alice").
+		SetPubDate(time.Time{}, nil)
+	if item.Author != "" || item.PubDate != "" {
+		t.Fatalf("unexpected item fields: author=%q pubDate=%q", item.Author, item.PubDate)
+	}
+
+	data, err := (&Feed{Channel: NewChannel("T", "L", "D").AddItem(item)}).ToXML(false, false)
+	if err != nil {
+		t.Fatalf("ToXML failed: %v", err)
+	}
+	if !strings.Contains(string(data), `<rss version="2.0">`) {
+		t.Errorf("expected default version 2.0 in %q", string(data))
+	}
 }

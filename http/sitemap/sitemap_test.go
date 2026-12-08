@@ -34,3 +34,26 @@ func TestURLSet_ToXML(t *testing.T) {
 		t.Errorf("missing <lastmod> in %q", got)
 	}
 }
+
+func TestURLSet_DefaultsZeroTimeAndPriorityFloat(t *testing.T) {
+	u := NewURL("https://example.com/a").
+		SetLastMod(time.Time{}).
+		SetChangeFreq(ChangeFreqWeekly).
+		SetPriorityFloat(1.5)
+	if u.Priority != "1.0" || u.LastMod != "" {
+		t.Fatalf("unexpected URL fields: %+v", u)
+	}
+	u2 := NewURL("https://example.com/b").SetPriorityFloat(-0.5)
+	if u2.Priority != "0.0" {
+		t.Fatalf("expected clamped priority 0.0, got %q", u2.Priority)
+	}
+
+	// Zero-value URLSet defaults XMLNS automatically.
+	data, err := (&URLSet{URLs: []*URL{u, u2}}).ToXML(false, false)
+	if err != nil {
+		t.Fatalf("ToXML failed: %v", err)
+	}
+	if !strings.Contains(string(data), `xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`) {
+		t.Fatalf("missing default xmlns in %q", string(data))
+	}
+}
