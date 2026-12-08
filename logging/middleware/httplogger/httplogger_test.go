@@ -187,14 +187,14 @@ func TestRequestScopedLoggingAndLevels(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			// Zero-value defaults (only BaseHandler set): logging enabled, query & headers omitted.
-			mw := RequestScoped(Config{
+			mw := RequestScoped(Options{
 				BaseHandler:          logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
 				WriteRequestIDHeader: true,
 			})
 
 			var gotReqID string
 			handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if slogctx.GetLogger(r.Context()) == slog.Default() {
+				if slogctx.FromContext(r.Context()) == slog.Default() {
 					t.Error("expected request-scoped logger in context")
 				}
 				gotReqID = RequestIDFromContext(r.Context())
@@ -240,7 +240,7 @@ func TestRequestScopedLoggingAndLevels(t *testing.T) {
 
 func TestRequestScopedSkipAndDisableRequestLogging(t *testing.T) {
 	var buf bytes.Buffer
-	mw := RequestScoped(Config{
+	mw := RequestScoped(Options{
 		BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
 		Skip: func(r *http.Request) bool {
 			return r.URL.Path == "/ping"
@@ -262,7 +262,7 @@ func TestRequestScopedSkipAndDisableRequestLogging(t *testing.T) {
 	}
 
 	// DisableRequestLogging suppresses logs for all paths.
-	mwDisabled := RequestScoped(Config{
+	mwDisabled := RequestScoped(Options{
 		BaseHandler:           logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
 		DisableRequestLogging: true,
 	})
@@ -278,7 +278,7 @@ func TestRequestScopedSkipAndDisableRequestLogging(t *testing.T) {
 
 func TestRequestScopedIncludeQueryAndSanitizeRequestID(t *testing.T) {
 	var buf bytes.Buffer
-	mw := RequestScoped(Config{
+	mw := RequestScoped(Options{
 		BaseHandler:  logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
 		IncludeQuery: true,
 	})
@@ -329,7 +329,7 @@ func TestRequestScopedTraceCorrelationWithLogfmt(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			var buf bytes.Buffer
-			mw := RequestScoped(Config{
+			mw := RequestScoped(Options{
 				BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
 				AddTrace:    addTrace,
 			})
@@ -361,7 +361,7 @@ func TestRequestScopedTraceCorrelationWithLogfmt(t *testing.T) {
 
 func TestResponseRecorder1xxDuplicateAndUnwrap(t *testing.T) {
 	var buf bytes.Buffer
-	mw := RequestScoped(Config{
+	mw := RequestScoped(Options{
 		BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
 	})
 
@@ -389,7 +389,7 @@ func TestResponseRecorder1xxDuplicateAndUnwrap(t *testing.T) {
 
 func TestRequestScopedConcurrent(t *testing.T) {
 	var buf bytes.Buffer
-	mw := RequestScoped(Config{
+	mw := RequestScoped(Options{
 		BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
 	})
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -490,7 +490,7 @@ func TestRequestScopedTrustedProxiesFailClosedAndProxyComposition(t *testing.T) 
 
 	t.Run("Empty TrustedProxies fails closed", func(t *testing.T) {
 		var buf bytes.Buffer
-		mw := RequestScoped(Config{
+		mw := RequestScoped(Options{
 			BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
 		})
 		handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -526,7 +526,7 @@ func TestRequestScopedTrustedProxiesFailClosedAndProxyComposition(t *testing.T) 
 
 	t.Run("Trusted proxy forwarding headers resist leftmost spoofing and compose after proxy middleware", func(t *testing.T) {
 		var buf bytes.Buffer
-		logMW := RequestScoped(Config{
+		logMW := RequestScoped(Options{
 			BaseHandler:    logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
 			TrustedProxies: trusted,
 		})

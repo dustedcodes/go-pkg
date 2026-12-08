@@ -1,4 +1,4 @@
-package pwd
+package passwd
 
 import (
 	"bytes"
@@ -90,7 +90,7 @@ func Test_parsePasswordHash_ParsesStringCorrectly(t *testing.T) {
 
 func Test_DefaultArgon2id_RoundTrip(t *testing.T) {
 	hasher := NewHasher()
-	validator := NewValidator()
+	verifier := NewVerifier()
 
 	stored, err := hasher.Hash("CorrectHorseBatteryStaple!99")
 	if err != nil {
@@ -100,11 +100,11 @@ func Test_DefaultArgon2id_RoundTrip(t *testing.T) {
 		t.Fatalf("expected argon2id default strategy, got %q", stored)
 	}
 
-	ok, needsUpgrade := validator.Verify("CorrectHorseBatteryStaple!99", stored)
+	ok, needsUpgrade := verifier.Verify("CorrectHorseBatteryStaple!99", stored)
 	areEqual(t, true, ok)
 	areEqual(t, false, needsUpgrade)
 
-	ok, needsUpgrade = validator.Verify("wrong-password", stored)
+	ok, needsUpgrade = verifier.Verify("wrong-password", stored)
 	areEqual(t, false, ok)
 	areEqual(t, false, needsUpgrade)
 }
@@ -196,8 +196,8 @@ func Test_ValidatePassword_WithLegacyPBKDF2_ValidatesAndRequestsUpgrade(t *testi
 	password := "Just4Now!2019"
 	pwdHash := "pbkdf2/hmacsha256/12/G8.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.jLyCcDQoSCRAZGQ6epILRXydRYeg6kT+6GsGTuJQe9+iqkxl9cnLrMPtBig4ZuwmEhjP/uye0s0YIw6sS/xcJg=="
 
-	validator := NewValidator()
-	actual, requiresUpgrade := validator.Verify(password, pwdHash)
+	verifier := NewVerifier()
+	actual, requiresUpgrade := verifier.Verify(password, pwdHash)
 
 	areEqual(t, true, actual)
 	areEqual(t, true, requiresUpgrade)
@@ -207,8 +207,8 @@ func Test_ValidatePassword_WithWrongPassword_ReturnsFalse(t *testing.T) {
 	password := "wrong-PassWord"
 	pwdHash := "pbkdf2/hmacsha256/1S/RS.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.jLyCcDQoSCRAZGQ6epILRXydRYeg6kT+6GsGTuJQe9+iqkxl9cnLrMPtBig4ZuwmEhjP/uye0s0YIw6sS/xcJg=="
 
-	validator := NewValidator()
-	actual, requiresUpgrade := validator.Verify(password, pwdHash)
+	verifier := NewVerifier()
+	actual, requiresUpgrade := verifier.Verify(password, pwdHash)
 
 	areEqual(t, false, actual)
 	areEqual(t, false, requiresUpgrade)
@@ -218,8 +218,8 @@ func Test_ValidatePassword_WithCorrectPasswordAndOutdatedHash_ReturnsTrueAndTrue
 	password := "Just4Now!2019"
 	pwdHash := "pbkdf2/hmacsha256/A/9.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.4xR4SWrsQI+InQ=="
 
-	validator := NewValidator()
-	actual, requiresUpgrade := validator.Verify(password, pwdHash)
+	verifier := NewVerifier()
+	actual, requiresUpgrade := verifier.Verify(password, pwdHash)
 
 	areEqual(t, true, actual)
 	areEqual(t, true, requiresUpgrade)
@@ -233,9 +233,9 @@ func Test_ZeroValueNilReceiverAndHashVerifyHelpers(t *testing.T) {
 	if _, err := nilHasher.Hash("secret"); !errors.Is(err, ErrUninitialized) {
 		t.Fatalf("nil Hasher.Hash err = %v, want ErrUninitialized", err)
 	}
-	var nilValidator *Validator
-	if ok, up := nilValidator.Verify("secret", "hash"); ok || up {
-		t.Fatal("nil Validator.Verify must return (false, false)")
+	var nilVerifier *Verifier
+	if ok, up := nilVerifier.Verify("secret", "hash"); ok || up {
+		t.Fatal("nil Verifier.Verify must return (false, false)")
 	}
 
 	h, err := Hash("CorrectHorseBatteryStaple!")
@@ -246,9 +246,9 @@ func Test_ZeroValueNilReceiverAndHashVerifyHelpers(t *testing.T) {
 	areEqual(t, true, ok)
 	areEqual(t, false, needsUpgrade)
 
-	// Zero-value Hasher and Validator must work without panicking.
+	// Zero-value Hasher and Verifier must work without panicking.
 	var zh Hasher
-	var zv Validator
+	var zv Verifier
 	h2, err := zh.Hash("ZeroValuePass!1")
 	if err != nil {
 		t.Fatalf("zero Hasher.Hash failed: %v", err)
@@ -276,26 +276,26 @@ func Test_StrictBase64EmptySaltAndCustomArgon2Params(t *testing.T) {
 	if _, err := NewHasherWithParams(Argon2Params{MemoryKiB: 1, Time: 1, Threads: 1, KeyLen: 32}); err == nil {
 		t.Error("expected error for out-of-bounds MemoryKiB")
 	}
-	if _, err := NewValidatorWithParams(Argon2Params{MemoryKiB: 1024, Time: 0, Threads: 1, KeyLen: 32}); err == nil {
+	if _, err := NewVerifierWithParams(Argon2Params{MemoryKiB: 1024, Time: 0, Threads: 1, KeyLen: 32}); err == nil {
 		t.Error("expected error for out-of-bounds Time")
 	}
 
-	// Custom fast Argon2id parameters round-trip and trigger needsUpgrade on default validator.
+	// Custom fast Argon2id parameters round-trip and trigger needsUpgrade on default verifier.
 	fastParams := Argon2Params{MemoryKiB: 4096, Time: 1, Threads: 1, KeyLen: 32}
 	fastHasher, err := NewHasherWithParams(fastParams)
 	if err != nil {
 		t.Fatalf("NewHasherWithParams failed: %v", err)
 	}
-	fastValidator, err := NewValidatorWithParams(fastParams)
+	fastVerifier, err := NewVerifierWithParams(fastParams)
 	if err != nil {
-		t.Fatalf("NewValidatorWithParams failed: %v", err)
+		t.Fatalf("NewVerifierWithParams failed: %v", err)
 	}
 
 	stored, err := fastHasher.Hash("CustomParams!1")
 	if err != nil {
 		t.Fatalf("fastHasher.Hash failed: %v", err)
 	}
-	ok, needsUpgrade := fastValidator.Verify("CustomParams!1", stored)
+	ok, needsUpgrade := fastVerifier.Verify("CustomParams!1", stored)
 	areEqual(t, true, ok)
 	areEqual(t, false, needsUpgrade)
 

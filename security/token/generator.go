@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dustedcodes/go-pkg/security/aes"
+	"github.com/dustedcodes/go-pkg/security/aescrypt"
 )
 
 const v2Prefix = "v2"
@@ -56,7 +56,7 @@ func v2AAD(keyID, kind string) []byte {
 type Generator struct {
 	now    func() time.Time
 	keyID  string
-	cipher *aes.GCM
+	cipher *aescrypt.GCM
 }
 
 // NewGCMGenerator creates a v2 AES-GCM (AEAD) token generator bound to keyID for key rotation.
@@ -66,7 +66,7 @@ func NewGCMGenerator(keyID string, encryptionKey []byte) (*Generator, error) {
 	if !validKeyID(keyID) {
 		return nil, errors.New("keyID must be non-empty and contain only [A-Za-z0-9_-]")
 	}
-	gcmCipher, err := aes.NewGCM(encryptionKey)
+	gcmCipher, err := aescrypt.NewGCM(encryptionKey)
 	if err != nil {
 		return nil, err
 	}

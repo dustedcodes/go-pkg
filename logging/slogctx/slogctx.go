@@ -23,8 +23,8 @@ func WithLogger(ctx context.Context, logger *slog.Logger) context.Context {
 	return context.WithValue(ctx, loggerKey, logger)
 }
 
-// GetLogger returns the *slog.Logger stored in ctx, or slog.Default() if absent or nil.
-func GetLogger(ctx context.Context) *slog.Logger {
+// FromContext returns the *slog.Logger stored in ctx, or slog.Default() if absent or nil.
+func FromContext(ctx context.Context) *slog.Logger {
 	if ctx == nil {
 		return slog.Default()
 	}
@@ -43,7 +43,7 @@ func With(ctx context.Context, args ...any) context.Context {
 	if len(args) == 0 {
 		return ctx
 	}
-	return WithLogger(ctx, GetLogger(ctx).With(args...))
+	return WithLogger(ctx, FromContext(ctx).With(args...))
 }
 
 // WithAttrs returns a derived context whose logger has the given strongly typed
@@ -55,7 +55,7 @@ func WithAttrs(ctx context.Context, attrs ...slog.Attr) context.Context {
 	if len(attrs) == 0 {
 		return ctx
 	}
-	return WithLogger(ctx, slog.New(GetLogger(ctx).Handler().WithAttrs(attrs)))
+	return WithLogger(ctx, slog.New(FromContext(ctx).Handler().WithAttrs(attrs)))
 }
 
 // WithGroup returns a derived context whose logger starts a new attribute group.
@@ -67,14 +67,14 @@ func WithGroup(ctx context.Context, name string) context.Context {
 	if name == "" {
 		return ctx
 	}
-	return WithLogger(ctx, GetLogger(ctx).WithGroup(name))
+	return WithLogger(ctx, FromContext(ctx).WithGroup(name))
 }
 
 func logArgs(ctx context.Context, level slog.Level, msg string, args ...any) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	logger := GetLogger(ctx)
+	logger := FromContext(ctx)
 	if !logger.Enabled(ctx, level) {
 		return
 	}
@@ -114,7 +114,7 @@ func LogAttrs(ctx context.Context, level slog.Level, msg string, attrs ...slog.A
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	logger := GetLogger(ctx)
+	logger := FromContext(ctx)
 	if !logger.Enabled(ctx, level) {
 		return
 	}

@@ -8,12 +8,12 @@ import (
 )
 
 // Keys sorts the keys of a given map in ascending order.
-func Keys[K cmp.Ordered, T any](m map[K]T) []K {
+func Keys[K cmp.Ordered, V any](m map[K]V) []K {
 	return slices.Sorted(maps.Keys(m))
 }
 
 // KeysDescending sorts the keys of a given map in descending order.
-func KeysDescending[K cmp.Ordered, T any](m map[K]T) []K {
+func KeysDescending[K cmp.Ordered, V any](m map[K]V) []K {
 	keys := slices.Collect(maps.Keys(m))
 	slices.SortFunc(keys, func(a, b K) int {
 		return cmp.Compare(b, a)
@@ -21,19 +21,20 @@ func KeysDescending[K cmp.Ordered, T any](m map[K]T) []K {
 	return keys
 }
 
-// KeysByValue sorts map keys by their extracted value in ascending order,
+// KeysByValue sorts map keys by sortKey(value) in ascending order,
 // deterministically breaking ties by ascending key order.
-func KeysByValue[K cmp.Ordered, V any, S cmp.Ordered](m map[K]V, getSortable func(V) S) []K {
-	return keysByValue(m, getSortable, false)
+func KeysByValue[K cmp.Ordered, V any, S cmp.Ordered](m map[K]V, sortKey func(V) S) []K {
+	return keysByValue(m, sortKey, false)
 }
 
-// KeysByValueDescending sorts map keys by their extracted value in descending order,
+// KeysByValueDescending sorts map keys by sortKey(value) in descending order,
 // deterministically breaking ties by ascending key order.
-func KeysByValueDescending[K cmp.Ordered, V any, S cmp.Ordered](m map[K]V, getSortable func(V) S) []K {
-	return keysByValue(m, getSortable, true)
+func KeysByValueDescending[K cmp.Ordered, V any, S cmp.Ordered](m map[K]V, sortKey func(V) S) []K {
+	return keysByValue(m, sortKey, true)
 }
 
-func keysByValue[K cmp.Ordered, V any, S cmp.Ordered](m map[K]V, getSortable func(V) S, desc bool) []K {
+// keysByValue implements KeysByValue and KeysByValueDescending.
+func keysByValue[K cmp.Ordered, V any, S cmp.Ordered](m map[K]V, sortKey func(V) S, desc bool) []K {
 	if len(m) == 0 {
 		return nil
 	}
@@ -45,7 +46,7 @@ func keysByValue[K cmp.Ordered, V any, S cmp.Ordered](m map[K]V, getSortable fun
 	items := make([]pair, 0, len(m))
 	for k, v := range m {
 		items = append(items, pair{
-			sortVal: getSortable(v),
+			sortVal: sortKey(v),
 			key:     k,
 		})
 	}

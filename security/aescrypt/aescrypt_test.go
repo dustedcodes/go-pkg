@@ -1,4 +1,4 @@
-package aes
+package aescrypt
 
 import (
 	"bytes"

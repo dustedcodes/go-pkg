@@ -1,5 +1,5 @@
-// Package mware provides a helper for composing standard net/http middleware chains.
-package mware
+// Package chain provides a helper for composing standard net/http middleware chains.
+package chain
 
 import (
 	"net/http"
@@ -12,13 +12,13 @@ type Middleware = func(http.Handler) http.Handler
 // Bind composes middlewares in execution order so the first middleware is the outermost wrapper.
 // Nil middleware entries are skipped, and the input slice is cloned so later mutations by the
 // caller do not affect the bound chain. If next is nil, http.NotFoundHandler() is used.
-func Bind(middlewares ...func(http.Handler) http.Handler) func(http.Handler) http.Handler {
-	chain := slices.Clone(middlewares)
+func Bind(middlewares ...Middleware) Middleware {
+	mws := slices.Clone(middlewares)
 	return func(next http.Handler) http.Handler {
 		if next == nil {
 			next = http.NotFoundHandler()
 		}
-		for _, middleware := range slices.Backward(chain) {
+		for _, middleware := range slices.Backward(mws) {
 			if middleware != nil {
 				next = middleware(next)
 			}

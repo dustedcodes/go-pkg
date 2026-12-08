@@ -39,8 +39,8 @@ Utilities and middleware built on top of `net/http`:
 - `http/middleware/firewall` — Request size limiting (`LimitRequestSize`), fail-closed CIDR allowlisting (`RestrictByPrefix`), and fail-closed `Host` allowlisting (`AllowHosts`).
 - `http/middleware/headers` — Security headers middleware (`Security`, `DefaultSecurityOptions`, `SecurityWithOptions`, and header/HSTS duration constants, including CSP, CSP-Report-Only, Permissions-Policy, COOP, and CORP).
 - `http/middleware/healthz` — Liveness & readiness probe middleware (`LivenessProbe`, `Probe`) with `Cache-Control: no-store`.
-- `http/middleware/mware` — Middleware chain composition (`Bind`, `Middleware` type alias).
-- `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`GetRealIPFromTrusted`, `ForwardedHeadersFromTrusted`, `ParseTrustedProxies`, `PeerAddr`, `IsTrustedPeer`, `IsTrustedRequest`, `IsHTTPS`, `ClientIPFromXFF`).
+- `http/middleware/chain` — Middleware chain composition (`Bind`, `Middleware` type alias).
+- `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`RealIPFromTrusted`, `ForwardedHeadersFromTrusted`, `ParseTrustedProxies`, `PeerAddr`, `IsTrustedPeer`, `IsTrustedRequest`, `IsHTTPS`, `ClientIPFromXFF`).
 - `http/middleware/recoverer` — Panic recovery middleware (`HandlePanics` with direct `PanicHandler` and captured stack trace; properly re-panics `http.ErrAbortHandler`).
 - `http/middleware/redirect` — Safe case-insensitive HTTPS enforcement (`ForceHTTPSFromTrusted`), validated canonical host redirects (`HostsFromTrusted`), and relative `TrailingSlash` normalization.
 - `http/route` — Lightweight path routing helper (`ShiftPath`).
@@ -101,12 +101,12 @@ import (
 )
 
 func main() {
-	cfg := httplogger.DefaultConfig()
-	// cfg.IncludeQuery = true                      // Optional: opt in to logging URL query strings
-	// cfg.IncludeHeaders = []string{"X-Tenant-ID"} // Optional: opt in to specific headers
-	// cfg.TrustedProxies = trustedCIDRs            // Optional: trust forwarding headers from proxy CIDRs
+	opts := httplogger.DefaultOptions()
+	// opts.IncludeQuery = true                      // Optional: opt in to logging URL query strings
+	// opts.IncludeHeaders = []string{"X-Tenant-ID"} // Optional: opt in to specific headers
+	// opts.TrustedProxies = trustedCIDRs            // Optional: trust forwarding headers from proxy CIDRs
 
-	mw := httplogger.RequestScoped(cfg)
+	mw := httplogger.RequestScoped(opts)
 
 	http.Handle("/", mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		slogctx.Info(r.Context(), "Handling request")
@@ -134,7 +134,7 @@ func main() {
 	ctx = slogctx.With(ctx, slog.String("user.id", "u_42"))
 
 	// Retrieve logger from context (returns slog.Default() if not found or nil)
-	logger := slogctx.GetLogger(ctx)
+	logger := slogctx.FromContext(ctx)
 	logger.InfoContext(ctx, "Log from context")
 }
 ```
@@ -142,10 +142,10 @@ func main() {
 ### `security`
 
 Cryptographic and authentication helpers:
-- `security/aes` — AES-GCM authenticated encryption (`NewGCM`, `EncryptGCM`/`DecryptGCM`, recommended) and explicit AES-CBC helpers (`EncryptCBC`/`DecryptCBC`).
+- `security/aescrypt` — AES-GCM authenticated encryption (`NewGCM`, `EncryptGCM`/`DecryptGCM`, recommended) and explicit AES-CBC helpers (`EncryptCBC`/`DecryptCBC`).
 - `security/compare` — Constant-time byte comparison (`crypto/subtle`).
 - `security/pkcs7` — PKCS#7 padding and constant-time unpadding.
-- `security/pwd` — Password hashing (defaults to **Argon2id** with configurable `Argon2Params` and automatic upgrade detection for legacy PBKDF2 hashes) and rune-aware password policy validation.
+- `security/passwd` — Password hashing (`Hash`/`Verify`, `Hasher`/`Verifier`; defaults to **Argon2id** with configurable `Argon2Params` and automatic upgrade detection for legacy PBKDF2 hashes) and rune-aware password policy checks (`Policy`, `CheckFunc`).
 - `security/rng` — Cryptographically secure random byte, hex, Base64URL, and uniform integer generation (`Bytes`, `Hex`, `Base64URL`, `Int`).
 - `security/sig` — HMAC signing and constant-time verification via `Signer` (`New`, `NewSHA256`, `Sign`, `SignHex`, `SignReader`, `Verify`, `VerifyHex`).
 - `security/token` — Authenticated, encrypted, expiring tokens (`NewGCMGenerator` / `NewGCMValidator` for versioned `v2` AES-GCM tokens with zero-downtime key rotation and optional legacy `v1` migration via `LegacyKeys`).
@@ -161,15 +161,18 @@ val, err := token.NewGCMValidator(map[string][]byte{
 	"k1": previousKey,
 	"k2": currentKey,
 })
-data, expiresAt, err := val.Validate("session", tok)
+vt, err := val.Validate("session", tok) // vt.Data, vt.ValidUntil, vt.KeyID, vt.IsLegacy
 ```
 
-### `utils`
+### `container`
 
-Small generic helpers:
-- `utils/array` — Slice utility functions.
-- `utils/assert` — Lightweight test assertions.
-- `utils/mapsort` — Generic map sorting functions (`cmp.Ordered`).
+Small generic collection helpers:
+- `container/mapsort` — Generic map key sorting functions (`cmp.Ordered`).
+- `container/slicesx` — Slice helpers complementing the standard `slices` package (`Prepend`, `ContainsOtherThan`).
+
+### `testing`
+
+- `testing/assert` — Lightweight generic test assertions.
 
 ## Development
 
@@ -183,7 +186,7 @@ Run fuzz tests on parsers and cryptographic boundaries (one target per invocatio
 
 ```bash
 go test -fuzz=FuzzUnpad -fuzztime=10s ./security/pkcs7
-go test -fuzz=FuzzDecryptGCM -fuzztime=10s ./security/aes
+go test -fuzz=FuzzDecryptGCM -fuzztime=10s ./security/aescrypt
 go test -fuzz=FuzzValidate -fuzztime=10s ./security/token
 go test -fuzz=FuzzDecode -fuzztime=10s ./encoding/base62
 go test -fuzz=FuzzProxyParsers -fuzztime=10s ./http/middleware/proxy

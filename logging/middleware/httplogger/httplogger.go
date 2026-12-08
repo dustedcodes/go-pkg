@@ -37,11 +37,11 @@ var defaultExcludedHeaders = []string{
 	"x-auth-token",
 }
 
-// Config holds configuration for the RequestScoped middleware.
+// Options holds configuration for the RequestScoped middleware.
 // The zero value provides safe production defaults: completed requests are logged,
 // query strings and arbitrary request headers are omitted, and proxy forwarding headers
 // are ignored unless TrustedProxies (or TrustAllProxies) is explicitly configured.
-type Config struct {
+type Options struct {
 	// BaseHandler is the base slog.Handler to use for the request logger.
 	// If nil, the default logger's handler is used.
 	BaseHandler slog.Handler
@@ -80,9 +80,9 @@ type Config struct {
 	WriteRequestIDHeader bool
 }
 
-// DefaultConfig returns a Config with safe production defaults.
-func DefaultConfig() Config {
-	return Config{}
+// DefaultOptions returns Options with safe production defaults.
+func DefaultOptions() Options {
+	return Options{}
 }
 
 // RequestIDFromContext returns the sanitized or generated request ID attached to ctx
@@ -97,6 +97,8 @@ func RequestIDFromContext(ctx context.Context) string {
 	return ""
 }
 
+// responseRecorder wraps an http.ResponseWriter to capture the status code and
+// number of body bytes written for request logging.
 type responseRecorder struct {
 	http.ResponseWriter
 	statusCode   int
@@ -104,6 +106,9 @@ type responseRecorder struct {
 	wroteHeader  bool
 }
 
+// WriteHeader records the final status code and forwards it to the underlying writer.
+// Informational 1xx responses (except 101 Switching Protocols) are passed through
+// without being recorded as the final status.
 func (r *responseRecorder) WriteHeader(code int) {
 	if r.wroteHeader {
 		return
@@ -116,6 +121,8 @@ func (r *responseRecorder) WriteHeader(code int) {
 	r.wroteHeader = true
 }
 
+// Write writes b to the underlying writer, sending an implicit 200 OK header first
+// if needed, and counts the bytes written.
 func (r *responseRecorder) Write(b []byte) (int, error) {
 	if !r.wroteHeader {
 		r.WriteHeader(http.StatusOK)
@@ -205,10 +212,10 @@ func buildExcludeMap(excludeHeaders []string) map[string]struct{} {
 // RequestScoped returns an HTTP middleware that creates a request-scoped slog.Logger
 // (with request.id), stores it and the request ID in the request context, and logs
 // completed HTTP requests with status code, response size, and duration unless disabled.
-func RequestScoped(cfg Config) func(http.Handler) http.Handler {
-	includeMap := buildHeaderSet(cfg.IncludeHeaders)
-	excludeMap := buildExcludeMap(cfg.ExcludeHeaders)
-	trustedProxies := slices.Clone(cfg.TrustedProxies)
+func RequestScoped(opts Options) func(http.Handler) http.Handler {
+	includeMap := buildHeaderSet(opts.IncludeHeaders)
+	excludeMap := buildExcludeMap(opts.ExcludeHeaders)
+	trustedProxies := slices.Clone(opts.TrustedProxies)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
@@ -217,13 +224,13 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 
 				// Parse a sanitized X-Request-ID header or generate a new UUID.
 				requestID := sanitizeRequestID(r.Header.Get("X-Request-ID"))
-				if cfg.WriteRequestIDHeader {
+				if opts.WriteRequestIDHeader {
 					w.Header().Set("X-Request-ID", requestID)
 				}
 
 				var handler slog.Handler
-				if cfg.BaseHandler != nil {
-					handler = cfg.BaseHandler
+				if opts.BaseHandler != nil {
+					handler = opts.BaseHandler
 				} else {
 					handler = slog.Default().Handler()
 				}
@@ -233,7 +240,7 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 					[]slog.Attr{slog.String("request.id", requestID)})
 
 				// Add trace IDs if requested and available.
-				if cfg.AddTrace {
+				if opts.AddTrace {
 					span := trace.SpanFromContext(ctx).SpanContext()
 					if span.IsValid() {
 						reqHandler = reqHandler.WithAttrs([]slog.Attr{
@@ -249,7 +256,7 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 				ctx = slogctx.WithLogger(ctx, logger)
 				r = r.WithContext(ctx)
 
-				if cfg.DisableRequestLogging || (cfg.Skip != nil && cfg.Skip(r)) {
+				if opts.DisableRequestLogging || (opts.Skip != nil && opts.Skip(r)) {
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -270,9 +277,9 @@ func RequestScoped(cfg Config) func(http.Handler) http.Handler {
 				attrs := requestAttributesWithOptions(r, attrOptions{
 					includeMap:      includeMap,
 					excludeMap:      excludeMap,
-					includeQuery:    cfg.IncludeQuery,
+					includeQuery:    opts.IncludeQuery,
 					trustedProxies:  trustedProxies,
-					trustAllProxies: cfg.TrustAllProxies,
+					trustAllProxies: opts.TrustAllProxies,
 				})
 				attrs = append(attrs,
 					slog.Int("http.response.status_code", rec.statusCode),

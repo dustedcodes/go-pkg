@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dustedcodes/go-pkg/security/aes"
+	"github.com/dustedcodes/go-pkg/security/aescrypt"
 	"github.com/dustedcodes/go-pkg/security/sig"
 )
 
@@ -29,7 +29,7 @@ func generateLegacyV1Token(tb testing.TB, encKey, sigKey []byte, kind string, da
 	tb.Helper()
 	expiry := time.Now().UTC().Add(ttl)
 	plainText := fmt.Sprintf("%s.%s.%s", kind, base64.RawURLEncoding.EncodeToString(data), expiry.Format(time.RFC3339))
-	ciphertext, err := aes.EncryptCBC(encKey, []byte(plainText))
+	ciphertext, err := aescrypt.EncryptCBC(encKey, []byte(plainText))
 	if err != nil {
 		tb.Fatalf("EncryptCBC failed: %v", err)
 	}
@@ -66,12 +66,12 @@ func Test_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGCMValidator failed: %v", err)
 	}
-	verifiedData, _, err := validator.Validate("1", tok)
+	vt, err := validator.Validate("1", tok)
 	if err != nil {
 		t.Fatalf("Unexpected error when validating token: %v", err)
 	}
-	if string(verifiedData) != tokenData {
-		t.Errorf("Expected: %q, Actual: %q", tokenData, string(verifiedData))
+	if string(vt.Data) != tokenData {
+		t.Errorf("Expected: %q, Actual: %q", tokenData, string(vt.Data))
 	}
 }
 
@@ -102,7 +102,7 @@ func Test_Validate_LegacyV1FailureCases(t *testing.T) {
 	tok := generateLegacyV1Token(t, enc, signing, "session", []byte("user-123"), time.Minute)
 
 	// Wrong kind
-	if _, _, valErr := v.Validate("reset", tok); valErr == nil {
+	if _, valErr := v.Validate("reset", tok); valErr == nil {
 		t.Error("expected error for wrong token kind")
 	}
 
@@ -111,7 +111,7 @@ func Test_Validate_LegacyV1FailureCases(t *testing.T) {
 	if tampered == tok {
 		tampered = tok[:len(tok)-1] + "B"
 	}
-	if _, _, valErr := v.Validate("session", tampered); valErr == nil {
+	if _, valErr := v.Validate("session", tampered); valErr == nil {
 		t.Error("expected error for malleable/tampered trailing character")
 	}
 
@@ -121,19 +121,19 @@ func Test_Validate_LegacyV1FailureCases(t *testing.T) {
 		flippedChar = "B"
 	}
 	tamperedMid := tok[:mid] + flippedChar + tok[mid+1:]
-	if _, _, valErr := v.Validate("session", tamperedMid); valErr == nil {
+	if _, valErr := v.Validate("session", tamperedMid); valErr == nil {
 		t.Error("expected error for tampered ciphertext")
 	}
 
 	// Expired legacy v1 token
 	expiredTok := generateLegacyV1Token(t, enc, signing, "session", []byte("user-123"), -time.Minute)
-	if _, _, valErr := v.Validate("session", expiredTok); !errors.Is(valErr, ErrExpired) {
+	if _, valErr := v.Validate("session", expiredTok); !errors.Is(valErr, ErrExpired) {
 		t.Errorf("expected ErrExpired for expired v1 token, got %v", valErr)
 	}
 
 	// Empty and malformed tokens
 	for _, bad := range []string{"", "nodot", "!!!.!!!"} {
-		if _, _, valErr := v.Validate("session", bad); valErr == nil {
+		if _, valErr := v.Validate("session", bad); valErr == nil {
 			t.Errorf("expected error for malformed token %q", bad)
 		}
 	}
@@ -185,29 +185,29 @@ func Test_GCM_KeyRotationAndLegacyMigration(t *testing.T) {
 		{"v2 k1", tokK1, "user-k1"},
 		{"v2 k2", tokK2, "user-k2"},
 	} {
-		got, _, valErr := validator.Validate("session", tc.tok)
+		vt, valErr := validator.Validate("session", tc.tok)
 		if valErr != nil {
 			t.Fatalf("%s Validate failed: %v", tc.name, valErr)
 		}
-		if string(got) != tc.want {
-			t.Errorf("%s got %q, want %q", tc.name, string(got), tc.want)
+		if string(vt.Data) != tc.want {
+			t.Errorf("%s got %q, want %q", tc.name, string(vt.Data), tc.want)
 		}
 	}
 
 	// Wrong kind fails GCM AAD verification.
-	if _, _, valErr := validator.Validate("reset", tokK2); valErr == nil {
+	if _, valErr := validator.Validate("reset", tokK2); valErr == nil {
 		t.Error("expected error when validating v2 token with wrong kind")
 	}
 
 	// Swapping key ID in header fails GCM AAD verification even when both keys exist.
 	swappedKID := strings.Replace(tokK2, "v2.k2.", "v2.k1.", 1)
-	if _, _, valErr := validator.Validate("session", swappedKID); valErr == nil {
+	if _, valErr := validator.Validate("session", swappedKID); valErr == nil {
 		t.Error("expected error when swapping key ID")
 	}
 
 	// Unknown key ID fails.
 	unknownKID := strings.Replace(tokK2, "v2.k2.", "v2.k999.", 1)
-	if _, _, valErr := validator.Validate("session", unknownKID); valErr == nil {
+	if _, valErr := validator.Validate("session", unknownKID); valErr == nil {
 		t.Error("expected error for unknown key ID")
 	}
 
@@ -218,7 +218,7 @@ func Test_GCM_KeyRotationAndLegacyMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expired Generate failed: %v", err)
 	}
-	if _, _, valErr := validator.Validate("session", expiredV2); !errors.Is(valErr, ErrExpired) {
+	if _, valErr := validator.Validate("session", expiredV2); !errors.Is(valErr, ErrExpired) {
 		t.Errorf("expected ErrExpired for expired v2 token, got %v", valErr)
 	}
 
@@ -227,7 +227,7 @@ func Test_GCM_KeyRotationAndLegacyMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("strict NewGCMValidator failed: %v", err)
 	}
-	if _, _, valErr := strictV2.Validate("session", tokV1); !errors.Is(valErr, ErrLegacyDisabled) || !errors.Is(valErr, ErrInvalidToken) {
+	if _, valErr := strictV2.Validate("session", tokV1); !errors.Is(valErr, ErrLegacyDisabled) || !errors.Is(valErr, ErrInvalidToken) {
 		t.Errorf("strict v2 validator v1 err = %v, want ErrLegacyDisabled & ErrInvalidToken", valErr)
 	}
 }
@@ -250,11 +250,11 @@ func FuzzValidate(f *testing.F) {
 	f.Add("bad.kind", tokV2)
 
 	f.Fuzz(func(_ *testing.T, kind, tok string) {
-		_, _, _ = v.Validate(kind, tok)
+		_, _ = v.Validate(kind, tok)
 	})
 }
 
-func Test_SentinelErrorsKeyIDValidationAndValidateToken(t *testing.T) {
+func Test_SentinelErrorsKeyIDValidationAndValidate(t *testing.T) {
 	key := bytes.Repeat([]byte{0x44}, 32)
 	legacyEnc, legacySig := testKeys()
 
@@ -271,7 +271,7 @@ func Test_SentinelErrorsKeyIDValidationAndValidateToken(t *testing.T) {
 		t.Fatalf("zero Generator err = %v, want ErrUninitialized", err)
 	}
 	var zeroVal Validator
-	if _, err := zeroVal.ValidateToken("session", "v2.k1.abc"); !errors.Is(err, ErrUninitialized) {
+	if _, err := zeroVal.Validate("session", "v2.k1.abc"); !errors.Is(err, ErrUninitialized) {
 		t.Fatalf("zero Validator err = %v, want ErrUninitialized", err)
 	}
 
@@ -288,9 +288,9 @@ func Test_SentinelErrorsKeyIDValidationAndValidateToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
-	vt, err := v.ValidateToken("session", tok)
+	vt, err := v.Validate("session", tok)
 	if err != nil {
-		t.Fatalf("ValidateToken failed: %v", err)
+		t.Fatalf("Validate failed: %v", err)
 	}
 	if vt.KeyID != "k_2026-01" || vt.Version != 2 || vt.IsLegacy || string(vt.Data) != "payload" {
 		t.Fatalf("unexpected ValidatedToken: %+v", vt)
@@ -298,9 +298,9 @@ func Test_SentinelErrorsKeyIDValidationAndValidateToken(t *testing.T) {
 
 	// Legacy v1 token reports Version=1 and IsLegacy=true.
 	v1Tok := generateLegacyV1Token(t, legacyEnc, legacySig, "auth", []byte("v1-data"), time.Minute)
-	vt1, err := v.ValidateToken("auth", v1Tok)
+	vt1, err := v.Validate("auth", v1Tok)
 	if err != nil {
-		t.Fatalf("ValidateToken v1 failed: %v", err)
+		t.Fatalf("Validate v1 failed: %v", err)
 	}
 	if vt1.Version != 1 || !vt1.IsLegacy || string(vt1.Data) != "v1-data" {
 		t.Fatalf("unexpected v1 ValidatedToken: %+v", vt1)
@@ -308,7 +308,7 @@ func Test_SentinelErrorsKeyIDValidationAndValidateToken(t *testing.T) {
 
 	// CR/LF injection inside Base64 payload must be rejected to prevent token malleability.
 	for _, injected := range []string{tok + "\n", tok + "\r\n", tok[:10] + "\n" + tok[10:]} {
-		if _, crlfErr := v.ValidateToken("session", injected); !errors.Is(crlfErr, ErrInvalidToken) {
+		if _, crlfErr := v.Validate("session", injected); !errors.Is(crlfErr, ErrInvalidToken) {
 			t.Errorf("CR/LF injected token %q err = %v, want ErrInvalidToken", injected, crlfErr)
 		}
 	}
@@ -327,13 +327,13 @@ func Test_SentinelErrorsKeyIDValidationAndValidateToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate expired failed: %v", err)
 	}
-	if _, err := v.ValidateToken("session", expTok); !errors.Is(err, ErrExpired) {
+	if _, err := v.Validate("session", expTok); !errors.Is(err, ErrExpired) {
 		t.Fatalf("expired token err = %v, want ErrExpired", err)
 	}
 
 	// Unknown key ID wraps both ErrUnknownKeyID and ErrInvalidToken.
 	unknown := strings.Replace(tok, "v2.k_2026-01.", "v2.other.", 1)
-	if _, err := v.ValidateToken("session", unknown); !errors.Is(err, ErrUnknownKeyID) || !errors.Is(err, ErrInvalidToken) {
+	if _, err := v.Validate("session", unknown); !errors.Is(err, ErrUnknownKeyID) || !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("unknown keyID err = %v, want ErrUnknownKeyID & ErrInvalidToken", err)
 	}
 }

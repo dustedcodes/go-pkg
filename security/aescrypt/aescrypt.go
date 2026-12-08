@@ -1,9 +1,9 @@
-// Package aes provides AES encryption and decryption helpers.
+// Package aescrypt provides AES encryption and decryption helpers.
 //
 // Prefer NewGCM or EncryptGCM / DecryptGCM for authenticated encryption (AEAD).
 // EncryptCBC / DecryptCBC use unauthenticated AES-CBC and must be paired with an
 // Encrypt-then-MAC authentication layer.
-package aes
+package aescrypt
 
 import (
 	"crypto/aes"
@@ -20,15 +20,15 @@ const BlockSize = aes.BlockSize
 
 var (
 	// ErrInvalidKeyLength indicates that an AES key is not 16, 24, or 32 bytes long.
-	ErrInvalidKeyLength = errors.New("aes: encryption key must be 16, 24, or 32 bytes long")
+	ErrInvalidKeyLength = errors.New("aescrypt: encryption key must be 16, 24, or 32 bytes long")
 	// ErrCiphertextTooShort indicates that the ciphertext is shorter than the minimum valid length.
-	ErrCiphertextTooShort = errors.New("aes: ciphertext is too short")
+	ErrCiphertextTooShort = errors.New("aescrypt: ciphertext is too short")
 	// ErrInvalidBlockAlignment indicates that an AES-CBC ciphertext is not a multiple of BlockSize.
-	ErrInvalidBlockAlignment = errors.New("aes: ciphertext is not a multiple of the AES block size")
+	ErrInvalidBlockAlignment = errors.New("aescrypt: ciphertext is not a multiple of the AES block size")
 	// ErrDecryptionFailed indicates that AES-GCM authentication or decryption failed.
-	ErrDecryptionFailed = errors.New("aes: failed to decrypt and authenticate ciphertext")
+	ErrDecryptionFailed = errors.New("aescrypt: failed to decrypt and authenticate ciphertext")
 	// ErrUninitialized indicates that a nil or zero-value GCM cipher was used without calling NewGCM.
-	ErrUninitialized = errors.New("aes: GCM cipher is not initialized")
+	ErrUninitialized = errors.New("aescrypt: GCM cipher is not initialized")
 )
 
 func validateKeyLength(key []byte) error {
@@ -127,19 +127,19 @@ func EncryptCBC(key, plain []byte) ([]byte, error) {
 }
 
 // DecryptCBC reverts an unauthenticated AES-CBC ciphertext (with prepended IV and PKCS#7 padding)
-// into plaintext. Callers MUST verify a MAC over scrambled before calling DecryptCBC.
-func DecryptCBC(key, scrambled []byte) ([]byte, error) {
+// into plaintext. Callers MUST verify a MAC over ciphertext before calling DecryptCBC.
+func DecryptCBC(key, ciphertext []byte) ([]byte, error) {
 	if err := validateKeyLength(key); err != nil {
 		return nil, err
 	}
 
 	ivLen := aes.BlockSize
-	if len(scrambled) < ivLen*2 {
+	if len(ciphertext) < ivLen*2 {
 		return nil, ErrCiphertextTooShort
 	}
 
-	iv := scrambled[:ivLen]
-	encryptedBytes := scrambled[ivLen:]
+	iv := ciphertext[:ivLen]
+	encryptedBytes := ciphertext[ivLen:]
 	encryptedBytesLen := len(encryptedBytes)
 	if encryptedBytesLen%aes.BlockSize != 0 {
 		return nil, ErrInvalidBlockAlignment

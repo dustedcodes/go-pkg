@@ -4,11 +4,17 @@ import (
 	"strings"
 )
 
-// ForwardedElement represents a single element in a Forwarded header.
+// ForwardedElement represents a single element in a Forwarded header (RFC 7239).
+// All values are unvalidated client- or proxy-supplied input with surrounding
+// quotes removed; empty fields were not present in the element.
 type ForwardedElement struct {
-	By    string
-	For   string
-	Host  string
+	// By is the "by" parameter: the interface where the request came in to the proxy.
+	By string
+	// For is the "for" parameter: the client that initiated the request.
+	For string
+	// Host is the "host" parameter: the original Host request header.
+	Host string
+	// Proto is the "proto" parameter: the original protocol (e.g. "http" or "https").
 	Proto string
 }
 

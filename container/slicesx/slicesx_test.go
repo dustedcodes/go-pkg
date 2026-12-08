@@ -1,9 +1,9 @@
-package array
+package slicesx
 
 import (
 	"testing"
 
-	"github.com/dustedcodes/go-pkg/utils/assert"
+	"github.com/dustedcodes/go-pkg/testing/assert"
 )
 
 func Test_ContainsOtherThan(t *testing.T) {

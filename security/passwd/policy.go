@@ -1,4 +1,4 @@
-package pwd
+package passwd
 
 import (
 	"fmt"
@@ -10,8 +10,8 @@ import (
 // PolicyFunc validates a password against a set of rules.
 type PolicyFunc = func(password string) (ok bool, violations []string)
 
-// ValidateFunc validates a single password rule and returns a violation message on failure.
-type ValidateFunc = func(password string) (ok bool, violation string)
+// CheckFunc checks a single password rule and returns a violation message on failure.
+type CheckFunc = func(password string) (ok bool, violation string)
 
 type matchFunc = func(rune) bool
 
@@ -22,7 +22,8 @@ func pluralize(singular string, count int) string {
 	return singular
 }
 
-func genericValidateFunc(match matchFunc, minCount int, group string) ValidateFunc {
+// newCheck returns a CheckFunc requiring at least minCount runes that satisfy match.
+func newCheck(match matchFunc, minCount int, group string) CheckFunc {
 	return func(password string) (ok bool, violation string) {
 		count := 0
 		for _, r := range password {
@@ -38,32 +39,32 @@ func genericValidateFunc(match matchFunc, minCount int, group string) ValidateFu
 }
 
 // UpperCaseCheck validates that a password contains at least minCount uppercase letters.
-func UpperCaseCheck(minCount int) ValidateFunc {
-	return genericValidateFunc(unicode.IsUpper, minCount, pluralize("uppercase letter", minCount))
+func UpperCaseCheck(minCount int) CheckFunc {
+	return newCheck(unicode.IsUpper, minCount, pluralize("uppercase letter", minCount))
 }
 
 // LowerCaseCheck validates that a password contains at least minCount lowercase letters.
-func LowerCaseCheck(minCount int) ValidateFunc {
-	return genericValidateFunc(unicode.IsLower, minCount, pluralize("lowercase letter", minCount))
+func LowerCaseCheck(minCount int) CheckFunc {
+	return newCheck(unicode.IsLower, minCount, pluralize("lowercase letter", minCount))
 }
 
 // DigitsCheck validates that a password contains at least minCount digits.
-func DigitsCheck(minCount int) ValidateFunc {
-	return genericValidateFunc(unicode.IsDigit, minCount, pluralize("digit", minCount))
+func DigitsCheck(minCount int) CheckFunc {
+	return newCheck(unicode.IsDigit, minCount, pluralize("digit", minCount))
 }
 
-// SpecialCharCheck validates that a password contains at least minCount special characters
-// from the set: !@£$%^&*()_-+={}[]€#:;"'|\?/<>,.~`§±
-func SpecialCharCheck(minCount int) ValidateFunc {
+// SpecialCharCheck validates that a password contains at least minCount special characters.
+// Any character from the set !@£$%^&*()_-+={}[]€#:;"'|\?/<>,.~`§± counts as special.
+func SpecialCharCheck(minCount int) CheckFunc {
 	const special = "!@£$%^&*()_-+={}[]€#:;\"'|\\?/<>,.~`§±"
 	check := func(r rune) bool {
 		return strings.ContainsRune(special, r)
 	}
-	return genericValidateFunc(check, minCount, pluralize("special character", minCount))
+	return newCheck(check, minCount, pluralize("special character", minCount))
 }
 
 // MinLengthCheck validates that a password meets a minimum character (rune) length.
-func MinLengthCheck(minLength int) ValidateFunc {
+func MinLengthCheck(minLength int) CheckFunc {
 	return func(password string) (bool, string) {
 		if utf8.RuneCountInString(password) < minLength {
 			return false, fmt.Sprintf("Password does not meet the minimum length of %d characters", minLength)
@@ -74,7 +75,7 @@ func MinLengthCheck(minLength int) ValidateFunc {
 
 // MaxLengthCheck validates that a password does not exceed maxLength characters (runes),
 // helping bound CPU/memory work when hashing untrusted password inputs.
-func MaxLengthCheck(maxLength int) ValidateFunc {
+func MaxLengthCheck(maxLength int) CheckFunc {
 	return func(password string) (bool, string) {
 		if utf8.RuneCountInString(password) > maxLength {
 			return false, fmt.Sprintf("Password must not exceed %d characters", maxLength)
@@ -83,18 +84,18 @@ func MaxLengthCheck(maxLength int) ValidateFunc {
 	}
 }
 
-// Policy combines multiple password validation functions into a single PolicyFunc.
-// Nil entries in funcs are skipped.
-func Policy(funcs ...ValidateFunc) PolicyFunc {
-	checks := make([]ValidateFunc, 0, len(funcs))
-	for _, f := range funcs {
+// Policy combines multiple password checks into a single PolicyFunc.
+// Nil entries in checks are skipped.
+func Policy(checks ...CheckFunc) PolicyFunc {
+	nonNil := make([]CheckFunc, 0, len(checks))
+	for _, f := range checks {
 		if f != nil {
-			checks = append(checks, f)
+			nonNil = append(nonNil, f)
 		}
 	}
 	return func(password string) (bool, []string) {
 		var violations []string
-		for _, f := range checks {
+		for _, f := range nonNil {
 			if ok, violation := f(password); !ok {
 				violations = append(violations, violation)
 			}

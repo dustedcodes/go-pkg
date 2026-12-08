@@ -9,31 +9,39 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dustedcodes/go-pkg/security/aes"
+	"github.com/dustedcodes/go-pkg/security/aescrypt"
 	"github.com/dustedcodes/go-pkg/security/sig"
 )
 
 // LegacyKeys holds optional v1 (AES-CBC + HMAC-SHA256) keys to allow zero-downtime
 // validation of legacy v1 tokens alongside v2 AES-GCM keys.
 type LegacyKeys struct {
+	// EncryptionKey is the v1 AES-CBC key and must be 16, 24, or 32 bytes long.
 	EncryptionKey []byte
-	SigningKey    []byte
+	// SigningKey is the non-empty v1 HMAC-SHA256 key used to authenticate ciphertexts.
+	SigningKey []byte
 }
 
 // ValidatedToken holds the decrypted payload and metadata of a verified token,
 // enabling callers to detect legacy v1 tokens or rotated key IDs during migration.
 type ValidatedToken struct {
-	Data       []byte
+	// Data is the decrypted, authenticated payload.
+	Data []byte
+	// ValidUntil is the expiry time embedded in the token.
 	ValidUntil time.Time
-	KeyID      string
-	Version    int
-	IsLegacy   bool
+	// KeyID is the key ID the token was encrypted with (empty for legacy v1 tokens).
+	KeyID string
+	// Version is the token format version (1 or 2).
+	Version int
+	// IsLegacy reports whether the token uses the legacy v1 AES-CBC + HMAC format
+	// and should be reissued.
+	IsLegacy bool
 }
 
 // Validator validates and decrypts authenticated tokens.
 type Validator struct {
 	now           func() time.Time
-	ciphers       map[string]*aes.GCM
+	ciphers       map[string]*aescrypt.GCM
 	encryptionKey []byte
 	legacySigner  *sig.Signer
 }
@@ -46,12 +54,12 @@ func NewGCMValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, 
 		return nil, errors.New("keys map cannot be empty")
 	}
 
-	ciphers := make(map[string]*aes.GCM, len(keys))
+	ciphers := make(map[string]*aescrypt.GCM, len(keys))
 	for kid, key := range keys {
 		if !validKeyID(kid) {
 			return nil, fmt.Errorf("invalid key ID %q: must be non-empty and contain only [A-Za-z0-9_-]", kid)
 		}
-		c, err := aes.NewGCM(key)
+		c, err := aescrypt.NewGCM(key)
 		if err != nil {
 			return nil, fmt.Errorf("key %q: %w", kid, err)
 		}
@@ -84,19 +92,11 @@ func NewGCMValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, 
 
 // Validate verifies the authenticity, decrypts the payload, and checks the kind and expiry of a token.
 // It supports both versioned v2 (AES-GCM with key ID) and legacy v1 (AES-CBC + HMAC-SHA256) tokens.
+// The returned ValidatedToken carries the payload together with version and key ID metadata so
+// callers can observe legacy v1 usage or old key IDs during rotation.
 // Returned errors wrap exported sentinels (ErrExpired, ErrInvalidToken, ErrUnknownKeyID,
 // ErrInvalidKind, ErrLegacyDisabled, ErrUninitialized) for inspection via errors.Is.
-func (v *Validator) Validate(kind, tok string) (verifiedData []byte, validUntil time.Time, err error) {
-	vt, err := v.ValidateToken(kind, tok)
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	return vt.Data, vt.ValidUntil, nil
-}
-
-// ValidateToken behaves like Validate and also returns token version and key ID metadata
-// so callers can observe legacy v1 usage or old key IDs during rotation.
-func (v *Validator) ValidateToken(kind, tok string) (*ValidatedToken, error) {
+func (v *Validator) Validate(kind, tok string) (*ValidatedToken, error) {
 	if v == nil || len(v.ciphers) == 0 {
 		return nil, ErrUninitialized
 	}
@@ -208,7 +208,7 @@ func (v *Validator) validateV1(kind, tok string) (*ValidatedToken, error) {
 	}
 
 	// Decrypt the ciphertext message.
-	plain, err := aes.DecryptCBC(v.encryptionKey, ciphertext)
+	plain, err := aescrypt.DecryptCBC(v.encryptionKey, ciphertext)
 	if err != nil {
 		return nil, fmt.Errorf("%w: failed to decrypt data", ErrInvalidToken)
 	}

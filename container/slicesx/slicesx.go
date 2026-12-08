@@ -1,5 +1,5 @@
-// Package array provides small generic slice utility helpers.
-package array
+// Package slicesx provides small generic slice utility helpers.
+package slicesx
 
 import "slices"
 

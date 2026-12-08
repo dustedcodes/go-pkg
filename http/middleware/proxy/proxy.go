@@ -161,7 +161,7 @@ func ClientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) string {
 	return normalizeIPToken(ips[0])
 }
 
-// GetRealIPFromTrusted inspects headersToCheck in order and sets r.RemoteAddr to the
+// RealIPFromTrusted inspects headersToCheck in order and sets r.RemoteAddr to the
 // resolved client IP ONLY when the immediate peer (r.RemoteAddr) is within trustedProxies.
 // If trustedProxies is empty, forwarding headers are never trusted.
 //
@@ -170,7 +170,7 @@ func ClientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) string {
 // "CF-Connecting-IP") and multi-value headers (e.g., "X-Forwarded-For") resist leftmost
 // client IP spoofing. Once a configured header contains a non-empty value, lower-priority
 // headers are not consulted even if that value is malformed.
-func GetRealIPFromTrusted(
+func RealIPFromTrusted(
 	trustedProxies []netip.Prefix,
 	headersToCheck ...string,
 ) func(http.Handler) http.Handler {

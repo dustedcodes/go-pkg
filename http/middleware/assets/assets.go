@@ -31,9 +31,13 @@ type staticFile struct {
 // Bundle holds a minified, versioned virtual asset bundle (CSS or JS).
 // VirtualFileName is empty when no source files were bundled.
 type Bundle struct {
+	// VirtualFileName is the URL path the bundle is served at, e.g. "/<sha256-prefix>.css"
+	// ("/output.dev.css" or "/output.dev.js" in DevMode).
 	VirtualFileName string
-	Contents        []byte
-	ETag            string
+	// Contents is the minified bundle body.
+	Contents []byte
+	// ETag is the quoted strong ETag derived from the SHA-256 of Contents.
+	ETag string
 }
 
 // Options configures an assets Middleware created with New or NewFS.

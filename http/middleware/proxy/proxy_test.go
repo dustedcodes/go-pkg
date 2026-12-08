@@ -33,10 +33,10 @@ func TestForwardedHeaders_MultiHeaderSpoofingProtection(t *testing.T) {
 	}
 }
 
-func TestGetRealIP_ValidatesIPAndDoesNotFallThroughOnMalformedPrimary(t *testing.T) {
+func TestRealIPFromTrusted_ValidatesIPAndDoesNotFallThroughOnMalformedPrimary(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
 	var gotRemoteAddr string
-	h := GetRealIPFromTrusted(trusted, "X-Real-IP", "CF-Connecting-IP")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := RealIPFromTrusted(trusted, "X-Real-IP", "CF-Connecting-IP")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotRemoteAddr = r.RemoteAddr
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -123,8 +123,8 @@ func TestTrustedProxies_IgnoresUntrustedPeersAndHonorsTrustedCIDRs(t *testing.T)
 		t.Fatalf("trusted IPv4 proxy not honored: addr=%q scheme=%q", gotAddr, gotScheme)
 	}
 
-	// Trusted IPv6 proxy in fd00::/8 with GetRealIPFromTrusted.
-	realIPMW := GetRealIPFromTrusted(trusted, "X-Real-IP")(capture)
+	// Trusted IPv6 proxy in fd00::/8 with RealIPFromTrusted.
+	realIPMW := RealIPFromTrusted(trusted, "X-Real-IP")(capture)
 	reqTrustedV6 := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
 	reqTrustedV6.RemoteAddr = "[fd12:3456::1]:8080"
 	reqTrustedV6.Header.Set("X-Real-IP", "203.0.113.77")
@@ -133,7 +133,7 @@ func TestTrustedProxies_IgnoresUntrustedPeersAndHonorsTrustedCIDRs(t *testing.T)
 		t.Fatalf("trusted IPv6 proxy not honored: addr=%q", gotAddr)
 	}
 
-	// Untrusted peer with GetRealIPFromTrusted is ignored.
+	// Untrusted peer with RealIPFromTrusted is ignored.
 	reqUntrustedReal := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
 	reqUntrustedReal.RemoteAddr = "198.51.100.8:5555"
 	reqUntrustedReal.Header.Set("X-Real-IP", "127.0.0.1")
@@ -249,9 +249,9 @@ func TestSharedTrustHelpers(t *testing.T) {
 		t.Errorf("ClientIPFromXFF empty = %q, want empty", gotEmpty)
 	}
 
-	// GetRealIPFromTrusted resists leftmost X-Forwarded-For spoofing across multiple headers.
+	// RealIPFromTrusted resists leftmost X-Forwarded-For spoofing across multiple headers.
 	var gotRealIP string
-	mw := GetRealIPFromTrusted(trusted, "X-Forwarded-For")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mw := RealIPFromTrusted(trusted, "X-Forwarded-For")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotRealIP = r.RemoteAddr
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -261,7 +261,7 @@ func TestSharedTrustHelpers(t *testing.T) {
 	reqXFF.Header.Add("X-Forwarded-For", "203.0.113.9, 10.0.0.2")
 	mw.ServeHTTP(httptest.NewRecorder(), reqXFF)
 	if gotRealIP != "203.0.113.9" {
-		t.Errorf("GetRealIPFromTrusted XFF = %q, want 203.0.113.9", gotRealIP)
+		t.Errorf("RealIPFromTrusted XFF = %q, want 203.0.113.9", gotRealIP)
 	}
 }
 
