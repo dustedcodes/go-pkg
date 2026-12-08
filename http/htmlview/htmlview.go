@@ -114,7 +114,7 @@ func (hw *Writer) WriteView(
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	}
 	w.WriteHeader(statusCode)
-	if _, err := w.Write(rendered); err != nil {
+	if _, err := w.Write(rendered); err != nil && !errors.Is(err, http.ErrBodyNotAllowed) {
 		return fmt.Errorf("%w for template %q: %w", ErrWriteResponse, key, err)
 	}
 	return nil

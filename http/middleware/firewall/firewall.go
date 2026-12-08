@@ -3,10 +3,11 @@
 package firewall
 
 import (
-	"net"
 	"net/http"
 	"net/netip"
 	"strings"
+
+	"github.com/dustedcodes/go-pkg/internal/netutil"
 )
 
 // LimitRequestSize caps the size of incoming request bodies using http.MaxBytesReader.
@@ -24,18 +25,6 @@ func LimitRequestSize(
 	}
 }
 
-func extractIP(remoteAddr string) (netip.Addr, bool) {
-	host := remoteAddr
-	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		host = h
-	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return netip.Addr{}, false
-	}
-	return addr.Unmap(), true
-}
-
 // RestrictByPrefix allows requests only when the client IP (r.RemoteAddr) falls within
 // one of the allowed CIDR prefixes. It fails closed when allowed is empty.
 // If unauthorized is nil, HTTP 403 Forbidden is returned.
@@ -45,8 +34,8 @@ func RestrictByPrefix(
 ) func(http.Handler) http.Handler {
 	prefixes := make([]netip.Prefix, 0, len(allowed))
 	for _, p := range allowed {
-		if p.IsValid() {
-			prefixes = append(prefixes, p.Masked())
+		if n := netutil.NormalizePrefix(p); n.IsValid() {
+			prefixes = append(prefixes, n)
 		}
 	}
 
@@ -64,7 +53,7 @@ func RestrictByPrefix(
 					deny.ServeHTTP(w, r)
 					return
 				}
-				requestIP, ok := extractIP(r.RemoteAddr)
+				requestIP, ok := netutil.ParseAddr(r.RemoteAddr)
 				if !ok {
 					deny.ServeHTTP(w, r)
 					return

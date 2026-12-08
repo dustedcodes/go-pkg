@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 )
 
 // LivenessProbe responds with 200 OK ("pong") and Cache-Control: no-store
@@ -17,8 +18,11 @@ func LivenessProbe(next http.Handler) http.Handler {
 // When check is nil or returns nil, it responds with 200 OK ("pong" on /ping, "ok" otherwise).
 // When check returns a non-nil error, it responds with 503 Service Unavailable.
 func Probe(path string, check func(context.Context) error) func(http.Handler) http.Handler {
+	path = strings.TrimSpace(path)
 	if path == "" {
 		path = "/ping"
+	} else if !strings.HasPrefix(path, "/") {
+		path = "/" + path
 	}
 	okBody := "ok"
 	if path == "/ping" {

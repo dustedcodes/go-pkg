@@ -3,7 +3,6 @@ package base62
 
 import (
 	"errors"
-	"fmt"
 	"math"
 )
 
@@ -21,8 +20,8 @@ var (
 	ErrOverflow = errors.New("base62: integer overflow")
 )
 
-// EncodeToString encodes an integer into a Base62 string (0-9, A-Z, a-z).
-func EncodeToString(num int) string {
+// Encode encodes an integer into a Base62 string (0-9, A-Z, a-z).
+func Encode(num int) string {
 	return EncodeInt64(int64(num))
 }
 
@@ -144,7 +143,7 @@ func decodeUnsigned(str string, limit uint64) (uint64, error) {
 		case c >= 'a' && c <= 'z':
 			digit = uint64(c-'a') + 36
 		default:
-			return 0, fmt.Errorf("%w: character %q", ErrInvalidInput, c)
+			return 0, ErrInvalidInput
 		}
 
 		if acc > (limit-digit)/base {

@@ -31,7 +31,7 @@ type Link struct {
 	Type     string `xml:"type,attr,omitempty"`
 	HrefLang string `xml:"hreflang,attr,omitempty"`
 	Title    string `xml:"title,attr,omitempty"`
-	Length   int    `xml:"length,attr,omitempty"`
+	Length   int64  `xml:"length,attr,omitempty"`
 }
 
 // NewLink creates a new Atom link.
@@ -66,7 +66,7 @@ func (l *Link) SetTitle(title string) *Link {
 }
 
 // SetLength sets the length of the resource, in bytes.
-func (l *Link) SetLength(length int) *Link {
+func (l *Link) SetLength(length int64) *Link {
 	l.Length = length
 	return l
 }
@@ -215,11 +215,11 @@ type Entry struct {
 	Summary *Text   `xml:"summary,omitempty"`
 
 	// Optional elements
-	Categories  []*Category `xml:"category,omitempty"`
-	Contributor []*Person   `xml:"contributor,omitempty"`
-	Published   string      `xml:"published,omitempty"`
-	Rights      *Text       `xml:"rights,omitempty"`
-	Source      *Source     `xml:"source,omitempty"`
+	Categories   []*Category `xml:"category,omitempty"`
+	Contributors []*Person   `xml:"contributor,omitempty"`
+	Published    string      `xml:"published,omitempty"`
+	Rights       *Text       `xml:"rights,omitempty"`
+	Source       *Source     `xml:"source,omitempty"`
 }
 
 // NewEntry creates a new Atom entry.
@@ -263,7 +263,7 @@ func (e *Entry) AddCategory(category *Category) *Entry {
 
 // AddContributor adds a contributor to the entry.
 func (e *Entry) AddContributor(contributor *Person) *Entry {
-	e.Contributor = append(e.Contributor, contributor)
+	e.Contributors = append(e.Contributors, contributor)
 	return e
 }
 
@@ -293,7 +293,7 @@ func (e *Entry) SetSource(source *Source) *Entry {
 // Feed represents a top-level Atom feed document.
 type Feed struct {
 	XMLName xml.Name `xml:"feed"`
-	Xmlns   string   `xml:"xmlns,attr"`
+	XMLNS   string   `xml:"xmlns,attr"`
 
 	// Required elements
 	ID      string `xml:"id"`
@@ -320,7 +320,7 @@ type Feed struct {
 // NewFeed creates a new Atom feed.
 func NewFeed(permalink string, title *Text, updated time.Time) *Feed {
 	return &Feed{
-		Xmlns:   "http://www.w3.org/2005/Atom",
+		XMLNS:   defaultAtomXMLNS,
 		ID:      permalink,
 		Title:   title,
 		Updated: updated.Format(time.RFC3339),
@@ -387,10 +387,17 @@ func (f *Feed) AddEntry(entry *Entry) *Feed {
 	return f
 }
 
+// XMLOptions configures XML serialization for Feed.ToXML.
+// The zero value produces compact XML prefixed with the standard XML declaration header.
+type XMLOptions struct {
+	Indent     bool
+	OmitHeader bool
+}
+
 func (f *Feed) toXML(indent bool) ([]byte, error) {
 	feedCopy := *f
-	if feedCopy.Xmlns == "" {
-		feedCopy.Xmlns = defaultAtomXMLNS
+	if feedCopy.XMLNS == "" {
+		feedCopy.XMLNS = defaultAtomXMLNS
 	}
 	if indent {
 		return xml.MarshalIndent(&feedCopy, "", "  ")
@@ -399,12 +406,12 @@ func (f *Feed) toXML(indent bool) ([]byte, error) {
 }
 
 // ToXML returns the XML representation of the Atom feed.
-func (f *Feed) ToXML(indent, includeHeader bool) ([]byte, error) {
-	data, err := f.toXML(indent)
+func (f *Feed) ToXML(opts XMLOptions) ([]byte, error) {
+	data, err := f.toXML(opts.Indent)
 	if err != nil {
 		return nil, fmt.Errorf("error XML encoding Atom feed: %w", err)
 	}
-	if includeHeader {
+	if !opts.OmitHeader {
 		return append([]byte(xml.Header), data...), nil
 	}
 	return data, nil

@@ -33,9 +33,9 @@ type ValidatedToken struct {
 // Validator validates and decrypts authenticated tokens.
 type Validator struct {
 	now           func() time.Time
-	keys          map[string][]byte
+	ciphers       map[string]*aes.GCM
 	encryptionKey []byte
-	signingKey    []byte
+	legacySigner  *sig.Signer
 }
 
 // NewGCMValidator creates a v2 AES-GCM token validator backed by a key ring keyed by key ID
@@ -46,20 +46,21 @@ func NewGCMValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, 
 		return nil, errors.New("keys map cannot be empty")
 	}
 
-	cloned := make(map[string][]byte, len(keys))
+	ciphers := make(map[string]*aes.GCM, len(keys))
 	for kid, key := range keys {
 		if !validKeyID(kid) {
 			return nil, fmt.Errorf("invalid key ID %q: must be non-empty and contain only [A-Za-z0-9_-]", kid)
 		}
-		if !validAESKeyLen(key) {
-			return nil, fmt.Errorf("key %q must be 16, 24, or 32 bytes long", kid)
+		c, err := aes.NewGCM(key)
+		if err != nil {
+			return nil, fmt.Errorf("key %q: %w", kid, err)
 		}
-		cloned[kid] = bytes.Clone(key)
+		ciphers[kid] = c
 	}
 
 	v := &Validator{
-		now:  time.Now,
-		keys: cloned,
+		now:     time.Now,
+		ciphers: ciphers,
 	}
 
 	if len(legacy) > 1 {
@@ -67,14 +68,15 @@ func NewGCMValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, 
 	}
 	if len(legacy) == 1 {
 		lk := legacy[0]
-		if !validAESKeyLen(lk.EncryptionKey) {
+		if n := len(lk.EncryptionKey); n != 16 && n != 24 && n != 32 {
 			return nil, errors.New("legacy encryptionKey must be 16, 24, or 32 bytes long")
 		}
-		if len(lk.SigningKey) == 0 {
-			return nil, errors.New("legacy signingKey cannot be empty")
+		signer, err := sig.NewSHA256(lk.SigningKey)
+		if err != nil {
+			return nil, fmt.Errorf("legacy signingKey: %w", err)
 		}
 		v.encryptionKey = bytes.Clone(lk.EncryptionKey)
-		v.signingKey = bytes.Clone(lk.SigningKey)
+		v.legacySigner = signer
 	}
 
 	return v, nil
@@ -83,7 +85,7 @@ func NewGCMValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, 
 // Validate verifies the authenticity, decrypts the payload, and checks the kind and expiry of a token.
 // It supports both versioned v2 (AES-GCM with key ID) and legacy v1 (AES-CBC + HMAC-SHA256) tokens.
 // Returned errors wrap exported sentinels (ErrExpired, ErrInvalidToken, ErrUnknownKeyID,
-// ErrInvalidKind, ErrLegacyDisabled, ErrV2Disabled) for inspection via errors.Is.
+// ErrInvalidKind, ErrLegacyDisabled, ErrUninitialized) for inspection via errors.Is.
 func (v *Validator) Validate(kind, tok string) (verifiedData []byte, validUntil time.Time, err error) {
 	vt, err := v.ValidateToken(kind, tok)
 	if err != nil {
@@ -95,8 +97,15 @@ func (v *Validator) Validate(kind, tok string) (verifiedData []byte, validUntil 
 // ValidateToken behaves like Validate and also returns token version and key ID metadata
 // so callers can observe legacy v1 usage or old key IDs during rotation.
 func (v *Validator) ValidateToken(kind, tok string) (*ValidatedToken, error) {
+	if v == nil || len(v.ciphers) == 0 {
+		return nil, ErrUninitialized
+	}
 	if tok == "" {
 		return nil, fmt.Errorf("%w: empty token", ErrInvalidToken)
+	}
+	// Reject CR/LF explicitly: Go's base64.Strict() ignores \r and \n, which would make tokens malleable.
+	if strings.ContainsAny(tok, "\r\n") {
+		return nil, fmt.Errorf("%w: token must not contain CR or LF", ErrInvalidToken)
 	}
 	if kind == "" || strings.Contains(kind, ".") {
 		return nil, fmt.Errorf("%w: invalid expected token kind", ErrInvalidKind)
@@ -116,17 +125,13 @@ func (v *Validator) currentTime() time.Time {
 }
 
 func (v *Validator) validateV2(kind, tok string) (*ValidatedToken, error) {
-	if v == nil || len(v.keys) == 0 {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidToken, ErrV2Disabled)
-	}
-
-	parts := strings.Split(tok, ".")
+	parts := strings.SplitN(tok, ".", 4)
 	if len(parts) != 3 || parts[0] != v2Prefix {
 		return nil, fmt.Errorf("%w: v2 token must consist of three parts", ErrInvalidToken)
 	}
 
 	keyID := parts[1]
-	key, ok := v.keys[keyID]
+	gcmCipher, ok := v.ciphers[keyID]
 	if !ok {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidToken, ErrUnknownKeyID)
 	}
@@ -137,7 +142,7 @@ func (v *Validator) validateV2(kind, tok string) (*ValidatedToken, error) {
 		return nil, fmt.Errorf("%w: v2 payload must be base64 encoded", ErrInvalidToken)
 	}
 
-	plain, err := aes.DecryptGCM(key, ciphertext, v2AAD(keyID, kind))
+	plain, err := gcmCipher.Decrypt(ciphertext, v2AAD(keyID, kind))
 	if err != nil {
 		return nil, fmt.Errorf("%w: failed to verify and decrypt v2 token", ErrInvalidToken)
 	}
@@ -145,6 +150,9 @@ func (v *Validator) validateV2(kind, tok string) (*ValidatedToken, error) {
 	encodedData, expiryStr, ok := strings.Cut(string(plain), ".")
 	if !ok {
 		return nil, fmt.Errorf("%w: decrypted v2 payload is malformed", ErrInvalidToken)
+	}
+	if strings.ContainsAny(encodedData, "\r\n") {
+		return nil, fmt.Errorf("%w: decrypted payload must not contain CR or LF", ErrInvalidToken)
 	}
 
 	expiry, err := time.Parse(time.RFC3339Nano, expiryStr)
@@ -171,7 +179,7 @@ func (v *Validator) validateV2(kind, tok string) (*ValidatedToken, error) {
 }
 
 func (v *Validator) validateV1(kind, tok string) (*ValidatedToken, error) {
-	if v == nil || len(v.encryptionKey) == 0 || len(v.signingKey) == 0 {
+	if len(v.encryptionKey) == 0 || v.legacySigner == nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidToken, ErrLegacyDisabled)
 	}
 
@@ -195,7 +203,7 @@ func (v *Validator) validateV1(kind, tok string) (*ValidatedToken, error) {
 	}
 
 	// Validate the signature before anything else (Encrypt-then-MAC).
-	if !sig.ValidateSHA256(v.signingKey, ciphertext, signature) {
+	if !v.legacySigner.Verify(ciphertext, signature) {
 		return nil, fmt.Errorf("%w: signature does not match data", ErrInvalidToken)
 	}
 
@@ -226,6 +234,10 @@ func (v *Validator) validateV1(kind, tok string) (*ValidatedToken, error) {
 
 	if v.currentTime().After(expiry) {
 		return nil, ErrExpired
+	}
+
+	if strings.ContainsAny(msgParts[1], "\r\n") {
+		return nil, fmt.Errorf("%w: decrypted payload must not contain CR or LF", ErrInvalidToken)
 	}
 
 	// Base64 decode data.

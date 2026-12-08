@@ -17,8 +17,29 @@ const (
 	httpsProto = "https"
 )
 
-// ErrNoAllowedHosts is returned by ForceHTTPSFromTrusted when enabled with no non-empty hosts.
-var ErrNoAllowedHosts = errors.New("redirect: ForceHTTPSFromTrusted requires at least one non-empty host when enabled")
+var (
+	// ErrNoAllowedHosts is returned when an enabled redirect middleware has no usable hosts.
+	ErrNoAllowedHosts = errors.New("redirect: at least one non-empty host is required when enabled")
+	// ErrInvalidRedirectHost is returned when a configured host or redirect destination is invalid.
+	ErrInvalidRedirectHost = errors.New("redirect: invalid host")
+	// ErrRedirectCycle is returned when a host redirect map contains a self-redirect or cycle.
+	ErrRedirectCycle = errors.New("redirect: host map contains a redirect cycle")
+)
+
+func isValidHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	if strings.Contains(host, "://") || strings.ContainsAny(host, `/\?#@`) {
+		return false
+	}
+	for i := range len(host) {
+		if host[i] <= 0x20 || host[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
 
 func redirectStatus(method string) int {
 	if method == http.MethodGet || method == http.MethodHead {
@@ -42,15 +63,19 @@ func safeFullURL(
 	}
 
 	path := r.URL.Path
+	rawPath := r.URL.RawPath
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
+		if rawPath != "" && !strings.HasPrefix(rawPath, "/") {
+			rawPath = "/" + rawPath
+		}
 	}
 
 	u := url.URL{
 		Scheme:   scheme,
 		Host:     host,
 		Path:     path,
-		RawPath:  r.URL.RawPath,
+		RawPath:  rawPath,
 		RawQuery: r.URL.RawQuery,
 	}
 	return u.String()
@@ -78,6 +103,9 @@ func ForceHTTPSFromTrusted(
 	allowHosts := make(map[string]string, len(hosts))
 	for _, h := range hosts {
 		if normalized := strings.ToLower(strings.TrimSpace(h)); normalized != "" {
+			if !isValidHost(normalized) {
+				return nil, ErrInvalidRedirectHost
+			}
 			allowHosts[normalized] = normalized
 		}
 	}
@@ -111,8 +139,13 @@ func TrailingSlash(next http.Handler) http.Handler {
 				// "//evil.com/" or "/\evil.com/" can never become protocol-relative open redirects.
 				cleaned := strings.ReplaceAll(p, "\\", "/")
 				trimmed := "/" + strings.Trim(cleaned, "/")
+				var rawPath string
+				if r.URL.RawPath != "" && !strings.Contains(p, "\\") && !strings.Contains(r.URL.RawPath, "\\") {
+					rawPath = "/" + strings.Trim(r.URL.RawPath, "/")
+				}
 				target := url.URL{
 					Path:     trimmed,
+					RawPath:  rawPath,
 					RawQuery: r.URL.RawQuery,
 				}
 				http.Redirect(w, r, target.String(), redirectStatus(r.Method))
@@ -128,28 +161,50 @@ func TrailingSlash(next http.Handler) http.Handler {
 // destination hosts (case-insensitive, e.g. "www.example.com" -> "example.com"), honoring
 // X-Forwarded-Proto ONLY when the immediate peer is within trustedProxies.
 //
+// When enable is false, a pass-through middleware and nil error are returned.
+// When enable is true, hosts must contain at least one valid mapping with valid hostnames
+// (no schemes, paths, or whitespace) and no self-redirects or redirect cycles.
+//
 // The hosts map is cloned on construction so subsequent caller mutations cannot race.
 // This middleware composes safely with proxy.ForwardedHeadersFromTrusted in either order.
 func HostsFromTrusted(
-	hosts map[string]string,
 	enable bool,
 	trustedProxies []netip.Prefix,
-) func(http.Handler) http.Handler {
+	hosts map[string]string,
+) (func(http.Handler) http.Handler, error) {
 	if !enable {
-		return func(next http.Handler) http.Handler { return next }
+		return func(next http.Handler) http.Handler { return next }, nil
+	}
+	if len(hosts) == 0 {
+		return nil, ErrNoAllowedHosts
 	}
 	trusted := slices.Clone(trustedProxies)
 	normalized := make(map[string]string, len(hosts))
 	for src, dst := range hosts {
 		k := strings.ToLower(strings.TrimSpace(src))
 		v := strings.TrimSpace(dst)
-		if k == "" || v == "" || strings.EqualFold(k, v) {
-			continue
+		if !isValidHost(k) || !isValidHost(v) {
+			return nil, ErrInvalidRedirectHost
+		}
+		if strings.EqualFold(k, v) {
+			return nil, ErrRedirectCycle
 		}
 		normalized[k] = v
 	}
-	if len(normalized) == 0 {
-		return func(next http.Handler) http.Handler { return next }
+	for start := range normalized {
+		visited := map[string]struct{}{start: {}}
+		curr := strings.ToLower(normalized[start])
+		for {
+			nextHost, ok := normalized[curr]
+			if !ok {
+				break
+			}
+			if _, seen := visited[curr]; seen {
+				return nil, ErrRedirectCycle
+			}
+			visited[curr] = struct{}{}
+			curr = strings.ToLower(nextHost)
+		}
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
@@ -157,12 +212,12 @@ func HostsFromTrusted(
 				reqHost := strings.ToLower(strings.TrimSpace(r.Host))
 				if dest, ok := normalized[reqHost]; ok {
 					target := safeFullURL(r, dest, "", trusted)
-					//nolint:gosec // dest comes from the caller-configured canonical host redirect map.
+					//nolint:gosec // dest comes from the validated caller-configured host redirect map.
 					http.Redirect(w, r, target, redirectStatus(r.Method))
 					return
 				}
 				next.ServeHTTP(w, r)
 			},
 		)
-	}
+	}, nil
 }

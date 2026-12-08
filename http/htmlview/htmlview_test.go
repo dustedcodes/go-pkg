@@ -106,6 +106,7 @@ func TestWriter_WriteViewFS(t *testing.T) {
 type errResponseWriter struct {
 	header http.Header
 	code   int
+	err    error
 }
 
 func (e *errResponseWriter) Header() http.Header {
@@ -114,8 +115,13 @@ func (e *errResponseWriter) Header() http.Header {
 	}
 	return e.header
 }
-func (e *errResponseWriter) WriteHeader(code int)      { e.code = code }
-func (e *errResponseWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+func (e *errResponseWriter) WriteHeader(code int) { e.code = code }
+func (e *errResponseWriter) Write([]byte) (int, error) {
+	if e.err != nil {
+		return 0, e.err
+	}
+	return 0, errors.New("broken pipe")
+}
 
 func TestNew_WithFuncsRenderAndSentinelErrors(t *testing.T) {
 	fsys := fstest.MapFS{
@@ -155,5 +161,11 @@ func TestNew_WithFuncsRenderAndSentinelErrors(t *testing.T) {
 	ew := &errResponseWriter{}
 	if err := w.WriteView(ew, http.StatusOK, "home", "hello"); !errors.Is(err, ErrWriteResponse) {
 		t.Fatalf("WriteView write failure err = %v, want ErrWriteResponse", err)
+	}
+
+	// HEAD / 204 / 304 responses returning http.ErrBodyNotAllowed must succeed without error.
+	headWriter := &errResponseWriter{err: http.ErrBodyNotAllowed}
+	if err := w.WriteView(headWriter, http.StatusNoContent, "home", "hello"); err != nil {
+		t.Fatalf("WriteView with ErrBodyNotAllowed returned %v, want nil", err)
 	}
 }

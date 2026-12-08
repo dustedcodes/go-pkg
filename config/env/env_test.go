@@ -1,6 +1,8 @@
 package env
 
 import (
+	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -57,8 +59,8 @@ func TestGetters(t *testing.T) {
 }
 
 func TestErrorReturningHelpersAndNoSecretLeak(t *testing.T) {
-	if _, err := Require("UNSET_REQUIRED_KEY"); err == nil {
-		t.Fatal("expected error for unset required key")
+	if _, err := Require("UNSET_REQUIRED_KEY"); !errors.Is(err, ErrNotSet) {
+		t.Fatalf("unset Require err = %v, want ErrNotSet", err)
 	}
 	t.Setenv("TEST_REQUIRED_KEY", "ok")
 	if got, err := Require("TEST_REQUIRED_KEY"); err != nil || got != "ok" {
@@ -68,8 +70,8 @@ func TestErrorReturningHelpersAndNoSecretLeak(t *testing.T) {
 	secret := "TOP_SECRET_NOT_AN_INT"
 	t.Setenv("TEST_BAD_INT", secret)
 	_, err := GetInt("TEST_BAD_INT", 10)
-	if err == nil {
-		t.Fatal("expected parse error")
+	if !errors.Is(err, ErrInvalidValue) {
+		t.Fatalf("GetInt bad value err = %v, want ErrInvalidValue", err)
 	}
 	if !strings.Contains(err.Error(), "TEST_BAD_INT") {
 		t.Errorf("error should include key name: %v", err)
@@ -86,6 +88,12 @@ func TestErrorReturningHelpersAndNoSecretLeak(t *testing.T) {
 	if got, f64Err := GetFloat64("TEST_F64", 0); f64Err != nil || got != 3.14 {
 		t.Fatalf("GetFloat64 = (%v, %v)", got, f64Err)
 	}
+	for _, nonFinite := range []string{"NaN", "Inf", "-Inf", "+Inf"} {
+		t.Setenv("TEST_F64_NONFINITE", nonFinite)
+		if _, nfErr := GetFloat64("TEST_F64_NONFINITE", 1.0); !errors.Is(nfErr, ErrInvalidValue) {
+			t.Errorf("GetFloat64(%q) err = %v, want ErrInvalidValue", nonFinite, nfErr)
+		}
+	}
 
 	t.Setenv("TEST_SLICE", " a , b , , c ")
 	gotSlice := GetSlice("TEST_SLICE", ",", nil)
@@ -93,15 +101,20 @@ func TestErrorReturningHelpersAndNoSecretLeak(t *testing.T) {
 		t.Fatalf("GetSlice = %#v", gotSlice)
 	}
 
+	fallbackPrefixes := []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+	if gotFallback, fbErr := GetPrefixes("UNSET_PREFIXES_KEY", fallbackPrefixes); fbErr != nil || len(gotFallback) != 1 || gotFallback[0] != fallbackPrefixes[0] {
+		t.Fatalf("GetPrefixes fallback = (%v, %v)", gotFallback, fbErr)
+	}
+
 	t.Setenv("TEST_PREFIXES", "10.0.0.0/8, 127.0.0.1, ::1")
-	prefixes, err := GetPrefixes("TEST_PREFIXES")
+	prefixes, err := GetPrefixes("TEST_PREFIXES", nil)
 	if err != nil || len(prefixes) != 3 {
 		t.Fatalf("GetPrefixes = (%v, %v)", prefixes, err)
 	}
 	t.Setenv("TEST_BAD_PREFIXES", "SECRET_BAD_CIDR_VALUE")
-	_, badPrefErr := GetPrefixes("TEST_BAD_PREFIXES")
-	if badPrefErr == nil {
-		t.Fatal("expected error for invalid prefix")
+	_, badPrefErr := GetPrefixes("TEST_BAD_PREFIXES", nil)
+	if !errors.Is(badPrefErr, ErrInvalidValue) {
+		t.Fatalf("GetPrefixes bad value err = %v, want ErrInvalidValue", badPrefErr)
 	}
 	if strings.Contains(badPrefErr.Error(), "SECRET_BAD_CIDR_VALUE") {
 		t.Errorf("GetPrefixes error leaked raw env var value: %v", badPrefErr)

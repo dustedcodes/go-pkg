@@ -4,6 +4,7 @@ package sitemap
 import (
 	"encoding/xml"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 )
@@ -55,15 +56,13 @@ func (u *URL) SetChangeFreq(changeFreq string) *URL {
 	return u
 }
 
-// SetPriority sets the priority of the URL as a raw string ("0.0" to "1.0").
-// Prefer SetPriorityFloat for type-safe numeric input.
-func (u *URL) SetPriority(priority string) *URL {
-	u.Priority = priority
-	return u
-}
-
-// SetPriorityFloat sets the priority of the URL from a float64 clamped to [0.0, 1.0].
-func (u *URL) SetPriorityFloat(priority float64) *URL {
+// SetPriority sets the priority of the URL from a float64 clamped to [0.0, 1.0].
+// NaN and +/-Inf clear Priority so it is omitted from XML output.
+func (u *URL) SetPriority(priority float64) *URL {
+	if math.IsNaN(priority) || math.IsInf(priority, 0) {
+		u.Priority = ""
+		return u
+	}
 	clamped := min(max(priority, 0.0), 1.0)
 	u.Priority = strconv.FormatFloat(clamped, 'f', 1, 64)
 	return u
@@ -87,6 +86,13 @@ func (u *URLSet) AddURL(url *URL) *URLSet {
 	return u
 }
 
+// XMLOptions configures XML serialization for URLSet.ToXML.
+// The zero value produces compact XML prefixed with the standard XML declaration header.
+type XMLOptions struct {
+	Indent     bool
+	OmitHeader bool
+}
+
 func (u *URLSet) toXML(indent bool) ([]byte, error) {
 	setCopy := *u
 	if setCopy.XMLNS == "" {
@@ -99,12 +105,12 @@ func (u *URLSet) toXML(indent bool) ([]byte, error) {
 }
 
 // ToXML returns the XML representation of the sitemap.
-func (u *URLSet) ToXML(indent, includeHeader bool) ([]byte, error) {
-	data, err := u.toXML(indent)
+func (u *URLSet) ToXML(opts XMLOptions) ([]byte, error) {
+	data, err := u.toXML(opts.Indent)
 	if err != nil {
 		return nil, fmt.Errorf("error XML encoding Sitemap: %w", err)
 	}
-	if includeHeader {
+	if !opts.OmitHeader {
 		return append([]byte(xml.Header), data...), nil
 	}
 	return data, nil

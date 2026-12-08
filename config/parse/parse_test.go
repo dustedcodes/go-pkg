@@ -26,6 +26,11 @@ func TestParseHelpers(t *testing.T) {
 	if got := Float64(" 2.5 ", 0); got != 2.5 {
 		t.Errorf("got %v, want 2.5", got)
 	}
+	for _, nonFinite := range []string{"NaN", "Inf", "-Inf", "+Inf"} {
+		if got := Float64(nonFinite, 1.5); got != 1.5 {
+			t.Errorf("Float64(%q) = %v, want fallback 1.5", nonFinite, got)
+		}
+	}
 
 	if got := Duration(" 15s ", time.Second); got != 15*time.Second {
 		t.Errorf("got %v, want 15s", got)

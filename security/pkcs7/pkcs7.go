@@ -48,10 +48,10 @@ func Unpad(data []byte, blockSize int) ([]byte, error) {
 	padByte := data[len(data)-1]
 	padLen := int(padByte)
 
-	// Validate 1 <= padLen <= blockSize and padLen <= len(data) in constant time.
+	// Validate 1 <= padLen <= blockSize in constant time.
+	// Because len(data) > 0 and len(data)%blockSize == 0, padLen <= blockSize guarantees padLen <= len(data).
 	valid := subtle.ConstantTimeLessOrEq(1, padLen) &
-		subtle.ConstantTimeLessOrEq(padLen, blockSize) &
-		subtle.ConstantTimeLessOrEq(padLen, len(data))
+		subtle.ConstantTimeLessOrEq(padLen, blockSize)
 
 	// Inspect the entire final block in constant time to avoid padding oracle leaks.
 	checkLen := min(blockSize, len(data))

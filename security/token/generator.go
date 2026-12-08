@@ -6,7 +6,6 @@
 package token
 
 import (
-	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -31,16 +30,9 @@ var (
 	ErrInvalidTTL = errors.New("token: ttl must be positive")
 	// ErrLegacyDisabled indicates that a v1 token was presented to a validator without legacy keys configured.
 	ErrLegacyDisabled = errors.New("token: legacy v1 tokens are not enabled")
-	// ErrV2Disabled indicates that a v2 token was presented to a validator without v2 keys configured.
-	ErrV2Disabled = errors.New("token: v2 tokens are not enabled")
-	// ErrUninitialized indicates that a zero-value Generator was used without calling a constructor.
-	ErrUninitialized = errors.New("token: generator is not initialized")
+	// ErrUninitialized indicates that a nil or zero-value Generator or Validator was used without calling a constructor.
+	ErrUninitialized = errors.New("token: generator or validator is not initialized")
 )
-
-func validAESKeyLen(key []byte) bool {
-	n := len(key)
-	return n == 16 || n == 24 || n == 32
-}
 
 func validKeyID(keyID string) bool {
 	if keyID == "" {
@@ -62,9 +54,9 @@ func v2AAD(keyID, kind string) []byte {
 
 // Generator generates authenticated, encrypted, expiring v2 AES-GCM tokens.
 type Generator struct {
-	now           func() time.Time
-	keyID         string
-	encryptionKey []byte
+	now    func() time.Time
+	keyID  string
+	cipher *aes.GCM
 }
 
 // NewGCMGenerator creates a v2 AES-GCM (AEAD) token generator bound to keyID for key rotation.
@@ -74,20 +66,21 @@ func NewGCMGenerator(keyID string, encryptionKey []byte) (*Generator, error) {
 	if !validKeyID(keyID) {
 		return nil, errors.New("keyID must be non-empty and contain only [A-Za-z0-9_-]")
 	}
-	if !validAESKeyLen(encryptionKey) {
-		return nil, errors.New("encryptionKey must be 16, 24, or 32 bytes long")
+	gcmCipher, err := aes.NewGCM(encryptionKey)
+	if err != nil {
+		return nil, err
 	}
 	return &Generator{
-		now:           time.Now,
-		keyID:         keyID,
-		encryptionKey: bytes.Clone(encryptionKey),
+		now:    time.Now,
+		keyID:  keyID,
+		cipher: gcmCipher,
 	}, nil
 }
 
 // Generate encrypts and authenticates data with a token kind and positive time-to-live.
 // kind must be non-empty and must not contain '.'. ttl must be > 0.
 func (g *Generator) Generate(kind string, data []byte, ttl time.Duration) (string, error) {
-	if g == nil || len(g.encryptionKey) == 0 {
+	if g == nil || g.cipher == nil {
 		return "", ErrUninitialized
 	}
 	if kind == "" || strings.Contains(kind, ".") {
@@ -105,7 +98,7 @@ func (g *Generator) Generate(kind string, data []byte, ttl time.Duration) (strin
 	encodedData := base64.RawURLEncoding.EncodeToString(data)
 
 	plainText := fmt.Sprintf("%s.%s", encodedData, expiry.Format(time.RFC3339Nano))
-	ciphertext, err := aes.EncryptGCM(g.encryptionKey, []byte(plainText), v2AAD(g.keyID, kind))
+	ciphertext, err := g.cipher.Encrypt([]byte(plainText), v2AAD(g.keyID, kind))
 	if err != nil {
 		return "", fmt.Errorf("could not generate v2 token: %w", err)
 	}

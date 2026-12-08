@@ -66,7 +66,7 @@ type Config struct {
 	// (sensitive headers such as Authorization and Cookie are always excluded).
 	ExcludeHeaders []string
 	// TrustedProxies restricts which immediate peer CIDRs are trusted for Forwarded,
-	// X-Forwarded-Host, X-Forwarded-Proto, X-Real-IP, and X-Forwarded-For headers.
+	// X-Forwarded-Host, X-Forwarded-Proto, and X-Forwarded-For headers.
 	// When empty (and TrustAllProxies is false), forwarding headers are ignored (fail closed).
 	TrustedProxies []netip.Prefix
 	// TrustAllProxies explicitly opts in to trusting proxy forwarding headers from any peer.
@@ -170,8 +170,8 @@ func sanitizeRequestID(raw string) string {
 	}
 	for i := range len(s) {
 		c := s[i]
-		// Reject ASCII control characters (including CR/LF/NUL) and DEL.
-		if c < 0x20 || c == 0x7f {
+		// Allow only printable non-whitespace ASCII bytes (0x21..0x7e).
+		if c < 0x21 || c > 0x7e {
 			return newUUIDv4()
 		}
 	}
@@ -430,6 +430,12 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 		networkProtocolVersion = protoVersion
 	}
 
+	var urlPath, urlQuery string
+	if r.URL != nil {
+		urlPath = r.URL.Path
+		urlQuery = r.URL.RawQuery
+	}
+
 	requestAttrs := make([]slog.Attr, 0, 16)
 	if host != "" {
 		requestAttrs = append(requestAttrs, slog.String("server.address", host))
@@ -441,7 +447,7 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 		slog.String("network.protocol.name", networkProtocol),
 		slog.String("network.protocol.version", networkProtocolVersion),
 		slog.String("http.request.method", r.Method),
-		slog.String("url.path", r.URL.Path),
+		slog.String("url.path", urlPath),
 		slog.String("url.scheme", scheme),
 	)
 	if r.ContentLength >= 0 {
@@ -456,8 +462,8 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 	if clientPort != -1 {
 		requestAttrs = append(requestAttrs, slog.Int("client.port", clientPort))
 	}
-	if opts.includeQuery && r.URL.RawQuery != "" {
-		requestAttrs = append(requestAttrs, slog.String("url.query", r.URL.RawQuery))
+	if opts.includeQuery && urlQuery != "" {
+		requestAttrs = append(requestAttrs, slog.String("url.query", urlQuery))
 	}
 
 	peer, peerPort := splitHostPort(peerAddr)
@@ -530,11 +536,11 @@ func splitHostPort(hostport string) (host string, port int) {
 	return h, int(p)
 }
 
-// firstHostPort returns the host and port from the first non-empty source.
+// firstHostPort returns the host and port from the first source with a non-empty host.
 func firstHostPort(source ...string) (host string, port int) {
 	for _, hostport := range source {
 		host, port = splitHostPort(hostport)
-		if host != "" || port > 0 {
+		if host != "" {
 			break
 		}
 	}

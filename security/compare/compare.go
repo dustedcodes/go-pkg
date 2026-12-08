@@ -3,21 +3,14 @@ package compare
 
 import "crypto/subtle"
 
-// Hashes validates two byte slices in constant time to prevent timing attacks.
-// Note: Two empty/nil slices are considered equal (matching crypto/subtle.ConstantTimeCompare).
-// Use NonEmptyBytes when empty inputs must fail closed.
-func Hashes(hash1, hash2 []byte) bool {
-	return subtle.ConstantTimeCompare(hash1, hash2) == 1
-}
-
 // Bytes compares two byte slices in constant time.
-// Two empty/nil slices are considered equal; use NonEmptyBytes to reject empty inputs.
+// Two empty/nil slices are considered equal; use NonEmptyBytes to fail closed on empty inputs.
 func Bytes(a, b []byte) bool {
 	return subtle.ConstantTimeCompare(a, b) == 1
 }
 
 // Strings compares two strings in constant time.
-// Two empty strings are considered equal; use NonEmptyStrings to reject empty inputs.
+// Two empty strings are considered equal; use NonEmptyStrings to fail closed on empty inputs.
 func Strings(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }

@@ -20,37 +20,37 @@ go get github.com/dustedcodes/go-pkg
 ### `config`
 
 Configuration helpers for loading and parsing environment variables:
-- `config/dotenv` — Load `.env` files into environment variables (`Load`, `LoadOptional`, `Parse`; supports comments, UTF-8 BOM, quoted values, `export`, CRLF, last-key-wins for duplicates, and preserves pre-existing environment variables).
-- `config/env` — Typed, non-panicking environment variable getters (`GetOrDefault`, `GetNonEmptyOrDefault`, `Require`, `GetBool`, `GetInt`, `GetInt64`, `GetFloat64`, `GetDuration`, `GetSlice`, `GetPrefixes`).
+- `config/dotenv` — Load `.env` files into environment variables (`Load`, `LoadOptional`, `Parse`; supports comments, UTF-8 BOM, quoted values, `export`, CRLF, NUL-byte rejection, last-key-wins for duplicates, and preserves pre-existing environment variables).
+- `config/env` — Typed, non-panicking environment variable getters (`GetOrDefault`, `GetNonEmptyOrDefault`, `Require`, `GetBool`, `GetInt`, `GetInt64`, `GetFloat64`, `GetDuration`, `GetSlice`, `GetPrefixes`) with `ErrNotSet` and `ErrInvalidValue` sentinels.
 - `config/parse` — Whitespace-trimming, fault-tolerant typed string parsers (`Bool`, `Int`, `Int64`, `Float64`, `Duration`).
 
 ### `encoding`
 
 Compact integer encoding schemes:
-- `encoding/base36` — Base36 encoding and decoding (`EncodeToString`, `Decode`, `EncodeInt64`/`DecodeInt64`, `EncodeUint64`/`DecodeUint64`).
-- `encoding/base62` — Base62 encoding and decoding (`EncodeToString`, `Decode`, `EncodeInt64`/`DecodeInt64`, `EncodeUint64`/`DecodeUint64`).
+- `encoding/base36` — Base36 encoding and decoding (`Encode`, `Decode`, `EncodeInt64`/`DecodeInt64`, `EncodeUint64`/`DecodeUint64`).
+- `encoding/base62` — Base62 encoding and decoding (`Encode`, `Decode`, `EncodeInt64`/`DecodeInt64`, `EncodeUint64`/`DecodeUint64`).
 
 ### `http`
 
 Utilities and middleware built on top of `net/http`:
 - `http/atom`, `http/rss`, `http/sitemap` — Feed and XML sitemap generators.
 - `http/htmlview` — Buffered HTML template view rendering helpers with optional dev hot reload (`New` with `template.FuncMap` & error returns, `Render`, `WriteView`).
-- `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`), SHA-256 cache buster, `ETag`/conditional requests, race-free `CSSPath`/`JSPath`/`CSSBundle`/`JSBundle` accessors, and static file server confined with `os.OpenInRoot` (`New`, `NewFS`).
+- `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`), SHA-256 cache buster, `ETag`/conditional requests, race-free `CSSPath`/`JSPath`/`CSSBundle`/`JSBundle` accessors, and static file server confined with `os.OpenRoot`/`os.OpenInRoot` (`New`, `NewFS`, `Options.ExtraMIMETypes`).
 - `http/middleware/firewall` — Request size limiting (`LimitRequestSize`), fail-closed CIDR allowlisting (`RestrictByPrefix`), and fail-closed `Host` allowlisting (`AllowHosts`).
 - `http/middleware/headers` — Security headers middleware (`Security`, `DefaultSecurityOptions`, `SecurityWithOptions`, and header/HSTS duration constants, including CSP, CSP-Report-Only, Permissions-Policy, COOP, and CORP).
 - `http/middleware/healthz` — Liveness & readiness probe middleware (`LivenessProbe`, `Probe`) with `Cache-Control: no-store`.
 - `http/middleware/mware` — Middleware chain composition (`Bind`, `Middleware` type alias).
 - `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`GetRealIPFromTrusted`, `ForwardedHeadersFromTrusted`, `ParseTrustedProxies`, `PeerAddr`, `IsTrustedPeer`, `IsTrustedRequest`, `IsHTTPS`, `ClientIPFromXFF`).
 - `http/middleware/recoverer` — Panic recovery middleware (`HandlePanics` with direct `PanicHandler` and captured stack trace; properly re-panics `http.ErrAbortHandler`).
-- `http/middleware/redirect` — Safe case-insensitive HTTPS enforcement (`ForceHTTPSFromTrusted`), canonical host redirects (`HostsFromTrusted`), and relative `TrailingSlash` normalization.
+- `http/middleware/redirect` — Safe case-insensitive HTTPS enforcement (`ForceHTTPSFromTrusted`), validated canonical host redirects (`HostsFromTrusted`), and relative `TrailingSlash` normalization.
 - `http/route` — Lightweight path routing helper (`ShiftPath`).
-- `http/webfile` — Content-sniffed MIME detection and streaming SHA-256/HMAC-SHA256 hashing for any `io.ReadSeeker` (`DetectMimeType`, `SHA256`, `HMACSHA256`).
+- `http/webfile` — Content-sniffed `Content-Type` detection and streaming SHA-256/HMAC-SHA256 hashing for any `io.ReadSeeker` (`DetectContentType`, `SHA256`, `HMACSHA256`).
 
 ### `logging`
 
 A collection of `log/slog` helpers, a Kubernetes/OpenTelemetry-ready `logfmt` handler, context helpers, and HTTP request logging middleware.
 
-#### `logging/handlers/logfmt`
+#### `logging/handler/logfmt`
 
 `logfmt` provides a `log/slog` handler backed by Go's standard `slog.TextHandler` tailored for Kubernetes pod logs scraped by an OpenTelemetry Collector into ClickHouse:
 - Writes clean `logfmt` to `os.Stdout` by default with UTC `RFC3339Nano` timestamps
@@ -64,7 +64,7 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/dustedcodes/go-pkg/logging/handlers/logfmt"
+	"github.com/dustedcodes/go-pkg/logging/handler/logfmt"
 )
 
 func main() {
@@ -80,7 +80,7 @@ func main() {
 }
 ```
 
-#### `logging/middlewares/httplogger`
+#### `logging/middleware/httplogger`
 
 `httplogger` provides a generic HTTP middleware that creates a request-scoped logger and logs completed HTTP requests with attributes based on [OpenTelemetry HTTP Server Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server).
 
@@ -89,14 +89,14 @@ It handles:
 - Completed request logging enabled by default (`DisableRequestLogging: true` to disable) with `http.response.status_code`, `http.response.body.size`, and `http.server.request.duration`, plus optional `Skip` filter and `WriteRequestIDHeader`
 - Context-aware log levels based on response status (`5xx` -> `ERROR`, `4xx` -> `WARN`, others -> `INFO`)
 - Optional explicit trace attribute attachment (`AddTrace`) or automatic trace extraction via `logfmt.Handler`
-- `Forwarded` header parsing (RFC 7239) and right-to-left `X-Forwarded-For` walking against `TrustedProxies` (fails closed when `TrustedProxies` is empty unless `TrustAllProxies: true`)
+- Strict RFC 7239 `Forwarded` header parsing and right-to-left `X-Forwarded-For` walking against `TrustedProxies` (fails closed when `TrustedProxies` is empty unless `TrustAllProxies: true`)
 - Safe opt-in logging defaults: query strings (`IncludeQuery: true`) and arbitrary request headers (`IncludeHeaders`) are omitted by default, and sensitive headers (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`) are always excluded
 
 ```go
 import (
 	"net/http"
 
-	"github.com/dustedcodes/go-pkg/logging/middlewares/httplogger"
+	"github.com/dustedcodes/go-pkg/logging/middleware/httplogger"
 	"github.com/dustedcodes/go-pkg/logging/slogctx"
 )
 
@@ -147,7 +147,7 @@ Cryptographic and authentication helpers:
 - `security/pkcs7` — PKCS#7 padding and constant-time unpadding.
 - `security/pwd` — Password hashing (defaults to **Argon2id** with configurable `Argon2Params` and automatic upgrade detection for legacy PBKDF2 hashes) and rune-aware password policy validation.
 - `security/rng` — Cryptographically secure random byte, hex, Base64URL, and uniform integer generation (`Bytes`, `Hex`, `Base64URL`, `Int`).
-- `security/sig` — HMAC signing and constant-time verification (`crypto/hmac`).
+- `security/sig` — HMAC signing and constant-time verification via `Signer` (`New`, `NewSHA256`, `Sign`, `SignHex`, `SignReader`, `Verify`, `VerifyHex`).
 - `security/token` — Authenticated, encrypted, expiring tokens (`NewGCMGenerator` / `NewGCMValidator` for versioned `v2` AES-GCM tokens with zero-downtime key rotation and optional legacy `v1` migration via `LegacyKeys`).
 
 ```go
@@ -187,8 +187,8 @@ go test -fuzz=FuzzDecryptGCM -fuzztime=10s ./security/aes
 go test -fuzz=FuzzValidate -fuzztime=10s ./security/token
 go test -fuzz=FuzzDecode -fuzztime=10s ./encoding/base62
 go test -fuzz=FuzzProxyParsers -fuzztime=10s ./http/middleware/proxy
-go test -fuzz=FuzzParseForwarded -fuzztime=10s ./logging/middlewares/httplogger
-go test -fuzz=FuzzParseLevel -fuzztime=10s ./logging/handlers/logfmt
+go test -fuzz=FuzzParseForwarded -fuzztime=10s ./logging/middleware/httplogger
+go test -fuzz=FuzzParseLevel -fuzztime=10s ./logging/handler/logfmt
 go test -fuzz=FuzzParseEnv -fuzztime=10s ./config/dotenv
 ```
 

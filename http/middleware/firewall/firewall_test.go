@@ -25,7 +25,7 @@ func TestRestrictByPrefix_IPv4IPv6CIDRAndFailClosed(t *testing.T) {
 
 	mw := RestrictByPrefix([]netip.Prefix{
 		netip.MustParsePrefix("10.0.0.0/8"),
-		netip.MustParsePrefix("127.0.0.1/32"),
+		netip.MustParsePrefix("::ffff:127.0.0.0/104"),
 		netip.MustParsePrefix("fd00::/8"),
 		netip.MustParsePrefix("2001:db8::1/128"),
 	}, nil)(okHandler)
@@ -38,6 +38,7 @@ func TestRestrictByPrefix_IPv4IPv6CIDRAndFailClosed(t *testing.T) {
 		{"127.0.0.1:12345", http.StatusOK},
 		{"[::ffff:127.0.0.1]:12345", http.StatusOK},
 		{"[fd12::1]:443", http.StatusOK},
+		{"[fd12::1]", http.StatusOK},
 		{"[2001:db8::1]:443", http.StatusOK},
 		{"2001:db8::1", http.StatusOK},
 		{"198.51.100.1:1234", http.StatusForbidden},

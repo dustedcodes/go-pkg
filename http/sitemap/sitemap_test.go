@@ -1,6 +1,7 @@
 package sitemap
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -11,10 +12,10 @@ func TestURLSet_ToXML(t *testing.T) {
 		NewURL("https://example.com/").
 			SetLastMod(time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)).
 			SetChangeFreq("daily").
-			SetPriority("1.0"),
+			SetPriority(1.0),
 	)
 
-	data, err := urlSet.ToXML(false, true)
+	data, err := urlSet.ToXML(XMLOptions{})
 	if err != nil {
 		t.Fatalf("ToXML failed: %v", err)
 	}
@@ -35,21 +36,29 @@ func TestURLSet_ToXML(t *testing.T) {
 	}
 }
 
-func TestURLSet_DefaultsZeroTimeAndPriorityFloat(t *testing.T) {
+func TestURLSet_DefaultsZeroTimeAndPriority(t *testing.T) {
 	u := NewURL("https://example.com/a").
 		SetLastMod(time.Time{}).
 		SetChangeFreq(ChangeFreqWeekly).
-		SetPriorityFloat(1.5)
+		SetPriority(1.5)
 	if u.Priority != "1.0" || u.LastMod != "" {
 		t.Fatalf("unexpected URL fields: %+v", u)
 	}
-	u2 := NewURL("https://example.com/b").SetPriorityFloat(-0.5)
+	u2 := NewURL("https://example.com/b").SetPriority(-0.5)
 	if u2.Priority != "0.0" {
 		t.Fatalf("expected clamped priority 0.0, got %q", u2.Priority)
 	}
+	uNaN := NewURL("https://example.com/nan").SetPriority(0.8).SetPriority(math.NaN())
+	if uNaN.Priority != "" {
+		t.Fatalf("expected empty priority for NaN, got %q", uNaN.Priority)
+	}
+	uInf := NewURL("https://example.com/inf").SetPriority(math.Inf(1))
+	if uInf.Priority != "" {
+		t.Fatalf("expected empty priority for +Inf, got %q", uInf.Priority)
+	}
 
 	// Zero-value URLSet defaults XMLNS automatically.
-	data, err := (&URLSet{URLs: []*URL{u, u2}}).ToXML(false, false)
+	data, err := (&URLSet{URLs: []*URL{u, u2}}).ToXML(XMLOptions{OmitHeader: true})
 	if err != nil {
 		t.Fatalf("ToXML failed: %v", err)
 	}

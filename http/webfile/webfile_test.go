@@ -27,14 +27,14 @@ func (f *failingReadSeeker) Seek(offset int64, whence int) (int64, error) {
 	return f.pos, nil
 }
 
-func TestDetectMimeType_SniffsContentAndResetsCursor(t *testing.T) {
+func TestDetectContentType_SniffsContentAndResetsCursor(t *testing.T) {
 	// Attacker uploads HTML disguised with a .png filename.
 	payload := []byte("<!DOCTYPE html><html><script>alert(1)</script></html>")
 	r := bytes.NewReader(payload)
 
-	got, err := DetectMimeType(r)
+	got, err := DetectContentType(r)
 	if err != nil {
-		t.Fatalf("DetectMimeType failed: %v", err)
+		t.Fatalf("DetectContentType failed: %v", err)
 	}
 	if !strings.HasPrefix(got, "text/html") {
 		t.Fatalf("expected text/html from content sniffing, got %q", got)
@@ -50,13 +50,13 @@ func TestDetectMimeType_SniffsContentAndResetsCursor(t *testing.T) {
 	}
 
 	// Empty file should not fail with io.EOF.
-	if _, err := DetectMimeType(bytes.NewReader(nil)); err != nil {
-		t.Fatalf("DetectMimeType failed on empty file: %v", err)
+	if _, err := DetectContentType(bytes.NewReader(nil)); err != nil {
+		t.Fatalf("DetectContentType failed on empty file: %v", err)
 	}
 
 	// Read error still resets cursor back to 0.
 	fr := &failingReadSeeker{}
-	if _, err := DetectMimeType(fr); err == nil {
+	if _, err := DetectContentType(fr); err == nil {
 		t.Fatal("expected read error")
 	}
 	if fr.pos != 0 {

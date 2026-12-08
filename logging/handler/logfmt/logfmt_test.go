@@ -430,4 +430,68 @@ func TestColorModeEscapesControlCharacters(t *testing.T) {
 	if !strings.Contains(out, `\nline2\x1b[31mred`) {
 		t.Errorf("expected escaped control characters in %q", out)
 	}
+
+	// C1 control character (U+009B / 8-bit CSI) must also be escaped.
+	buf.Reset()
+	logger.Info("c1\u009b31mred")
+	if strings.Contains(buf.String(), "\u009b") {
+		t.Errorf("C1 control character was not escaped: %q", buf.String())
+	}
+}
+
+func TestColorModePreservesUserAttrsAndCleanSpacingAndLevelColors(t *testing.T) {
+	// User attrs named "time", "level", "msg" (both via With and per-record) must not be dropped.
+	var buf bytes.Buffer
+	logger := NewLogger(&Options{
+		Writer: &buf,
+		Color:  true,
+	}).With(slog.String("msg", "from-with"))
+	logger.Info("primary", slog.String("time", "3ms"), slog.String("level", "gold"))
+	out := buf.String()
+	for _, want := range []string{"primary", "msg=from-with", "time=3ms", "level=gold"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("color output %q missing %q", out, want)
+		}
+	}
+
+	// Dropping msg via ReplaceAttr must not leave double spaces.
+	buf.Reset()
+	dropMsgLogger := NewLogger(&Options{
+		Writer: &buf,
+		Color:  true,
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == slog.MessageKey {
+				return slog.Attr{}
+			}
+			return a
+		},
+	})
+	dropMsgLogger.Info("dropped", slog.String("k", "v"))
+	if strings.Contains(buf.String(), "  \033[90m") {
+		t.Errorf("expected single space before attrs when msg dropped, got %q", buf.String())
+	}
+
+	// Level between DEBUG and INFO (e.g., DEBUG+2 = -2) uses gray, not INFO cyan.
+	if got := colorizeLevel(slog.LevelDebug+2, "DEBUG+2"); !strings.HasPrefix(got, "\033[37m") {
+		t.Errorf("colorizeLevel(DEBUG+2) = %q, want gray (37)", got)
+	}
+	if got := colorizeLevel(slog.LevelInfo, "INFO"); !strings.HasPrefix(got, "\033[36m") {
+		t.Errorf("colorizeLevel(INFO) = %q, want cyan (36)", got)
+	}
+
+	// Empty group named trace_id must not suppress automatic trace_id extraction.
+	traceID, _ := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	spanID, _ := trace.SpanIDFromHex("00f067aa0ba902b7")
+	ctx := trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+	}))
+	buf.Reset()
+	traceLogger := NewLogger(&Options{Writer: &buf}).With(slog.Group("trace_id"))
+	traceLogger.InfoContext(ctx, "hello", slog.Group("span_id"))
+	if !strings.Contains(buf.String(), "trace_id=4bf92f3577b34da6a3ce929d0e0e4736") ||
+		!strings.Contains(buf.String(), "span_id=00f067aa0ba902b7") {
+		t.Errorf("empty groups suppressed trace extraction: %q", buf.String())
+	}
 }

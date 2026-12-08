@@ -38,6 +38,14 @@ type handlerOp struct {
 	attrs []slog.Attr
 }
 
+const maxRetainedBufCap = 16 << 10
+
+type builtinSkipState struct {
+	time  bool
+	level bool
+	msg   bool
+}
+
 // Options configures a logfmt Handler.
 type Options struct {
 	// Writer is the destination for log records. Defaults to os.Stdout.
@@ -72,6 +80,7 @@ type Handler struct {
 	writer       io.Writer
 	buf          *bytes.Buffer
 	mu           *sync.Mutex
+	skip         *builtinSkipState
 	color        bool
 	disableTrace bool
 	hasTraceID   bool
@@ -104,15 +113,17 @@ func NewHandler(opts *Options) *Handler {
 		inner slog.Handler
 		buf   *bytes.Buffer
 		mu    *sync.Mutex
+		skip  *builtinSkipState
 	)
 
 	if opts.Color {
 		buf = &bytes.Buffer{}
 		mu = &sync.Mutex{}
+		skip = &builtinSkipState{}
 		inner = slog.NewTextHandler(buf, &slog.HandlerOptions{
 			Level:       opts.Level,
 			AddSource:   opts.AddSource,
-			ReplaceAttr: suppressDefaults(opts.ReplaceAttr),
+			ReplaceAttr: suppressDefaults(skip, opts.ReplaceAttr),
 		})
 	} else {
 		inner = slog.NewTextHandler(writer, &slog.HandlerOptions{
@@ -132,6 +143,7 @@ func NewHandler(opts *Options) *Handler {
 		writer:       writer,
 		buf:          buf,
 		mu:           mu,
+		skip:         skip,
 		color:        opts.Color,
 		disableTrace: opts.DisableTrace,
 	}
@@ -168,14 +180,24 @@ func (h *Handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		ops = append(ops, handlerOp{attrs: slices.Clone(attrs)})
 	}
 
+	var nextInner slog.Handler
+	if h.color && h.mu != nil {
+		h.mu.Lock()
+		nextInner = h.inner.WithAttrs(attrs)
+		h.mu.Unlock()
+	} else {
+		nextInner = h.inner.WithAttrs(attrs)
+	}
+
 	return &Handler{
-		inner:        h.inner.WithAttrs(attrs),
+		inner:        nextInner,
 		base:         h.base,
 		ops:          ops,
 		replaceAttr:  h.replaceAttr,
 		writer:       h.writer,
 		buf:          h.buf,
 		mu:           h.mu,
+		skip:         h.skip,
 		color:        h.color,
 		disableTrace: h.disableTrace,
 		hasTraceID:   hasTraceID,
@@ -208,6 +230,7 @@ func (h *Handler) WithGroup(name string) slog.Handler {
 		writer:       h.writer,
 		buf:          h.buf,
 		mu:           h.mu,
+		skip:         h.skip,
 		color:        h.color,
 		disableTrace: h.disableTrace,
 		hasTraceID:   h.hasTraceID,
@@ -243,6 +266,9 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 				if !h.hasSpanID {
 					traceAttrs = append(traceAttrs, slog.String("span_id", sc.SpanID().String()))
 				}
+				if h.color && h.mu != nil {
+					h.mu.Lock()
+				}
 				target = h.base.WithAttrs(traceAttrs)
 				for _, op := range h.ops {
 					if op.group != "" {
@@ -250,6 +276,9 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 					} else if len(op.attrs) > 0 {
 						target = target.WithAttrs(op.attrs)
 					}
+				}
+				if h.color && h.mu != nil {
+					h.mu.Unlock()
 				}
 			}
 		}
@@ -272,14 +301,17 @@ func (h *Handler) handleColor(ctx context.Context, target slog.Handler, r slog.R
 		if h.replaceAttr != nil {
 			timeAttr = h.replaceAttr(nil, timeAttr)
 		}
+		timeAttr.Value = timeAttr.Value.Resolve()
 		if !timeAttr.Equal(slog.Attr{}) {
 			var ts string
 			if timeAttr.Value.Kind() == slog.KindTime {
 				ts = timeAttr.Value.Time().UTC().Format(devTimeFormat)
 			} else {
-				ts = timeAttr.Value.String()
+				ts = sanitizeColorText(timeAttr.Value.String())
 			}
-			timestamp = colorize(ansiLightGray, ts)
+			if ts != "" {
+				timestamp = colorize(ansiLightGray, ts)
+			}
 		}
 	}
 
@@ -291,22 +323,30 @@ func (h *Handler) handleColor(ctx context.Context, target slog.Handler, r slog.R
 	}
 	if h.replaceAttr != nil {
 		levelAttr = h.replaceAttr(nil, levelAttr)
+		levelAttr.Value = levelAttr.Value.Resolve()
 		if replaced, ok := levelAttr.Value.Any().(slog.Level); ok {
 			levelVal = replaced
 		}
 	}
 	if !levelAttr.Equal(slog.Attr{}) {
-		levelStr := fmt.Sprintf("%-5s", levelAttr.Value.String())
-		level = colorizeLevel(levelVal, levelStr)
+		levelText := sanitizeColorText(levelAttr.Value.String())
+		if levelText != "" {
+			levelStr := fmt.Sprintf("%-5s", levelText)
+			level = colorizeLevel(levelVal, levelStr)
+		}
 	}
 
 	var msg string
 	msgAttr := slog.String(slog.MessageKey, r.Message)
 	if h.replaceAttr != nil {
 		msgAttr = h.replaceAttr(nil, msgAttr)
+		msgAttr.Value = msgAttr.Value.Resolve()
 	}
 	if !msgAttr.Equal(slog.Attr{}) {
-		msg = colorize(ansiWhite, sanitizeColorMessage(msgAttr.Value.String()))
+		msgText := sanitizeColorText(msgAttr.Value.String())
+		if msgText != "" {
+			msg = colorize(ansiWhite, msgText)
+		}
 	}
 
 	attrText, err := h.formatColorAttrs(ctx, target, r)
@@ -314,28 +354,23 @@ func (h *Handler) handleColor(ctx context.Context, target slog.Handler, r slog.R
 		return err
 	}
 
-	var out strings.Builder
+	parts := make([]string, 0, 4)
 	if timestamp != "" {
-		out.WriteString(timestamp)
-		out.WriteByte(' ')
+		parts = append(parts, timestamp)
 	}
 	if level != "" {
-		out.WriteString(level)
-		out.WriteByte(' ')
+		parts = append(parts, level)
 	}
 	if msg != "" {
-		out.WriteString(msg)
+		parts = append(parts, msg)
 	}
 	if attrText != "" {
-		if out.Len() > 0 {
-			out.WriteByte(' ')
-		}
-		out.WriteString(colorize(ansiDarkGray, attrText))
+		parts = append(parts, colorize(ansiDarkGray, attrText))
 	}
-	out.WriteByte('\n')
+	line := strings.Join(parts, " ") + "\n"
 
 	h.mu.Lock()
-	_, err = io.WriteString(h.writer, out.String())
+	_, err = io.WriteString(h.writer, line)
 	h.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("logfmt: writing record: %w", err)
@@ -345,8 +380,22 @@ func (h *Handler) handleColor(ctx context.Context, target slog.Handler, r slog.R
 
 func (h *Handler) formatColorAttrs(ctx context.Context, target slog.Handler, r slog.Record) (string, error) {
 	h.mu.Lock()
+	if h.skip != nil {
+		h.skip.time = !r.Time.IsZero()
+		h.skip.level = true
+		h.skip.msg = true
+	}
 	defer func() {
-		h.buf.Reset()
+		if h.skip != nil {
+			h.skip.time = false
+			h.skip.level = false
+			h.skip.msg = false
+		}
+		if h.buf.Cap() > maxRetainedBufCap {
+			*h.buf = bytes.Buffer{}
+		} else {
+			h.buf.Reset()
+		}
 		h.mu.Unlock()
 	}()
 
@@ -371,12 +420,26 @@ func formatUTCAttr(next func([]string, slog.Attr) slog.Attr) func([]string, slog
 	}
 }
 
-func suppressDefaults(next func([]string, slog.Attr) slog.Attr) func([]string, slog.Attr) slog.Attr {
+func suppressDefaults(skip *builtinSkipState, next func([]string, slog.Attr) slog.Attr) func([]string, slog.Attr) slog.Attr {
 	return func(groups []string, a slog.Attr) slog.Attr {
-		if len(groups) == 0 && (a.Key == slog.TimeKey ||
-			a.Key == slog.LevelKey ||
-			a.Key == slog.MessageKey) {
-			return slog.Attr{}
+		if len(groups) == 0 && skip != nil {
+			switch a.Key {
+			case slog.TimeKey:
+				if skip.time {
+					skip.time = false
+					return slog.Attr{}
+				}
+			case slog.LevelKey:
+				if skip.level {
+					skip.level = false
+					return slog.Attr{}
+				}
+			case slog.MessageKey:
+				if skip.msg {
+					skip.msg = false
+					return slog.Attr{}
+				}
+			}
 		}
 		if next != nil {
 			return next(groups, a)
@@ -387,10 +450,16 @@ func suppressDefaults(next func([]string, slog.Attr) slog.Attr) func([]string, s
 
 func attrsContainTrace(attrs []slog.Attr) (hasTraceID, hasSpanID bool) {
 	for _, a := range attrs {
-		if a.Key == "" && a.Value.Kind() == slog.KindGroup {
-			t, s := attrsContainTrace(a.Value.Group())
-			hasTraceID = hasTraceID || t
-			hasSpanID = hasSpanID || s
+		if a.Value.Kind() == slog.KindGroup {
+			groupAttrs := a.Value.Group()
+			if len(groupAttrs) == 0 {
+				continue
+			}
+			if a.Key == "" {
+				t, s := attrsContainTrace(groupAttrs)
+				hasTraceID = hasTraceID || t
+				hasSpanID = hasSpanID || s
+			}
 			continue
 		}
 		switch a.Key {
@@ -405,10 +474,16 @@ func attrsContainTrace(attrs []slog.Attr) (hasTraceID, hasSpanID bool) {
 
 func recordHasTrace(r slog.Record) (hasTraceID, hasSpanID bool) {
 	r.Attrs(func(a slog.Attr) bool {
-		if a.Key == "" && a.Value.Kind() == slog.KindGroup {
-			t, s := attrsContainTrace(a.Value.Group())
-			hasTraceID = hasTraceID || t
-			hasSpanID = hasSpanID || s
+		if a.Value.Kind() == slog.KindGroup {
+			groupAttrs := a.Value.Group()
+			if len(groupAttrs) == 0 {
+				return true
+			}
+			if a.Key == "" {
+				t, s := attrsContainTrace(groupAttrs)
+				hasTraceID = hasTraceID || t
+				hasSpanID = hasSpanID || s
+			}
 			return !hasTraceID || !hasSpanID
 		}
 		switch a.Key {
@@ -422,9 +497,9 @@ func recordHasTrace(r slog.Record) (hasTraceID, hasSpanID bool) {
 	return hasTraceID, hasSpanID
 }
 
-func sanitizeColorMessage(s string) string {
-	for i := range len(s) {
-		if s[i] < 0x20 || s[i] == 0x7f {
+func sanitizeColorText(s string) string {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
 			return strconv.Quote(s)
 		}
 	}
@@ -437,9 +512,9 @@ func colorize(code int, v string) string {
 
 func colorizeLevel(level slog.Level, text string) string {
 	switch {
-	case level <= slog.LevelDebug:
+	case level < slog.LevelInfo:
 		return colorize(ansiLightGray, text)
-	case level <= slog.LevelInfo:
+	case level == slog.LevelInfo:
 		return colorize(ansiCyan, text)
 	case level < slog.LevelWarn:
 		return colorize(ansiLightBlue, text)

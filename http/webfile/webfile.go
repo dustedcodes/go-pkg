@@ -12,10 +12,11 @@ import (
 	"net/http"
 )
 
-// DetectMimeType detects the media type of r by sniffing up to the first 512 bytes
-// from the start of the stream (rather than trusting filename extensions), then
-// resets the cursor to the beginning (including best-effort reset on read error).
-func DetectMimeType(r io.ReadSeeker) (string, error) {
+// DetectContentType detects the Content-Type (media type and optional charset) of r using
+// http.DetectContentType by sniffing up to the first 512 bytes from the start of the stream
+// (rather than trusting filename extensions), then resets the cursor to the beginning
+// (including best-effort reset on read error).
+func DetectContentType(r io.ReadSeeker) (string, error) {
 	if r == nil {
 		return "", errors.New("file cannot be nil")
 	}

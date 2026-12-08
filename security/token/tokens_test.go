@@ -33,7 +33,14 @@ func generateLegacyV1Token(tb testing.TB, encKey, sigKey []byte, kind string, da
 	if err != nil {
 		tb.Fatalf("EncryptCBC failed: %v", err)
 	}
-	signature := sig.ComputeSHA256(sigKey, ciphertext)
+	signer, err := sig.NewSHA256(sigKey)
+	if err != nil {
+		tb.Fatalf("sig.NewSHA256 failed: %v", err)
+	}
+	signature, err := signer.Sign(ciphertext)
+	if err != nil {
+		tb.Fatalf("Sign failed: %v", err)
+	}
 	return fmt.Sprintf(
 		"%s.%s",
 		base64.RawURLEncoding.EncodeToString(signature),
@@ -258,10 +265,14 @@ func Test_SentinelErrorsKeyIDValidationAndValidateToken(t *testing.T) {
 		}
 	}
 
-	// Zero-value Generator returns ErrUninitialized rather than panicking.
+	// Zero-value Generator and Validator return ErrUninitialized rather than panicking.
 	var zeroGen Generator
 	if _, err := zeroGen.Generate("session", []byte("x"), time.Minute); !errors.Is(err, ErrUninitialized) {
 		t.Fatalf("zero Generator err = %v, want ErrUninitialized", err)
+	}
+	var zeroVal Validator
+	if _, err := zeroVal.ValidateToken("session", "v2.k1.abc"); !errors.Is(err, ErrUninitialized) {
+		t.Fatalf("zero Validator err = %v, want ErrUninitialized", err)
 	}
 
 	genV2, err := NewGCMGenerator("k_2026-01", key)
@@ -293,6 +304,13 @@ func Test_SentinelErrorsKeyIDValidationAndValidateToken(t *testing.T) {
 	}
 	if vt1.Version != 1 || !vt1.IsLegacy || string(vt1.Data) != "v1-data" {
 		t.Fatalf("unexpected v1 ValidatedToken: %+v", vt1)
+	}
+
+	// CR/LF injection inside Base64 payload must be rejected to prevent token malleability.
+	for _, injected := range []string{tok + "\n", tok + "\r\n", tok[:10] + "\n" + tok[10:]} {
+		if _, crlfErr := v.ValidateToken("session", injected); !errors.Is(crlfErr, ErrInvalidToken) {
+			t.Errorf("CR/LF injected token %q err = %v, want ErrInvalidToken", injected, crlfErr)
+		}
 	}
 
 	// Non-positive TTL rejected with ErrInvalidTTL.

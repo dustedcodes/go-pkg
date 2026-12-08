@@ -30,7 +30,7 @@ func TestLoad_ParsesCommentsQuotesCRLFAndPreservesExisting(t *testing.T) {
 		}
 	})
 
-	if err := Load(envPath, false); err != nil {
+	if err := Load(envPath); err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
 
@@ -50,15 +50,15 @@ func TestLoad_ParsesCommentsQuotesCRLFAndPreservesExisting(t *testing.T) {
 
 func TestLoad_OptionalMissingFile(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "does-not-exist.env")
-	if err := Load(missing, true); err != nil {
+	if err := LoadOptional(missing); err != nil {
 		t.Fatalf("expected nil for optional missing file, got: %v", err)
 	}
-	if err := Load(missing, false); err == nil {
+	if err := Load(missing); err == nil {
 		t.Fatal("expected error for required missing file")
 	}
 }
 
-func TestLoad_MalformedLineDoesNotLeakValue(t *testing.T) {
+func TestLoad_MalformedLineAndNULBytesDoNotLeakValue(t *testing.T) {
 	dir := t.TempDir()
 	envPath := filepath.Join(dir, ".env")
 	secret := "SUPER_SECRET_WITHOUT_EQUALS"
@@ -66,12 +66,21 @@ func TestLoad_MalformedLineDoesNotLeakValue(t *testing.T) {
 		t.Fatalf("failed to write .env: %v", err)
 	}
 
-	err := Load(envPath, false)
+	err := Load(envPath)
 	if err == nil {
 		t.Fatal("expected parse error")
 	}
 	if strings.Contains(err.Error(), secret) {
 		t.Errorf("error message leaked line content: %v", err)
+	}
+
+	if _, parseErr := Parse(strings.NewReader("BAD\x00KEY=val\n")); parseErr == nil {
+		t.Error("expected error for NUL byte in key")
+	}
+	if _, parseErr := Parse(strings.NewReader("GOOD_KEY=secret\x00value\n")); parseErr == nil {
+		t.Error("expected error for NUL byte in value")
+	} else if strings.Contains(parseErr.Error(), "secret") {
+		t.Errorf("NUL byte error leaked value: %v", parseErr)
 	}
 }
 

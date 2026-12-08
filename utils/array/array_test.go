@@ -25,3 +25,16 @@ func Test_ContainsOtherThan(t *testing.T) {
 		assert.Equal(t, testCase.Expected, actual)
 	}
 }
+
+func Test_Prepend(t *testing.T) {
+	orig := []int{3, 4}
+	got := Prepend(orig, 1, 2)
+	want := []int{1, 2, 3, 4}
+	if len(got) != len(want) {
+		t.Fatalf("Prepend len = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		assert.Equal(t, want[i], got[i])
+	}
+	assert.Equal(t, 3, orig[0])
+}

@@ -42,7 +42,7 @@ func Test_AtomFeed(t *testing.T) {
 				pubTime).
 				SetContent(NewText("Entry 2 Content")))
 
-	bytes, err := feed.ToXML(true, true)
+	bytes, err := feed.ToXML(XMLOptions{Indent: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func Test_AtomFeed_ZeroDefaults(t *testing.T) {
 		t.Errorf("expected empty Published for zero time, got %q", entry.Published)
 	}
 
-	data, err := (&Feed{ID: "id", Title: NewText("Feed")}).ToXML(false, false)
+	data, err := (&Feed{ID: "id", Title: NewText("Feed")}).ToXML(XMLOptions{OmitHeader: true})
 	if err != nil {
 		t.Fatalf("ToXML failed: %v", err)
 	}

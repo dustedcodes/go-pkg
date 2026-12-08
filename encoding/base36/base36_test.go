@@ -27,7 +27,7 @@ func Test_EncodeToString(t *testing.T) {
 		{-1000, "-RS"},
 	}
 	for _, tt := range tests {
-		areEqual(t, tt.want, EncodeToString(tt.num))
+		areEqual(t, tt.want, Encode(tt.num))
 	}
 }
 
@@ -56,6 +56,7 @@ func Test_Decode(t *testing.T) {
 		want  error
 	}{
 		{"", ErrEmptyInput},
+		{"+10", ErrInvalidInput},
 		{"!", ErrInvalidInput},
 		{"s3cr3t!value", ErrInvalidInput},
 		{"٢", ErrInvalidInput},

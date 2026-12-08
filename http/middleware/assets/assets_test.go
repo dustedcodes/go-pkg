@@ -86,7 +86,7 @@ func TestAssets_ValidationMethodsAndOptions(t *testing.T) {
 	}
 
 	fsys := fstest.MapFS{
-		"a.js":                           &fstest.MapFile{Data: []byte("const a = 1")},
+		"a.js":                           &fstest.MapFile{Data: []byte("const a = 1 // trailing comment without newline")},
 		"b.js":                           &fstest.MapFile{Data: []byte("(function(){ console.log(a) })()")},
 		"doc.pdf":                        &fstest.MapFile{Data: []byte("%PDF-1.4")},
 		"font.ttf":                       &fstest.MapFile{Data: []byte{0x00, 0x01}},
@@ -97,7 +97,7 @@ func TestAssets_ValidationMethodsAndOptions(t *testing.T) {
 	}
 	mw, err := NewFS(fsys, Options{
 		CacheControl:   "public, max-age=3600",
-		ExtraMimeTypes: map[string]string{".pdf": "application/pdf"},
+		ExtraMIMETypes: map[string]string{".pdf": "application/pdf"},
 	})
 	if err != nil {
 		t.Fatalf("NewFS failed: %v", err)
@@ -107,11 +107,21 @@ func TestAssets_ValidationMethodsAndOptions(t *testing.T) {
 	})
 	handler := mw.ServeFiles(notFound)
 
-	// POST to JS bundle must be rejected with 405.
+	// POST to JS bundle and static file must both be rejected with 405.
 	recPost := httptest.NewRecorder()
 	handler.ServeHTTP(recPost, httptest.NewRequest(http.MethodPost, mw.JSPath(), nil))
 	if recPost.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST bundle status = %d, want 405", recPost.Code)
+	}
+	recPostStatic := httptest.NewRecorder()
+	handler.ServeHTTP(recPostStatic, httptest.NewRequest(http.MethodPost, "/doc.pdf", nil))
+	if recPostStatic.Code != http.StatusMethodNotAllowed || recPostStatic.Header().Get("Allow") != "GET, HEAD" {
+		t.Fatalf("POST static status = %d Allow=%q, want 405 GET, HEAD", recPostStatic.Code, recPostStatic.Header().Get("Allow"))
+	}
+
+	// Trailing line comment in a.js must not swallow the separator before b.js.
+	if js := string(mw.JSBundle().Contents); !strings.Contains(js, "console.log(a)") {
+		t.Fatalf("bundled JS lost second file after trailing comment: %q", js)
 	}
 
 	// HEAD to JS bundle returns 200 with empty body and ETag.
@@ -207,5 +217,31 @@ func TestAssets_FSAndEmptyJSBundle(t *testing.T) {
 	handler.ServeHTTP(recMiss, httptest.NewRequest(http.MethodGet, "/missing", nil))
 	if recMiss.Code != http.StatusNotFound {
 		t.Fatalf("missing path status = %d, want 404", recMiss.Code)
+	}
+}
+
+func TestAssets_RejectsSymlinkEscapeAndHandlesZeroValueMiddleware(t *testing.T) {
+	// Zero-value Middleware.ServeFiles must pass through safely without panicking.
+	var zeroMW Middleware
+	recZero := httptest.NewRecorder()
+	zeroMW.ServeFiles(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	})).ServeHTTP(recZero, httptest.NewRequest(http.MethodGet, "/anything", nil))
+	if recZero.Code != http.StatusTeapot {
+		t.Fatalf("zero-value Middleware status = %d, want 418", recZero.Code)
+	}
+
+	// Symlink escaping dirPath for .css/.js bundling must fail closed.
+	outside := t.TempDir()
+	secretFile := filepath.Join(outside, "secret.css")
+	if err := os.WriteFile(secretFile, []byte("body { color: red; }"), 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	assetDir := t.TempDir()
+	if err := os.Symlink(secretFile, filepath.Join(assetDir, "escape.css")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := New(assetDir, Options{}); err == nil {
+		t.Fatal("expected New to reject CSS symlink escaping asset directory")
 	}
 }

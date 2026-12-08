@@ -44,10 +44,16 @@ func parseEnv(data []byte, source string) ([]envEntry, error) {
 		if key == "" {
 			return nil, fmt.Errorf("cannot parse .env %s at line %d: empty key", source, lineNum)
 		}
+		if strings.IndexByte(key, 0) >= 0 {
+			return nil, fmt.Errorf("cannot parse .env %s at line %d: key contains NUL byte", source, lineNum)
+		}
 
 		val = strings.TrimSpace(val)
 		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
 			val = val[1 : len(val)-1]
+		}
+		if strings.IndexByte(val, 0) >= 0 {
+			return nil, fmt.Errorf("cannot parse .env %s at line %d: value contains NUL byte", source, lineNum)
 		}
 
 		// Later definitions of the same key within the same file override earlier ones.
@@ -85,7 +91,7 @@ func Parse(r io.Reader) (map[string]string, error) {
 // LoadOptional loads key=value pairs from filePath if the file exists, returning nil
 // when the file does not exist. Pre-existing process environment variables are not overwritten.
 func LoadOptional(filePath string) error {
-	return Load(filePath, true)
+	return load(filePath, true)
 }
 
 // Load reads key=value pairs from filePath and sets them as environment variables
@@ -93,8 +99,13 @@ func LoadOptional(filePath string) error {
 // duplicate keys within the same file take the last value.
 // Blank lines and lines starting with '#' are ignored, leading UTF-8 BOMs and optional
 // "export" prefixes are stripped, and surrounding single or double quotes on values are stripped.
-// If optional is true and the file does not exist, Load returns nil.
-func Load(filePath string, optional bool) error {
+// Returns an error if filePath does not exist or cannot be parsed. Use LoadOptional if a
+// missing file should be ignored.
+func Load(filePath string) error {
+	return load(filePath, false)
+}
+
+func load(filePath string, optional bool) error {
 	//nolint:gosec // filePath is intentionally provided by the caller to load a .env file.
 	data, err := os.ReadFile(filePath)
 	if err != nil {

@@ -25,12 +25,12 @@ func Test_EncodeAndDecode(t *testing.T) {
 		{64, "12"},
 		{1000, "G8"},
 		{-1000, "-G8"},
-		{math.MaxInt, EncodeToString(math.MaxInt)},
-		{math.MinInt, EncodeToString(math.MinInt)},
+		{math.MaxInt, Encode(math.MaxInt)},
+		{math.MinInt, Encode(math.MinInt)},
 	}
 
 	for _, tt := range tests {
-		enc := EncodeToString(tt.num)
+		enc := Encode(tt.num)
 		areEqual(t, tt.want, enc)
 
 		dec, err := Decode(enc)
@@ -62,7 +62,7 @@ func FuzzDecode(f *testing.F) {
 		if err != nil {
 			return
 		}
-		enc := EncodeToString(v)
+		enc := Encode(v)
 		v2, err := Decode(enc)
 		if err != nil || v2 != v {
 			t.Fatalf("round-trip failed: %q -> %d -> %q -> %d (err=%v)", s, v, enc, v2, err)

@@ -47,7 +47,7 @@ func Test_KeysByValue(t *testing.T) {
 	}
 }
 
-func Test_KeysByValueOrderedAndDescending(t *testing.T) {
+func Test_KeysByValueTieBreakAndDescending(t *testing.T) {
 	m := map[string]Foo{
 		"charlie": {Value: 2},
 		"alpha":   {Value: 2},
@@ -56,11 +56,11 @@ func Test_KeysByValueOrderedAndDescending(t *testing.T) {
 		"echo":    {Value: 3},
 	}
 
-	asc := KeysByValueOrdered(m, func(foo Foo) int { return foo.Value })
+	asc := KeysByValue(m, func(foo Foo) int { return foo.Value })
 	wantAsc := []string{"delta", "alpha", "bravo", "charlie", "echo"}
 	for i, item := range wantAsc {
 		if asc[i] != item {
-			t.Fatalf("KeysByValueOrdered = %v, want %v", asc, wantAsc)
+			t.Fatalf("KeysByValue = %v, want %v", asc, wantAsc)
 		}
 	}
 

@@ -45,9 +45,9 @@ type Options struct {
 	DevMode bool
 	// Logger receives asset indexing and reload messages when non-nil.
 	Logger *slog.Logger
-	// ExtraMimeTypes registers additional lowercase file extensions (e.g., ".pdf": "application/pdf")
+	// ExtraMIMETypes registers additional lowercase file extensions (e.g., ".pdf": "application/pdf")
 	// to be indexed and served as static files.
-	ExtraMimeTypes map[string]string
+	ExtraMIMETypes map[string]string
 }
 
 // Middleware serves bundled CSS/JS and static files from a directory or an fs.FS.
@@ -57,7 +57,7 @@ type Middleware struct {
 	css            *Bundle
 	js             *Bundle
 	files          map[string]staticFile
-	extraMimeTypes map[string]string
+	extraMIMETypes map[string]string
 	dirPath        string
 	fsys           fs.FS
 	cacheDirective string
@@ -85,7 +85,7 @@ func New(dirPath string, opts Options) (*Middleware, error) {
 		css:            &Bundle{},
 		js:             &Bundle{},
 		files:          map[string]staticFile{},
-		extraMimeTypes: normalizeExtraMimeTypes(opts.ExtraMimeTypes),
+		extraMIMETypes: normalizeExtraMIMETypes(opts.ExtraMIMETypes),
 		dirPath:        cleaned,
 		cacheDirective: opts.CacheControl,
 		devMode:        opts.DevMode,
@@ -106,7 +106,7 @@ func NewFS(fsys fs.FS, opts Options) (*Middleware, error) {
 		css:            &Bundle{},
 		js:             &Bundle{},
 		files:          map[string]staticFile{},
-		extraMimeTypes: normalizeExtraMimeTypes(opts.ExtraMimeTypes),
+		extraMIMETypes: normalizeExtraMIMETypes(opts.ExtraMIMETypes),
 		fsys:           fsys,
 		cacheDirective: opts.CacheControl,
 		devMode:        opts.DevMode,
@@ -118,7 +118,7 @@ func NewFS(fsys fs.FS, opts Options) (*Middleware, error) {
 	return m, nil
 }
 
-func normalizeExtraMimeTypes(extra map[string]string) map[string]string {
+func normalizeExtraMIMETypes(extra map[string]string) map[string]string {
 	if len(extra) == 0 {
 		return nil
 	}
@@ -211,13 +211,13 @@ func (m *Middleware) ServeFiles(next http.Handler) http.Handler {
 			m.mu.RUnlock()
 
 			// CSS bundle request:
-			if cssBundle.VirtualFileName != "" && path == cssBundle.VirtualFileName {
+			if cssBundle != nil && cssBundle.VirtualFileName != "" && path == cssBundle.VirtualFileName {
 				m.serveBundle(w, r, cssBundle, "text/css; charset=utf-8")
 				return
 			}
 
 			// JS bundle request:
-			if jsBundle.VirtualFileName != "" && path == jsBundle.VirtualFileName {
+			if jsBundle != nil && jsBundle.VirtualFileName != "" && path == jsBundle.VirtualFileName {
 				m.serveBundle(w, r, jsBundle, "text/javascript; charset=utf-8")
 				return
 			}
@@ -250,6 +250,11 @@ func (m *Middleware) serveBundle(w http.ResponseWriter, r *http.Request, bundle 
 }
 
 func (m *Middleware) serveStaticFile(w http.ResponseWriter, r *http.Request, asset staticFile) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		return
+	}
 	if m.fsys != nil {
 		m.serveStaticFromFS(w, r, asset)
 		return
@@ -315,7 +320,7 @@ func (m *Middleware) serveStaticFromFS(w http.ResponseWriter, r *http.Request, a
 }
 
 func (m *Middleware) resolveStaticContentType(ext string) (string, bool) {
-	if ct, ok := m.extraMimeTypes[ext]; ok {
+	if ct, ok := m.extraMIMETypes[ext]; ok {
 		return ct, true
 	}
 	return staticContentType(ext)
@@ -406,7 +411,7 @@ func (m *Middleware) initAssets() error {
 			}
 			logInfo("Bundling and minifying JS", relPath)
 			jsBuilder.Write(content)
-			jsBuilder.WriteString(";\n\n")
+			jsBuilder.WriteString("\n;\n\n")
 		default:
 			logInfo("Skipping unsupported file extension", relPath)
 		}
@@ -436,6 +441,14 @@ func (m *Middleware) initAssets() error {
 			})
 		})
 	} else {
+		root, openErr := os.OpenRoot(m.dirPath)
+		if openErr != nil {
+			return fmt.Errorf("error opening asset root %q: %w", m.dirPath, openErr)
+		}
+		defer func() {
+			//nolint:errcheck,gosec // Closing read-only asset root directory after indexing.
+			_ = root.Close()
+		}()
 		err = filepath.WalkDir(m.dirPath, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
@@ -457,8 +470,15 @@ func (m *Middleware) initAssets() error {
 				return fmt.Errorf("error computing relative path for %q: %w", path, relErr)
 			}
 			return handleEntry(rel, func() ([]byte, error) {
-				//nolint:gosec // path is discovered by walking the configured asset root directory.
-				return os.ReadFile(path)
+				f, fErr := root.Open(rel)
+				if fErr != nil {
+					return nil, fErr
+				}
+				defer func() {
+					//nolint:errcheck,gosec // Closing read-only asset file after bundling.
+					_ = f.Close()
+				}()
+				return io.ReadAll(f)
 			})
 		})
 	}

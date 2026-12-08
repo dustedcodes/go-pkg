@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
-	"github.com/dustedcodes/go-pkg/logging/handlers/logfmt"
+	"github.com/dustedcodes/go-pkg/logging/handler/logfmt"
 	"github.com/dustedcodes/go-pkg/logging/slogctx"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -459,10 +459,25 @@ func TestNewUUIDv4AndSanitizeRequestID(t *testing.T) {
 	if got := sanitizeRequestID("  req-123  "); got != "req-123" {
 		t.Errorf("sanitizeRequestID valid = %q, want %q", got, "req-123")
 	}
-	for _, invalid := range []string{"", "   ", "bad\nid", "bad\x7fid", strings.Repeat("a", maxRequestIDLen+1)} {
+	for _, invalid := range []string{"", "   ", "bad\nid", "bad id", "bad\x7fid", "bad\u009bid", "é", strings.Repeat("a", maxRequestIDLen+1)} {
 		if got := sanitizeRequestID(invalid); !uuidv4Re.MatchString(got) {
 			t.Errorf("sanitizeRequestID(%q) = %q, want generated UUIDv4", invalid, got)
 		}
+	}
+}
+
+func TestRequestAttributes_PortOnlyForwardedHostAndNilURL(t *testing.T) {
+	// Port-only X-Forwarded-Host must fall back to r.Host instead of dropping server.address.
+	host, port := firstHostPort(":8443", "example.com:8080")
+	if host != "example.com" || port != 8080 {
+		t.Fatalf("firstHostPort = (%q, %d), want (example.com, 8080)", host, port)
+	}
+
+	// Nil r.URL must not panic.
+	req := &http.Request{Method: http.MethodGet, Proto: "HTTP/1.1", Host: "example.com"}
+	attrs := requestAttributesWithOptions(req, attrOptions{})
+	if len(attrs) == 0 {
+		t.Fatal("expected non-empty attrs for request with nil URL")
 	}
 }
 

@@ -2,6 +2,7 @@ package aes
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 )
 
@@ -145,5 +146,12 @@ func Test_NewGCM_AndSentinels(t *testing.T) {
 	pt, err := g.Decrypt(ct, []byte("aad"))
 	if err != nil || string(pt) != "hello" {
 		t.Fatalf("GCM.Decrypt = (%q, %v)", pt, err)
+	}
+	var zero GCM
+	if _, err := zero.Encrypt([]byte("a"), nil); !errors.Is(err, ErrUninitialized) {
+		t.Errorf("zero GCM.Encrypt err = %v, want ErrUninitialized", err)
+	}
+	if _, err := zero.Decrypt(ct, nil); !errors.Is(err, ErrUninitialized) {
+		t.Errorf("zero GCM.Decrypt err = %v, want ErrUninitialized", err)
 	}
 }

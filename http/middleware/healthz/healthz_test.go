@@ -56,4 +56,12 @@ func TestProbe_CustomPathReadinessAndNoStore(t *testing.T) {
 	if recFail.Code != http.StatusServiceUnavailable {
 		t.Fatalf("readyz fail: code=%d, want 503", recFail.Code)
 	}
+
+	// Path without leading slash or with whitespace is normalized.
+	normalized := Probe("  health  ", nil)(next)
+	recNorm := httptest.NewRecorder()
+	normalized.ServeHTTP(recNorm, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if recNorm.Code != http.StatusOK || recNorm.Body.String() != "ok" {
+		t.Fatalf("normalized probe: code=%d body=%q", recNorm.Code, recNorm.Body.String())
+	}
 }

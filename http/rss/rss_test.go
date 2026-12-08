@@ -16,7 +16,7 @@ func areEqual[T comparable](t *testing.T, expected, actual T) {
 func Test_ToXML_WithEmptyFeed(t *testing.T) {
 	feed := NewFeed(nil)
 
-	bytes, err := feed.ToXML(false, false)
+	bytes, err := feed.ToXML(XMLOptions{OmitHeader: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func Test_ToXML_WithEmptyFeed(t *testing.T) {
 func Test_ToXML_WithEmptyFeedAndHeader(t *testing.T) {
 	feed := NewFeed(nil)
 
-	bytes, err := feed.ToXML(false, true)
+	bytes, err := feed.ToXML(XMLOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func Test_ToXML_WithEmptyFeedAndHeader(t *testing.T) {
 func Test_ToXML_WithEmptyChannel(t *testing.T) {
 	feed := NewFeed(NewChannel("", "", ""))
 
-	bytes, err := feed.ToXML(false, false)
+	bytes, err := feed.ToXML(XMLOptions{OmitHeader: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func Test_ToXML_WithTwoItemsAndCategories(t *testing.T) {
 				SetGUID("https://example.org/article-b", true).
 				SetDescription("yada yada")))
 
-	bytes, err := feed.ToXML(true, true)
+	bytes, err := feed.ToXML(XMLOptions{Indent: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,12 +102,16 @@ func Test_ToXML_WithTwoItemsAndCategories(t *testing.T) {
 func Test_RSS_DefaultsContactAndZeroTime(t *testing.T) {
 	item := NewItem("Title", "Desc").
 		SetAuthor("", "Alice").
-		SetPubDate(time.Time{}, nil)
+		SetPubDate(time.Time{}).
+		SetEnclosure("https://example.org/file.mp4", 1<<33, "video/mp4")
 	if item.Author != "" || item.PubDate != "" {
 		t.Fatalf("unexpected item fields: author=%q pubDate=%q", item.Author, item.PubDate)
 	}
+	if item.Enclosure == nil || item.Enclosure.Length != 1<<33 || item.Enclosure.MIMEType != "video/mp4" {
+		t.Fatalf("unexpected enclosure: %+v", item.Enclosure)
+	}
 
-	data, err := (&Feed{Channel: NewChannel("T", "L", "D").AddItem(item)}).ToXML(false, false)
+	data, err := (&Feed{Channel: NewChannel("T", "L", "D").AddItem(item)}).ToXML(XMLOptions{OmitHeader: true})
 	if err != nil {
 		t.Fatalf("ToXML failed: %v", err)
 	}

@@ -26,8 +26,8 @@ func classifyParseError(str string, err error) error {
 	return ErrInvalidInput
 }
 
-// EncodeToString encodes an integer into an uppercase Base36 string (0-9, A-Z).
-func EncodeToString(num int) string {
+// Encode encodes an integer into an uppercase Base36 string (0-9, A-Z).
+func Encode(num int) string {
 	return EncodeInt64(int64(num))
 }
 
@@ -44,6 +44,12 @@ func EncodeUint64(num uint64) string {
 // Decode decodes a case-insensitive Base36 string into an integer.
 // It returns ErrEmptyInput, ErrInvalidInput, or ErrOverflow without echoing raw input.
 func Decode(str string) (int, error) {
+	if str == "" {
+		return 0, ErrEmptyInput
+	}
+	if strings.HasPrefix(str, "+") {
+		return 0, ErrInvalidInput
+	}
 	v, err := strconv.ParseInt(str, 36, 0)
 	if err != nil {
 		return 0, classifyParseError(str, err)
@@ -54,6 +60,12 @@ func Decode(str string) (int, error) {
 // DecodeInt64 decodes a case-insensitive Base36 string into a signed 64-bit integer.
 // It returns ErrEmptyInput, ErrInvalidInput, or ErrOverflow without echoing raw input.
 func DecodeInt64(str string) (int64, error) {
+	if str == "" {
+		return 0, ErrEmptyInput
+	}
+	if strings.HasPrefix(str, "+") {
+		return 0, ErrInvalidInput
+	}
 	v, err := strconv.ParseInt(str, 36, 64)
 	if err != nil {
 		return 0, classifyParseError(str, err)

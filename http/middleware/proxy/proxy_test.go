@@ -33,7 +33,7 @@ func TestForwardedHeaders_MultiHeaderSpoofingProtection(t *testing.T) {
 	}
 }
 
-func TestGetRealIP_ValidatesIP(t *testing.T) {
+func TestGetRealIP_ValidatesIPAndDoesNotFallThroughOnMalformedPrimary(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
 	var gotRemoteAddr string
 	h := GetRealIPFromTrusted(trusted, "X-Real-IP", "CF-Connecting-IP")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,14 +41,50 @@ func TestGetRealIP_ValidatesIP(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
+	// Malformed primary header must NOT fall through to lower-priority spoofable header.
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "192.0.2.1:9999"
 	req.Header.Set("X-Real-IP", "not-an-ip")
 	req.Header.Set("CF-Connecting-IP", "2001:db8::1")
-
 	h.ServeHTTP(httptest.NewRecorder(), req)
+	if gotRemoteAddr != "192.0.2.1:9999" {
+		t.Errorf("RemoteAddr = %q, want unchanged peer 192.0.2.1:9999", gotRemoteAddr)
+	}
+
+	// Absent primary header uses secondary header and normalizes host:port/bracketed IPv6.
+	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req2.RemoteAddr = "192.0.2.1:9999"
+	req2.Header.Set("CF-Connecting-IP", "[2001:db8::1]:443")
+	h.ServeHTTP(httptest.NewRecorder(), req2)
 	if gotRemoteAddr != "2001:db8::1" {
 		t.Errorf("RemoteAddr = %q, want 2001:db8::1", gotRemoteAddr)
+	}
+}
+
+func TestForwardedHeaders_MultiHopProxyCountAndSpoofingResistance(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("::ffff:10.0.0.0/104")}
+	var gotRemoteAddr string
+	h := ForwardedHeadersFromTrusted(trusted, 2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRemoteAddr = r.RemoteAddr
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Two trusted proxies in chain: outer proxy 10.0.0.2 -> inner proxy 10.0.0.1.
+	reqTwoHops := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	reqTwoHops.RemoteAddr = "10.0.0.1:443"
+	reqTwoHops.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.50:12345, 10.0.0.2:443")
+	h.ServeHTTP(httptest.NewRecorder(), reqTwoHops)
+	if gotRemoteAddr != "203.0.113.50" {
+		t.Errorf("two-hop RemoteAddr = %q, want 203.0.113.50", gotRemoteAddr)
+	}
+
+	// Only 1 proxy traversed while attacker prepended 6.6.6.6: must NOT skip untrusted 203.0.113.50.
+	reqSpoof := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	reqSpoof.RemoteAddr = "10.0.0.1:443"
+	reqSpoof.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.50")
+	h.ServeHTTP(httptest.NewRecorder(), reqSpoof)
+	if gotRemoteAddr != "203.0.113.50" {
+		t.Errorf("spoofed single-hop RemoteAddr = %q, want 203.0.113.50", gotRemoteAddr)
 	}
 }
 
@@ -166,11 +202,17 @@ func TestSharedTrustHelpers(t *testing.T) {
 		t.Error("untrusted IPv4 should return false")
 	}
 
-	// IsHTTPS honors direct TLS and trusted X-Forwarded-Proto, rejecting spoofed proto.
+	// IsHTTPS honors direct TLS (even with empty Proto) and trusted X-Forwarded-Proto, rejecting spoofed proto.
 	reqTLS := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	reqTLS.Proto = ""
 	reqTLS.TLS = &tls.ConnectionState{}
 	if !IsHTTPS(reqTLS, nil) {
-		t.Error("direct TLS request must be detected as HTTPS")
+		t.Error("direct TLS request must be detected as HTTPS even when Proto is empty")
+	}
+
+	// IsTrustedPeer normalizes IPv4-mapped IPv6 CIDR prefixes.
+	if !IsTrustedPeer("10.1.2.3:443", []netip.Prefix{netip.MustParsePrefix("::ffff:10.0.0.0/104")}) {
+		t.Error("IsTrustedPeer should match IPv4 against ::ffff:10.0.0.0/104 prefix")
 	}
 
 	reqSpoof := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
@@ -195,8 +237,8 @@ func TestSharedTrustHelpers(t *testing.T) {
 		t.Error("trusted proxy with trailing X-Forwarded-Proto: http must return false")
 	}
 
-	// ClientIPFromXFF walks right-to-left skipping trusted proxies.
-	gotIP := ClientIPFromXFF([]string{"1.2.3.4", "203.0.113.42, 10.0.0.2"}, trusted)
+	// ClientIPFromXFF walks right-to-left skipping trusted proxies and normalizes host:port/IPv6.
+	gotIP := ClientIPFromXFF([]string{"1.2.3.4", "203.0.113.42:5555, 10.0.0.2:443"}, trusted)
 	if gotIP != "203.0.113.42" {
 		t.Errorf("ClientIPFromXFF = %q, want 203.0.113.42", gotIP)
 	}

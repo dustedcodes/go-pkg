@@ -3,6 +3,7 @@
 package parse
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -38,11 +39,11 @@ func Int64(val string, def int64) int64 {
 	return i
 }
 
-// Float64 parses a string into a float64 value after trimming whitespace.
-// If the value cannot be parsed then the default will be returned.
+// Float64 parses a string into a finite float64 value after trimming whitespace.
+// NaN, +/-Inf, or unparseable values return the default.
 func Float64(val string, def float64) float64 {
 	f, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
-	if err != nil {
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return def
 	}
 	return f

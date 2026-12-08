@@ -121,6 +121,30 @@ func TestParseForwarded(t *testing.T) {
 				},
 			},
 		},
+		{
+			name:   "malformed - unclosed quote returns nil",
+			header: `for="1.2.3.4, for=203.0.113.9`,
+			want:   nil,
+		},
+		{
+			name:   "malformed - quote flip injection returns nil",
+			header: `for="1.2.3.4, for="203.0.113.9";proto=https`,
+			want:   nil,
+		},
+		{
+			name:   "malformed - stray quote in key returns nil",
+			header: `fo"r=1.2.3.4, for=203.0.113.9`,
+			want:   nil,
+		},
+		{
+			name:   "garbage element without key=value is skipped",
+			header: `garbage, for=203.0.113.9`,
+			want: []ForwardedElement{
+				{
+					For: "203.0.113.9",
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {

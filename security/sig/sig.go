@@ -20,6 +20,8 @@ var (
 	ErrEmptyKey = errors.New("sig: signing key must not be empty")
 	// ErrNilHasher indicates that a nil HashFactory was provided.
 	ErrNilHasher = errors.New("sig: hash factory must not be nil")
+	// ErrNilReader indicates that a nil io.Reader was passed to SignReader.
+	ErrNilReader = errors.New("sig: reader must not be nil")
 	// ErrUninitialized indicates that a nil or zero-value Signer was used without calling New/NewSHA256.
 	ErrUninitialized = errors.New("sig: signer is not initialized")
 )
@@ -55,13 +57,29 @@ func (s *Signer) isReady() bool {
 	return s != nil && s.hasher != nil && len(s.key) > 0
 }
 
+func (s *Signer) compute(msg []byte) []byte {
+	mac := hmac.New(s.hasher, s.key)
+	_, _ = mac.Write(msg)
+	return mac.Sum(nil)
+}
+
 // Sign computes the HMAC signature of msg.
 // Returns ErrUninitialized if s is nil or zero-initialized.
 func (s *Signer) Sign(msg []byte) ([]byte, error) {
 	if !s.isReady() {
 		return nil, ErrUninitialized
 	}
-	return Compute(s.hasher, s.key, msg), nil
+	return s.compute(msg), nil
+}
+
+// SignHex computes the lowercase hex-encoded HMAC signature of msg.
+// Returns ErrUninitialized if s is nil or zero-initialized.
+func (s *Signer) SignHex(msg []byte) (string, error) {
+	mac, err := s.Sign(msg)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(mac), nil
 }
 
 // SignReader streams r into the HMAC and returns the computed signature.
@@ -70,7 +88,7 @@ func (s *Signer) SignReader(r io.Reader) ([]byte, error) {
 		return nil, ErrUninitialized
 	}
 	if r == nil {
-		return nil, errors.New("sig: reader must not be nil")
+		return nil, ErrNilReader
 	}
 	mac := hmac.New(s.hasher, s.key)
 	if _, err := io.Copy(mac, r); err != nil {
@@ -85,7 +103,7 @@ func (s *Signer) Verify(msg, signature []byte) bool {
 	if !s.isReady() {
 		return false
 	}
-	return Validate(s.hasher, s.key, msg, signature)
+	return hmac.Equal(signature, s.compute(msg))
 }
 
 // VerifyHex decodes a hex-encoded signature and verifies it against msg in constant time.
@@ -99,35 +117,4 @@ func (s *Signer) VerifyHex(msg []byte, hexSig string) bool {
 		return false
 	}
 	return s.Verify(msg, rawSig)
-}
-
-// Compute calculates an HMAC signature for a given non-nil hashing function, key, and message.
-//
-// Caution: Compute accepts empty keys per RFC 2104; prefer New or NewSHA256 to reject empty
-// keys at startup and avoid key/msg argument transposition.
-func Compute(hasher HashFactory, key, msg []byte) []byte {
-	mac := hmac.New(hasher, key)
-	if _, err := mac.Write(msg); err != nil {
-		panic(fmt.Errorf("error generating HMAC hash: %w", err))
-	}
-	return mac.Sum(nil)
-}
-
-// Validate verifies an existing HMAC signature in constant time.
-// hasher must be non-nil. Prefer New or NewSHA256 to reject empty keys at startup.
-func Validate(hasher HashFactory, key, msg, signature []byte) bool {
-	actualSignature := Compute(hasher, key, msg)
-	return hmac.Equal(signature, actualSignature)
-}
-
-// ComputeSHA256 calculates an HMAC-SHA256 signature for a given key and message.
-// Prefer NewSHA256 to reject empty keys at startup.
-func ComputeSHA256(key, msg []byte) []byte {
-	return Compute(sha256.New, key, msg)
-}
-
-// ValidateSHA256 verifies an existing HMAC-SHA256 signature in constant time.
-// Prefer NewSHA256 to reject empty keys at startup.
-func ValidateSHA256(key, msg, signature []byte) bool {
-	return Validate(sha256.New, key, msg, signature)
 }

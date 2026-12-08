@@ -6,12 +6,14 @@ import (
 	"testing"
 )
 
-func TestParsePrefix(t *testing.T) {
+func TestParsePrefixAndAddr(t *testing.T) {
 	for _, tc := range []struct {
 		raw  string
 		want string
 	}{
 		{"10.0.0.1/8", "10.0.0.0/8"},
+		{"::ffff:10.0.0.1/104", "10.0.0.0/8"},
+		{"::ffff:127.0.0.1/128", "127.0.0.1/32"},
 		{" 127.0.0.1 ", "127.0.0.1/32"},
 		{"::ffff:127.0.0.1", "127.0.0.1/32"},
 		{"::1", "::1/128"},
@@ -23,6 +25,21 @@ func TestParsePrefix(t *testing.T) {
 		}
 		if p.String() != tc.want {
 			t.Errorf("ParsePrefix(%q) = %q, want %q", tc.raw, p.String(), tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"10.1.2.3:443", "10.1.2.3"},
+		{" [::ffff:10.1.2.3]:443 ", "10.1.2.3"},
+		{"[::1]", "::1"},
+		{"2001:db8::1", "2001:db8::1"},
+	} {
+		addr, ok := ParseAddr(tc.raw)
+		if !ok || addr.String() != tc.want {
+			t.Errorf("ParseAddr(%q) = (%v, %v), want %q", tc.raw, addr, ok, tc.want)
 		}
 	}
 

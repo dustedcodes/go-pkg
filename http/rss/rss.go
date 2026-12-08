@@ -11,20 +11,17 @@ const (
 	// ContentType is the standard HTTP Content-Type header for RSS 2.0 XML feeds.
 	ContentType = "application/rss+xml; charset=utf-8"
 
-	// RSSTimeFormat is the RFC 1123Z date-time layout used by RSS 2.0 feeds.
-	RSSTimeFormat = time.RFC1123Z
+	// TimeFormat is the RFC 1123Z date-time layout used by RSS 2.0 feeds.
+	TimeFormat = time.RFC1123Z
 
 	defaultRSSVersion = "2.0"
 )
 
-func formatTime(t time.Time, loc *time.Location) string {
+func formatTime(t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
-	if loc == nil {
-		loc = time.UTC
-	}
-	return t.In(loc).Format(RSSTimeFormat)
+	return t.Format(TimeFormat)
 }
 
 func formatContact(email, name string) string {
@@ -86,8 +83,8 @@ type GUID struct {
 // Enclosure describes a media object attached to an RSS item.
 type Enclosure struct {
 	URL      string `xml:"url,attr"`
-	Length   int    `xml:"length,attr"`
-	MimeType string `xml:"type,attr"`
+	Length   int64  `xml:"length,attr"`
+	MIMEType string `xml:"type,attr"`
 }
 
 // Category includes an item or channel in a categorization taxonomy.
@@ -174,19 +171,19 @@ func (i *Item) SetGUID(value string, isPermaLink bool) *Item {
 }
 
 // SetEnclosure describes a media object that is attached to the item.
-func (i *Item) SetEnclosure(url string, length int, mimeType string) *Item {
+func (i *Item) SetEnclosure(url string, length int64, mimeType string) *Item {
 	i.Enclosure = &Enclosure{
 		URL:      url,
 		Length:   length,
-		MimeType: mimeType,
+		MIMEType: mimeType,
 	}
 	return i
 }
 
-// SetPubDate indicates when the item was published.
-// If loc is nil, UTC is used.
-func (i *Item) SetPubDate(pubDate time.Time, loc *time.Location) *Item {
-	i.PubDate = formatTime(pubDate, loc)
+// SetPubDate indicates when the item was published, formatted in pubDate's location
+// (pass t.UTC() or t.In(loc) to choose a timezone). A zero time.Time clears PubDate.
+func (i *Item) SetPubDate(pubDate time.Time) *Item {
+	i.PubDate = formatTime(pubDate)
 	return i
 }
 
@@ -256,17 +253,17 @@ func (c *Channel) SetWebMaster(email, name string) *Channel {
 	return c
 }
 
-// SetPubDate indicates when the channel was last updated.
-// If loc is nil, UTC is used.
-func (c *Channel) SetPubDate(pubDate time.Time, loc *time.Location) *Channel {
-	c.PubDate = formatTime(pubDate, loc)
+// SetPubDate indicates when the channel was last updated, formatted in pubDate's location.
+// A zero time.Time clears PubDate.
+func (c *Channel) SetPubDate(pubDate time.Time) *Channel {
+	c.PubDate = formatTime(pubDate)
 	return c
 }
 
-// SetLastBuildDate indicates the last time the content of the channel changed.
-// If loc is nil, UTC is used.
-func (c *Channel) SetLastBuildDate(lastBuildDate time.Time, loc *time.Location) *Channel {
-	c.LastBuildDate = formatTime(lastBuildDate, loc)
+// SetLastBuildDate indicates the last time the content of the channel changed,
+// formatted in lastBuildDate's location. A zero time.Time clears LastBuildDate.
+func (c *Channel) SetLastBuildDate(lastBuildDate time.Time) *Channel {
+	c.LastBuildDate = formatTime(lastBuildDate)
 	return c
 }
 
@@ -324,6 +321,13 @@ func NewFeed(channel *Channel) *Feed {
 	}
 }
 
+// XMLOptions configures XML serialization for Feed.ToXML.
+// The zero value produces compact XML prefixed with the standard XML declaration header.
+type XMLOptions struct {
+	Indent     bool
+	OmitHeader bool
+}
+
 func (f *Feed) toXML(indent bool) ([]byte, error) {
 	feedCopy := *f
 	if feedCopy.Version == "" {
@@ -336,12 +340,12 @@ func (f *Feed) toXML(indent bool) ([]byte, error) {
 }
 
 // ToXML returns the XML representation of the RSS feed.
-func (f *Feed) ToXML(indent, includeHeader bool) ([]byte, error) {
-	data, err := f.toXML(indent)
+func (f *Feed) ToXML(opts XMLOptions) ([]byte, error) {
+	data, err := f.toXML(opts.Indent)
 	if err != nil {
 		return nil, fmt.Errorf("error XML encoding RSS feed: %w", err)
 	}
-	if includeHeader {
+	if !opts.OmitHeader {
 		return append([]byte(xml.Header), data...), nil
 	}
 	return data, nil

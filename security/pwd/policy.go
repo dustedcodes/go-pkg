@@ -62,19 +62,14 @@ func SpecialCharCheck(minCount int) ValidateFunc {
 	return genericValidateFunc(check, minCount, pluralize("special character", minCount))
 }
 
-// LengthCheck validates that a password meets a minimum character (rune) length.
-func LengthCheck(minLength int) ValidateFunc {
+// MinLengthCheck validates that a password meets a minimum character (rune) length.
+func MinLengthCheck(minLength int) ValidateFunc {
 	return func(password string) (bool, string) {
 		if utf8.RuneCountInString(password) < minLength {
 			return false, fmt.Sprintf("Password does not meet the minimum length of %d characters", minLength)
 		}
 		return true, ""
 	}
-}
-
-// MinLengthCheck is an alias for LengthCheck for clearer pairing with MaxLengthCheck.
-func MinLengthCheck(minLength int) ValidateFunc {
-	return LengthCheck(minLength)
 }
 
 // MaxLengthCheck validates that a password does not exceed maxLength characters (runes),
@@ -108,12 +103,15 @@ func Policy(funcs ...ValidateFunc) PolicyFunc {
 	}
 }
 
-// DefaultPolicy is the default password policy. Do not mutate this variable;
-// use Policy(...) to construct custom policies.
-var DefaultPolicy = Policy(
-	LengthCheck(8),
+var defaultPolicy = Policy(
+	MinLengthCheck(8),
 	UpperCaseCheck(1),
 	LowerCaseCheck(1),
 	DigitsCheck(1),
 	SpecialCharCheck(1),
 )
+
+// DefaultPolicy returns the default password policy (8+ runes, upper, lower, digit, special).
+func DefaultPolicy() PolicyFunc {
+	return defaultPolicy
+}

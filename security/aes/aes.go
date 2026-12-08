@@ -27,6 +27,8 @@ var (
 	ErrInvalidBlockAlignment = errors.New("aes: ciphertext is not a multiple of the AES block size")
 	// ErrDecryptionFailed indicates that AES-GCM authentication or decryption failed.
 	ErrDecryptionFailed = errors.New("aes: failed to decrypt and authenticate ciphertext")
+	// ErrUninitialized indicates that a nil or zero-value GCM cipher was used without calling NewGCM.
+	ErrUninitialized = errors.New("aes: GCM cipher is not initialized")
 )
 
 func validateKeyLength(key []byte) error {
@@ -62,7 +64,7 @@ func NewGCM(key []byte) (*GCM, error) {
 // additionalData may be nil.
 func (g *GCM) Encrypt(plain, additionalData []byte) ([]byte, error) {
 	if g == nil || g.aead == nil {
-		return nil, errors.New("aes: GCM cipher is not initialized")
+		return nil, ErrUninitialized
 	}
 	nonce, err := rng.Bytes(g.aead.NonceSize())
 	if err != nil {
@@ -75,7 +77,7 @@ func (g *GCM) Encrypt(plain, additionalData []byte) ([]byte, error) {
 // additionalData must match the value passed to Encrypt.
 func (g *GCM) Decrypt(ciphertext, additionalData []byte) ([]byte, error) {
 	if g == nil || g.aead == nil {
-		return nil, errors.New("aes: GCM cipher is not initialized")
+		return nil, ErrUninitialized
 	}
 	nonceSize := g.aead.NonceSize()
 	if len(ciphertext) < nonceSize+g.aead.Overhead() {

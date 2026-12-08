@@ -3,6 +3,7 @@ package pwd
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -91,16 +92,19 @@ func Test_DefaultArgon2id_RoundTrip(t *testing.T) {
 	hasher := NewHasher()
 	validator := NewValidator()
 
-	stored := hasher.ComputeHash("CorrectHorseBatteryStaple!99")
+	stored, err := hasher.Hash("CorrectHorseBatteryStaple!99")
+	if err != nil {
+		t.Fatalf("Hash failed: %v", err)
+	}
 	if !strings.HasPrefix(stored, "argon2id/") {
 		t.Fatalf("expected argon2id default strategy, got %q", stored)
 	}
 
-	ok, needsUpgrade := validator.ValidatePassword("CorrectHorseBatteryStaple!99", stored)
+	ok, needsUpgrade := validator.Verify("CorrectHorseBatteryStaple!99", stored)
 	areEqual(t, true, ok)
 	areEqual(t, false, needsUpgrade)
 
-	ok, needsUpgrade = validator.ValidatePassword("wrong-password", stored)
+	ok, needsUpgrade = validator.Verify("wrong-password", stored)
 	areEqual(t, false, ok)
 	areEqual(t, false, needsUpgrade)
 }
@@ -113,7 +117,7 @@ func Test_ComputePasswordHash_WithPBKDF2_ReturnsCorrectHash(t *testing.T) {
 		201, 143, 199, 144, 250, 99, 44,
 		46, 202, 71, 35,
 	}
-	generateSaltMock := func(int) []byte { return salt }
+	generateSaltMock := func(int) ([]byte, error) { return salt, nil }
 	expected := "pbkdf2/hmacsha256/1S/RS.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.bq49IfnqhTqO0Lqf9s1FAR8GxnG53Ra+IYGdHa6ghu/F8H1zH4qSVTPlP2Nlh1ixkoLaYvvcyhYmbABg+h8Cw+3XIOk1No45h9MAlNs+24YMpk9aTa+F+tNE"
 	strategy := "pbkdf2/hmacsha256/1S/RS"
 	computeHash, err := createPbkdf2Fn(strategy)
@@ -125,7 +129,10 @@ func Test_ComputePasswordHash_WithPBKDF2_ReturnsCorrectHash(t *testing.T) {
 		generateSaltMock,
 		func(string) (hashFunc, error) { return computeHash, nil },
 		strategy)
-	actual := hasher.ComputeHash("Just4Now!2019")
+	actual, err := hasher.Hash("Just4Now!2019")
+	if err != nil {
+		t.Fatalf("Hash failed: %v", err)
+	}
 
 	areEqual(t, expected, actual)
 }
@@ -138,7 +145,7 @@ func Test_ComputePasswordHash_WithPBKDF2and5Iterations_ReturnsCorrectHash(t *tes
 		201, 143, 199, 144, 250, 99, 44,
 		46, 202, 71, 35,
 	}
-	generateSaltMock := func(_ int) []byte { return salt }
+	generateSaltMock := func(_ int) ([]byte, error) { return salt, nil }
 	expected := "pbkdf2/hmacsha256/1S/5.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.z0OcRkumNrQwYzNk++JjqHPf3M53nfUdRXwG9AvvxWbXDwlIfKQqNpwNfiBtZoFHgxu7vfwZWTsrOIVJjtE7Vf8W6Yda+5kghh8471AMpsbMkm4pQD71Oa/8"
 	strategy := "pbkdf2/hmacsha256/1S/5"
 	computeHash, err := createPbkdf2Fn(strategy)
@@ -150,7 +157,10 @@ func Test_ComputePasswordHash_WithPBKDF2and5Iterations_ReturnsCorrectHash(t *tes
 		generateSaltMock,
 		func(string) (hashFunc, error) { return computeHash, nil },
 		strategy)
-	actual := hasher.ComputeHash("Just4Now!2019")
+	actual, err := hasher.Hash("Just4Now!2019")
+	if err != nil {
+		t.Fatalf("Hash failed: %v", err)
+	}
 
 	areEqual(t, expected, actual)
 }
@@ -162,7 +172,7 @@ func Test_ComputePasswordHash_WithPBKDF2andSmallHashLengthAndLowIterations_Retur
 		160, 137, 69, 105, 121, 201, 143, 199,
 		144, 250, 99, 44, 46, 202, 71, 35,
 	}
-	generateSaltMock := func(int) []byte { return salt }
+	generateSaltMock := func(int) ([]byte, error) { return salt, nil }
 	expected := "pbkdf2/hmacsha256/A/9.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.4xR4SWrsQI+InQ=="
 	strategy := "pbkdf2/hmacsha256/A/9"
 	computeHash, err := createPbkdf2Fn(strategy)
@@ -174,7 +184,10 @@ func Test_ComputePasswordHash_WithPBKDF2andSmallHashLengthAndLowIterations_Retur
 		generateSaltMock,
 		func(string) (hashFunc, error) { return computeHash, nil },
 		strategy)
-	actual := hasher.ComputeHash("Just4Now!2019")
+	actual, err := hasher.Hash("Just4Now!2019")
+	if err != nil {
+		t.Fatalf("Hash failed: %v", err)
+	}
 
 	areEqual(t, expected, actual)
 }
@@ -184,7 +197,7 @@ func Test_ValidatePassword_WithLegacyPBKDF2_ValidatesAndRequestsUpgrade(t *testi
 	pwdHash := "pbkdf2/hmacsha256/12/G8.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.jLyCcDQoSCRAZGQ6epILRXydRYeg6kT+6GsGTuJQe9+iqkxl9cnLrMPtBig4ZuwmEhjP/uye0s0YIw6sS/xcJg=="
 
 	validator := NewValidator()
-	actual, requiresUpgrade := validator.ValidatePassword(password, pwdHash)
+	actual, requiresUpgrade := validator.Verify(password, pwdHash)
 
 	areEqual(t, true, actual)
 	areEqual(t, true, requiresUpgrade)
@@ -195,7 +208,7 @@ func Test_ValidatePassword_WithWrongPassword_ReturnsFalse(t *testing.T) {
 	pwdHash := "pbkdf2/hmacsha256/1S/RS.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.jLyCcDQoSCRAZGQ6epILRXydRYeg6kT+6GsGTuJQe9+iqkxl9cnLrMPtBig4ZuwmEhjP/uye0s0YIw6sS/xcJg=="
 
 	validator := NewValidator()
-	actual, requiresUpgrade := validator.ValidatePassword(password, pwdHash)
+	actual, requiresUpgrade := validator.Verify(password, pwdHash)
 
 	areEqual(t, false, actual)
 	areEqual(t, false, requiresUpgrade)
@@ -206,16 +219,25 @@ func Test_ValidatePassword_WithCorrectPasswordAndOutdatedHash_ReturnsTrueAndTrue
 	pwdHash := "pbkdf2/hmacsha256/A/9.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.4xR4SWrsQI+InQ=="
 
 	validator := NewValidator()
-	actual, requiresUpgrade := validator.ValidatePassword(password, pwdHash)
+	actual, requiresUpgrade := validator.Verify(password, pwdHash)
 
 	areEqual(t, true, actual)
 	areEqual(t, true, requiresUpgrade)
 }
 
-func Test_ZeroValueAndHashVerifyHelpers(t *testing.T) {
-	if _, err := Hash(""); err == nil {
-		t.Fatal("expected error for empty password in Hash")
+func Test_ZeroValueNilReceiverAndHashVerifyHelpers(t *testing.T) {
+	if _, err := Hash(""); !errors.Is(err, ErrEmptyPassword) {
+		t.Fatalf("Hash empty err = %v, want ErrEmptyPassword", err)
 	}
+	var nilHasher *Hasher
+	if _, err := nilHasher.Hash("secret"); !errors.Is(err, ErrUninitialized) {
+		t.Fatalf("nil Hasher.Hash err = %v, want ErrUninitialized", err)
+	}
+	var nilValidator *Validator
+	if ok, up := nilValidator.Verify("secret", "hash"); ok || up {
+		t.Fatal("nil Validator.Verify must return (false, false)")
+	}
+
 	h, err := Hash("CorrectHorseBatteryStaple!")
 	if err != nil {
 		t.Fatalf("Hash failed: %v", err)
@@ -227,23 +249,27 @@ func Test_ZeroValueAndHashVerifyHelpers(t *testing.T) {
 	// Zero-value Hasher and Validator must work without panicking.
 	var zh Hasher
 	var zv Validator
-	h2 := zh.ComputeHash("ZeroValuePass!1")
-	ok2, upgrade2 := zv.ValidatePassword("ZeroValuePass!1", h2)
+	h2, err := zh.Hash("ZeroValuePass!1")
+	if err != nil {
+		t.Fatalf("zero Hasher.Hash failed: %v", err)
+	}
+	ok2, upgrade2 := zv.Verify("ZeroValuePass!1", h2)
 	areEqual(t, true, ok2)
 	areEqual(t, false, upgrade2)
 }
 
 func Test_StrictBase64EmptySaltAndCustomArgon2Params(t *testing.T) {
-	// Empty salt or empty hash must be rejected.
-	if _, err := parsePasswordHash("argon2id/65536/3/2/32..YWJj"); err == nil {
-		t.Error("expected error for empty salt")
-	}
-	if _, err := parsePasswordHash("argon2id/65536/3/2/32.YWJj."); err == nil {
-		t.Error("expected error for empty hash")
-	}
-	// Non-canonical base64 padding bits ("AB==" has non-zero trailing bits) must be rejected.
-	if _, err := parsePasswordHash("argon2id/65536/3/2/32.AB==.YWJj"); err == nil {
-		t.Error("expected strict base64 error for non-canonical salt padding")
+	// Empty salt, empty hash, CR/LF injection, and non-canonical padding must be rejected.
+	for _, bad := range []string{
+		"argon2id/65536/3/2/32..YWJj",
+		"argon2id/65536/3/2/32.YWJj.",
+		"argon2id/65536/3/2/32.AB==.YWJj",
+		"argon2id/65536/3/2/32.YW\nJj.YWJj",
+		"argon2id/65536/3/2/32.YWJj.YW\r\nJj",
+	} {
+		if _, err := parsePasswordHash(bad); err == nil {
+			t.Errorf("expected parsePasswordHash error for %q", bad)
+		}
 	}
 
 	// Invalid Argon2Params rejected.
@@ -265,8 +291,11 @@ func Test_StrictBase64EmptySaltAndCustomArgon2Params(t *testing.T) {
 		t.Fatalf("NewValidatorWithParams failed: %v", err)
 	}
 
-	stored := fastHasher.ComputeHash("CustomParams!1")
-	ok, needsUpgrade := fastValidator.ValidatePassword("CustomParams!1", stored)
+	stored, err := fastHasher.Hash("CustomParams!1")
+	if err != nil {
+		t.Fatalf("fastHasher.Hash failed: %v", err)
+	}
+	ok, needsUpgrade := fastValidator.Verify("CustomParams!1", stored)
 	areEqual(t, true, ok)
 	areEqual(t, false, needsUpgrade)
 
