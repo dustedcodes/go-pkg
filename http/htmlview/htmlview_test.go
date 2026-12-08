@@ -24,13 +24,18 @@ func TestWriter_WriteView(t *testing.T) {
 		t.Fatalf("write page: %v", err)
 	}
 
-	w := NewWriter(false, "layout", map[string][]string{
-		"home": {layoutPath, pagePath},
+	w, err := New(Options{
+		LayoutName: "layout",
+		TemplateFiles: map[string][]string{
+			"home": {layoutPath, pagePath},
+		},
 	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
 
 	rec := httptest.NewRecorder()
-	err := w.WriteView(rec, http.StatusOK, "home", struct{ Title string }{Title: "Hello"})
-	if err != nil {
+	if err = w.WriteView(rec, http.StatusOK, "home", struct{ Title string }{Title: "Hello"}); err != nil {
 		t.Fatalf("WriteView failed: %v", err)
 	}
 	if rec.Code != http.StatusOK {
@@ -45,13 +50,13 @@ func TestWriter_WriteView(t *testing.T) {
 
 	// Missing template key returns an error without panicking.
 	rec2 := httptest.NewRecorder()
-	if err := w.WriteView(rec2, http.StatusOK, "nonexistent", nil); err == nil {
+	if err = w.WriteView(rec2, http.StatusOK, "nonexistent", nil); err == nil {
 		t.Fatal("expected error for unknown template key")
 	}
 
 	// Template execution error must not write status/body prematurely.
 	rec3 := httptest.NewRecorder()
-	if err := w.WriteView(rec3, http.StatusOK, "home", struct{}{}); err == nil {
+	if err = w.WriteView(rec3, http.StatusOK, "home", struct{}{}); err == nil {
 		t.Fatal("expected error for missing field in model")
 	}
 	if rec3.Flushed || rec3.Body.Len() != 0 {
@@ -70,13 +75,20 @@ func TestWriter_WriteViewFS(t *testing.T) {
 	}
 
 	for _, hotReload := range []bool{false, true} {
-		w := NewWriterFS(fsys, hotReload, "layout", map[string][]string{
-			"home": {"templates/layout.html", "templates/page.html"},
+		w, err := New(Options{
+			FS:         fsys,
+			HotReload:  hotReload,
+			LayoutName: "layout",
+			TemplateFiles: map[string][]string{
+				"home": {"templates/layout.html", "templates/page.html"},
+			},
 		})
+		if err != nil {
+			t.Fatalf("New(hotReload=%v) failed: %v", hotReload, err)
+		}
 
 		rec := httptest.NewRecorder()
-		err := w.WriteView(rec, http.StatusOK, "home", struct{ Title string }{Title: "Embedded"})
-		if err != nil {
+		if err = w.WriteView(rec, http.StatusOK, "home", struct{ Title string }{Title: "Embedded"}); err != nil {
 			t.Fatalf("WriteViewFS(hotReload=%v) failed: %v", hotReload, err)
 		}
 		if rec.Code != http.StatusOK {

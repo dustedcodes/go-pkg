@@ -64,7 +64,10 @@ func (g *GCM) Encrypt(plain, additionalData []byte) ([]byte, error) {
 	if g == nil || g.aead == nil {
 		return nil, errors.New("aes: GCM cipher is not initialized")
 	}
-	nonce := rng.GenerateBytes(g.aead.NonceSize())
+	nonce, err := rng.Bytes(g.aead.NonceSize())
+	if err != nil {
+		return nil, fmt.Errorf("error generating GCM nonce: %w", err)
+	}
 	return g.aead.Seal(nonce, nonce, plain, additionalData), nil
 }
 
@@ -100,7 +103,10 @@ func EncryptCBC(key, plain []byte) ([]byte, error) {
 	encryptedLen := len(paddedPlain)
 
 	ivLen := aes.BlockSize
-	iv := rng.GenerateBytes(ivLen)
+	iv, err := rng.Bytes(ivLen)
+	if err != nil {
+		return nil, fmt.Errorf("error generating CBC IV: %w", err)
+	}
 
 	block, err := aes.NewCipher(key)
 	if err != nil {

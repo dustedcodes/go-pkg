@@ -413,3 +413,21 @@ func TestTraceExtractionWithGroup(t *testing.T) {
 		t.Errorf("trace_id should be top-level, not nested under db: %q", line)
 	}
 }
+
+func TestColorModeEscapesControlCharacters(t *testing.T) {
+	var buf bytes.Buffer
+	logger := NewLogger(&Options{
+		Writer: &buf,
+		Color:  true,
+	})
+	logger.Info("line1\nline2\x1b[31mred")
+
+	out := buf.String()
+	// Should remain a single log line with newline and ESC quoted.
+	if strings.Count(out, "\n") != 1 {
+		t.Errorf("expected single line output, got %q", out)
+	}
+	if !strings.Contains(out, `\nline2\x1b[31mred`) {
+		t.Errorf("expected escaped control characters in %q", out)
+	}
+}

@@ -19,40 +19,40 @@ func TestGetters(t *testing.T) {
 		t.Errorf("GetNonEmptyOrDefault = %q, want fallback", got)
 	}
 
-	if got := GetBoolOrDefault("UNSET_BOOL_KEY", true); !got {
-		t.Error("expected fallback true")
+	if got, err := GetBool("UNSET_BOOL_KEY", true); err != nil || !got {
+		t.Errorf("GetBool unset = (%v, %v), want (true, nil)", got, err)
 	}
 	t.Setenv("TEST_BOOL_KEY", " false ")
-	if got := GetBoolOrDefault("TEST_BOOL_KEY", true); got {
-		t.Error("expected false")
+	if got, err := GetBool("TEST_BOOL_KEY", true); err != nil || got {
+		t.Errorf("GetBool = (%v, %v), want (false, nil)", got, err)
 	}
 	t.Setenv("TEST_EMPTY_BOOL_KEY", "")
-	if got := GetBoolOrDefault("TEST_EMPTY_BOOL_KEY", true); !got {
-		t.Error("expected empty bool env var to fall back to true")
+	if got, err := GetBool("TEST_EMPTY_BOOL_KEY", true); err != nil || !got {
+		t.Errorf("GetBool empty = (%v, %v), want (true, nil)", got, err)
 	}
 
-	if got := GetIntOrDefault("UNSET_INT_KEY", 42); got != 42 {
-		t.Errorf("got %d, want 42", got)
+	if got, err := GetInt("UNSET_INT_KEY", 42); err != nil || got != 42 {
+		t.Errorf("GetInt unset = (%d, %v), want (42, nil)", got, err)
 	}
 	t.Setenv("TEST_INT_KEY", " 99 ")
-	if got := GetIntOrDefault("TEST_INT_KEY", 42); got != 99 {
-		t.Errorf("got %d, want 99", got)
+	if got, err := GetInt("TEST_INT_KEY", 42); err != nil || got != 99 {
+		t.Errorf("GetInt = (%d, %v), want (99, nil)", got, err)
 	}
 	t.Setenv("TEST_EMPTY_INT_KEY", "  ")
-	if got := GetIntOrDefault("TEST_EMPTY_INT_KEY", 42); got != 42 {
-		t.Errorf("expected empty int env var to fall back to 42, got %d", got)
+	if got, err := GetInt("TEST_EMPTY_INT_KEY", 42); err != nil || got != 42 {
+		t.Errorf("GetInt empty = (%d, %v), want (42, nil)", got, err)
 	}
 
-	if got := GetDurationOrDefault("UNSET_DUR_KEY", 5*time.Second); got != 5*time.Second {
-		t.Errorf("got %v, want 5s", got)
+	if got, err := GetDuration("UNSET_DUR_KEY", 5*time.Second); err != nil || got != 5*time.Second {
+		t.Errorf("GetDuration unset = (%v, %v), want (5s, nil)", got, err)
 	}
 	t.Setenv("TEST_DUR_KEY", " 2m ")
-	if got := GetDurationOrDefault("TEST_DUR_KEY", 5*time.Second); got != 2*time.Minute {
-		t.Errorf("got %v, want 2m", got)
+	if got, err := GetDuration("TEST_DUR_KEY", 5*time.Second); err != nil || got != 2*time.Minute {
+		t.Errorf("GetDuration = (%v, %v), want (2m, nil)", got, err)
 	}
 	t.Setenv("TEST_EMPTY_DUR_KEY", "")
-	if got := GetDurationOrDefault("TEST_EMPTY_DUR_KEY", 5*time.Second); got != 5*time.Second {
-		t.Errorf("expected empty duration env var to fall back to 5s, got %v", got)
+	if got, err := GetDuration("TEST_EMPTY_DUR_KEY", 5*time.Second); err != nil || got != 5*time.Second {
+		t.Errorf("GetDuration empty = (%v, %v), want (5s, nil)", got, err)
 	}
 }
 

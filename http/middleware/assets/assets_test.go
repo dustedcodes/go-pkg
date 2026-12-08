@@ -24,9 +24,9 @@ func TestAssets_BundlesServesAndDevModeRaceSafe(t *testing.T) {
 	}
 
 	// Production mode with trailing slash in dirPath.
-	mw, err := NewMiddleware(dir+string(os.PathSeparator), "public, max-age=3600", false, false)
+	mw, err := New(dir+string(os.PathSeparator), Options{CacheControl: "public, max-age=3600"})
 	if err != nil {
-		t.Fatalf("NewMiddleware failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 
 	notFound := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -36,7 +36,7 @@ func TestAssets_BundlesServesAndDevModeRaceSafe(t *testing.T) {
 
 	// Serve CSS bundle.
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, mw.CSS.VirtualFileName, nil))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, mw.CSSPath(), nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/css") {
 		t.Fatalf("CSS response: code=%d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
 	}
@@ -52,9 +52,9 @@ func TestAssets_BundlesServesAndDevModeRaceSafe(t *testing.T) {
 	}
 
 	// Dev mode concurrent requests + race-free CSSPath/JSPath reads (verified under -race).
-	devMW, err := NewMiddleware(dir, "", true, false)
+	devMW, err := New(dir, Options{DevMode: true})
 	if err != nil {
-		t.Fatalf("dev NewMiddleware failed: %v", err)
+		t.Fatalf("dev New failed: %v", err)
 	}
 	devHandler := devMW.ServeFiles(notFound)
 
@@ -78,10 +78,10 @@ func TestAssets_BundlesServesAndDevModeRaceSafe(t *testing.T) {
 }
 
 func TestAssets_ValidationMethodsAndOptions(t *testing.T) {
-	if _, err := NewMiddleware("", "", false, false); err == nil {
+	if _, err := New("", Options{}); err == nil {
 		t.Fatal("expected error for empty dirPath")
 	}
-	if _, err := NewMiddleware("   ", "", false, false); err == nil {
+	if _, err := New("   ", Options{}); err == nil {
 		t.Fatal("expected error for whitespace dirPath")
 	}
 
@@ -91,12 +91,12 @@ func TestAssets_ValidationMethodsAndOptions(t *testing.T) {
 		"doc.pdf":  &fstest.MapFile{Data: []byte("%PDF-1.4")},
 		"font.ttf": &fstest.MapFile{Data: []byte{0x00, 0x01}},
 	}
-	mw, err := NewFSWithOptions(fsys, Options{
+	mw, err := NewFS(fsys, Options{
 		CacheControl:   "public, max-age=3600",
 		ExtraMimeTypes: map[string]string{".pdf": "application/pdf"},
 	})
 	if err != nil {
-		t.Fatalf("NewFSWithOptions failed: %v", err)
+		t.Fatalf("NewFS failed: %v", err)
 	}
 	notFound := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -140,7 +140,7 @@ func TestAssets_ValidationMethodsAndOptions(t *testing.T) {
 }
 
 func TestAssets_FSAndEmptyJSBundle(t *testing.T) {
-	if _, err := NewMiddlewareFS(nil, "", false, false); err == nil {
+	if _, err := NewFS(nil, Options{}); err == nil {
 		t.Fatal("expected error for nil fsys")
 	}
 
@@ -150,16 +150,16 @@ func TestAssets_FSAndEmptyJSBundle(t *testing.T) {
 		"favicon.ico": &fstest.MapFile{Data: []byte{0x00, 0x01, 0x02}},
 	}
 
-	mw, err := NewMiddlewareFS(fsys, "public, max-age=3600", false, false)
+	mw, err := NewFS(fsys, Options{CacheControl: "public, max-age=3600"})
 	if err != nil {
-		t.Fatalf("NewMiddlewareFS failed: %v", err)
+		t.Fatalf("NewFS failed: %v", err)
 	}
 
-	if mw.CSS.VirtualFileName == "" {
-		t.Fatal("expected non-empty CSS VirtualFileName")
+	if mw.CSSPath() == "" {
+		t.Fatal("expected non-empty CSSPath")
 	}
-	if mw.JS.VirtualFileName != "" || len(mw.JS.Contents) != 0 {
-		t.Fatalf("expected empty JS bundle when no .js files exist, got %q (%d bytes)", mw.JS.VirtualFileName, len(mw.JS.Contents))
+	if jsB := mw.JSBundle(); jsB.VirtualFileName != "" || len(jsB.Contents) != 0 {
+		t.Fatalf("expected empty JS bundle when no .js files exist, got %q (%d bytes)", jsB.VirtualFileName, len(jsB.Contents))
 	}
 
 	notFound := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -169,7 +169,7 @@ func TestAssets_FSAndEmptyJSBundle(t *testing.T) {
 
 	// Serve embedded CSS bundle.
 	recCSS := httptest.NewRecorder()
-	handler.ServeHTTP(recCSS, httptest.NewRequest(http.MethodGet, mw.CSS.VirtualFileName, nil))
+	handler.ServeHTTP(recCSS, httptest.NewRequest(http.MethodGet, mw.CSSPath(), nil))
 	if recCSS.Code != http.StatusOK || !strings.Contains(recCSS.Header().Get("Content-Type"), "text/css") {
 		t.Fatalf("CSS response: code=%d ct=%q", recCSS.Code, recCSS.Header().Get("Content-Type"))
 	}

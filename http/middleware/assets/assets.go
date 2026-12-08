@@ -36,7 +36,7 @@ type Bundle struct {
 	ETag            string
 }
 
-// Options configures an assets Middleware created with NewWithOptions or NewFSWithOptions.
+// Options configures an assets Middleware created with New or NewFS.
 type Options struct {
 	// CacheControl sets the Cache-Control response header when DevMode is false.
 	CacheControl string
@@ -51,49 +51,23 @@ type Options struct {
 }
 
 // Middleware serves bundled CSS/JS and static files from a directory or an fs.FS.
-//
-// Concurrency note: In DevMode, CSS and JS are replaced under an internal mutex on each request.
-// Use CSSPath, JSPath, CSSBundle, and JSBundle for race-free concurrent reads from handlers and templates.
+// Use CSSPath, JSPath, CSSBundle, and JSBundle for race-free concurrent access to bundle metadata.
 type Middleware struct {
-	CSS *Bundle
-	JS  *Bundle
-
 	mu             sync.RWMutex
+	css            *Bundle
+	js             *Bundle
 	files          map[string]staticFile
 	extraMimeTypes map[string]string
 	dirPath        string
 	fsys           fs.FS
 	cacheDirective string
 	devMode        bool
-	verbose        bool
 	logger         *slog.Logger
 }
 
-// NewMiddleware initializes an asset middleware backed by dirPath on disk.
+// New initializes a disk-backed asset middleware using structured Options.
 // dirPath must be a non-empty path to an existing directory.
-func NewMiddleware(
-	dirPath string,
-	cacheDirective string,
-	devMode bool,
-	verbose bool,
-) (*Middleware, error) {
-	m, err := newDiskMiddleware(dirPath, Options{
-		CacheControl: cacheDirective,
-		DevMode:      devMode,
-	}, verbose)
-	if err != nil {
-		return nil, err
-	}
-	return m, nil
-}
-
-// NewWithOptions initializes a disk-backed asset middleware using structured Options.
-// dirPath must be a non-empty path to an existing directory.
-func NewWithOptions(dirPath string, opts Options) (*Middleware, error) {
-	return newDiskMiddleware(dirPath, opts, false)
-}
-
-func newDiskMiddleware(dirPath string, opts Options, verbose bool) (*Middleware, error) {
+func New(dirPath string, opts Options) (*Middleware, error) {
 	trimmed := strings.TrimSpace(dirPath)
 	if trimmed == "" {
 		return nil, errors.New("assets: dirPath must not be empty")
@@ -108,14 +82,13 @@ func newDiskMiddleware(dirPath string, opts Options, verbose bool) (*Middleware,
 	}
 
 	m := &Middleware{
-		CSS:            &Bundle{},
-		JS:             &Bundle{},
+		css:            &Bundle{},
+		js:             &Bundle{},
 		files:          map[string]staticFile{},
 		extraMimeTypes: normalizeExtraMimeTypes(opts.ExtraMimeTypes),
 		dirPath:        cleaned,
 		cacheDirective: opts.CacheControl,
 		devMode:        opts.DevMode,
-		verbose:        verbose,
 		logger:         opts.Logger,
 	}
 	if err := m.initAssets(); err != nil {
@@ -124,37 +97,19 @@ func newDiskMiddleware(dirPath string, opts Options, verbose bool) (*Middleware,
 	return m, nil
 }
 
-// NewMiddlewareFS initializes an asset middleware backed by an fs.FS (such as embed.FS).
-func NewMiddlewareFS(
-	fsys fs.FS,
-	cacheDirective string,
-	devMode bool,
-	verbose bool,
-) (*Middleware, error) {
-	return newFSMiddleware(fsys, Options{
-		CacheControl: cacheDirective,
-		DevMode:      devMode,
-	}, verbose)
-}
-
-// NewFSWithOptions initializes an fs.FS-backed asset middleware using structured Options.
-func NewFSWithOptions(fsys fs.FS, opts Options) (*Middleware, error) {
-	return newFSMiddleware(fsys, opts, false)
-}
-
-func newFSMiddleware(fsys fs.FS, opts Options, verbose bool) (*Middleware, error) {
+// NewFS initializes an fs.FS-backed asset middleware (such as embed.FS) using structured Options.
+func NewFS(fsys fs.FS, opts Options) (*Middleware, error) {
 	if fsys == nil {
 		return nil, errors.New("assets: fsys must not be nil")
 	}
 	m := &Middleware{
-		CSS:            &Bundle{},
-		JS:             &Bundle{},
+		css:            &Bundle{},
+		js:             &Bundle{},
 		files:          map[string]staticFile{},
 		extraMimeTypes: normalizeExtraMimeTypes(opts.ExtraMimeTypes),
 		fsys:           fsys,
 		cacheDirective: opts.CacheControl,
 		devMode:        opts.DevMode,
-		verbose:        verbose,
 		logger:         opts.Logger,
 	}
 	if err := m.initAssets(); err != nil {
@@ -187,10 +142,10 @@ func normalizeExtraMimeTypes(extra map[string]string) map[string]string {
 func (m *Middleware) CSSPath() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.CSS == nil {
+	if m.css == nil {
 		return ""
 	}
-	return m.CSS.VirtualFileName
+	return m.css.VirtualFileName
 }
 
 // JSPath returns the current virtual URL path of the bundled JS asset (or "" if none).
@@ -198,23 +153,23 @@ func (m *Middleware) CSSPath() string {
 func (m *Middleware) JSPath() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.JS == nil {
+	if m.js == nil {
 		return ""
 	}
-	return m.JS.VirtualFileName
+	return m.js.VirtualFileName
 }
 
 // CSSBundle returns a race-free copy of the current CSS bundle.
 func (m *Middleware) CSSBundle() Bundle {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.CSS == nil {
+	if m.css == nil {
 		return Bundle{}
 	}
 	return Bundle{
-		VirtualFileName: m.CSS.VirtualFileName,
-		Contents:        bytes.Clone(m.CSS.Contents),
-		ETag:            m.CSS.ETag,
+		VirtualFileName: m.css.VirtualFileName,
+		Contents:        bytes.Clone(m.css.Contents),
+		ETag:            m.css.ETag,
 	}
 }
 
@@ -222,13 +177,13 @@ func (m *Middleware) CSSBundle() Bundle {
 func (m *Middleware) JSBundle() Bundle {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.JS == nil {
+	if m.js == nil {
 		return Bundle{}
 	}
 	return Bundle{
-		VirtualFileName: m.JS.VirtualFileName,
-		Contents:        bytes.Clone(m.JS.Contents),
-		ETag:            m.JS.ETag,
+		VirtualFileName: m.js.VirtualFileName,
+		Contents:        bytes.Clone(m.js.Contents),
+		ETag:            m.js.ETag,
 	}
 }
 
@@ -250,8 +205,8 @@ func (m *Middleware) ServeFiles(next http.Handler) http.Handler {
 			path := r.URL.Path
 
 			m.mu.RLock()
-			cssBundle := m.CSS
-			jsBundle := m.JS
+			cssBundle := m.css
+			jsBundle := m.js
 			asset, hasAsset := m.files[path]
 			m.mu.RUnlock()
 
@@ -412,8 +367,6 @@ func (m *Middleware) initAssets() error {
 	logInfo := func(msg, path string) {
 		if m.logger != nil {
 			m.logger.Info(msg, slog.String("asset", path))
-		} else if m.verbose {
-			fmt.Printf("%s: %s\n", msg, path)
 		}
 	}
 
@@ -532,8 +485,8 @@ func (m *Middleware) initAssets() error {
 	}
 
 	m.mu.Lock()
-	m.CSS = cssBundle
-	m.JS = jsBundle
+	m.css = cssBundle
+	m.js = jsBundle
 	m.files = files
 	m.mu.Unlock()
 

@@ -2,7 +2,6 @@ package firewall
 
 import (
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -10,52 +9,46 @@ import (
 	"testing"
 )
 
-func TestRestrictByIP_IPv4IPv6AndFailClosed(t *testing.T) {
+func TestRestrictByPrefix_IPv4IPv6CIDRAndFailClosed(t *testing.T) {
 	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	denyHandler := func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
+
+	// Empty prefix list fails closed with 403.
+	recEmpty := httptest.NewRecorder()
+	reqEmpty := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqEmpty.RemoteAddr = "10.0.0.1:1234"
+	RestrictByPrefix(nil, nil)(okHandler).ServeHTTP(recEmpty, reqEmpty)
+	if recEmpty.Code != http.StatusForbidden {
+		t.Fatalf("empty prefixes status = %d, want 403", recEmpty.Code)
 	}
 
-	// Empty allowlist must fail closed.
-	emptyMW := RestrictByIP(nil, nil)(okHandler)
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "127.0.0.1:1234"
-	emptyMW.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("empty allowlist status = %d, want 403", rec.Code)
-	}
+	mw := RestrictByPrefix([]netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("127.0.0.1/32"),
+		netip.MustParsePrefix("fd00::/8"),
+		netip.MustParsePrefix("2001:db8::1/128"),
+	}, nil)(okHandler)
 
-	allowed := []net.IP{
-		net.ParseIP("10.0.0.1"),
-		net.ParseIP("2001:db8::1"),
-		net.ParseIP("::1"),
-	}
-	mw := RestrictByIP(allowed, denyHandler)(okHandler)
-
-	cases := []struct {
-		remoteAddr string
-		wantCode   int
+	for _, tc := range []struct {
+		addr string
+		want int
 	}{
-		{"10.0.0.1:54321", http.StatusOK},
-		{"10.0.0.1", http.StatusOK},
-		{"[::1]:54321", http.StatusOK},
-		{"[2001:db8::1]:8080", http.StatusOK},
+		{"10.42.1.5:8080", http.StatusOK},
+		{"127.0.0.1:12345", http.StatusOK},
+		{"[::ffff:127.0.0.1]:12345", http.StatusOK},
+		{"[fd12::1]:443", http.StatusOK},
+		{"[2001:db8::1]:443", http.StatusOK},
 		{"2001:db8::1", http.StatusOK},
-		{"10.0.0.2:54321", http.StatusForbidden},
-		{"[2001:db8::2]:8080", http.StatusForbidden},
+		{"198.51.100.1:1234", http.StatusForbidden},
 		{"not-an-ip", http.StatusForbidden},
-	}
-
-	for _, tc := range cases {
+	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
-		req.RemoteAddr = tc.remoteAddr
+		req.RemoteAddr = tc.addr
 		mw.ServeHTTP(rec, req)
-		if rec.Code != tc.wantCode {
-			t.Errorf("RemoteAddr=%q status = %d, want %d", tc.remoteAddr, rec.Code, tc.wantCode)
+		if rec.Code != tc.want {
+			t.Errorf("addr=%q status=%d, want %d", tc.addr, rec.Code, tc.want)
 		}
 	}
 }
@@ -123,42 +116,5 @@ func TestAllowHosts_CaseInsensitiveAndFailClosed(t *testing.T) {
 	customMW.ServeHTTP(recCustom, reqCustom)
 	if recCustom.Code != http.StatusBadRequest {
 		t.Fatalf("custom unauthorized status = %d, want 400", recCustom.Code)
-	}
-}
-
-func TestRestrictByPrefix(t *testing.T) {
-	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-
-	// Empty prefix list fails closed.
-	recEmpty := httptest.NewRecorder()
-	reqEmpty := httptest.NewRequest(http.MethodGet, "/", nil)
-	reqEmpty.RemoteAddr = "10.0.0.1:1234"
-	RestrictByPrefix(nil, nil)(okHandler).ServeHTTP(recEmpty, reqEmpty)
-	if recEmpty.Code != http.StatusForbidden {
-		t.Fatalf("empty prefixes status = %d, want 403", recEmpty.Code)
-	}
-
-	mw := RestrictByPrefix([]netip.Prefix{
-		netip.MustParsePrefix("10.0.0.0/8"),
-		netip.MustParsePrefix("fd00::/8"),
-	}, nil)(okHandler)
-
-	for _, tc := range []struct {
-		addr string
-		want int
-	}{
-		{"10.42.1.5:8080", http.StatusOK},
-		{"[fd12::1]:443", http.StatusOK},
-		{"198.51.100.1:1234", http.StatusForbidden},
-	} {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/", nil)
-		req.RemoteAddr = tc.addr
-		mw.ServeHTTP(rec, req)
-		if rec.Code != tc.want {
-			t.Errorf("addr=%q status=%d, want %d", tc.addr, rec.Code, tc.want)
-		}
 	}
 }

@@ -147,13 +147,14 @@ func ClientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) string {
 	return ips[0]
 }
 
-// GetRealIPFromTrusted inspects headersToCheck in order and sets r.RemoteAddr to the first
-// valid IP address found, ONLY when the immediate peer (r.RemoteAddr) is within trustedProxies.
+// GetRealIPFromTrusted inspects headersToCheck in order and sets r.RemoteAddr to the
+// resolved client IP ONLY when the immediate peer (r.RemoteAddr) is within trustedProxies.
 // If trustedProxies is empty, forwarding headers are never trusted.
 //
-// Caution: Use this only with single-value headers overwritten by your edge proxy (such as
-// "CF-Connecting-IP", "True-Client-IP", or "X-Real-IP"). Do not pass "X-Forwarded-For" here,
-// because clients can prepend forged leftmost entries; use ForwardedHeadersFromTrusted instead.
+// All values for each header are combined and walked right-to-left via ClientIPFromXFF
+// skipping trusted proxy prefixes, so both single-value headers (e.g., "X-Real-IP",
+// "CF-Connecting-IP") and multi-value headers (e.g., "X-Forwarded-For") resist leftmost
+// client IP spoofing.
 func GetRealIPFromTrusted(
 	trustedProxies []netip.Prefix,
 	headersToCheck ...string,
@@ -168,13 +169,13 @@ func GetRealIPFromTrusted(
 					return
 				}
 				for _, headerName := range headers {
-					val := strings.TrimSpace(r.Header.Get(headerName))
-					if val == "" {
+					vals := r.Header.Values(headerName)
+					if len(vals) == 0 {
 						continue
 					}
-					// If a comma-separated header is provided, take the first entry.
-					if first, _, found := strings.Cut(val, ","); found {
-						val = strings.TrimSpace(first)
+					val := ClientIPFromXFF(vals, trusted)
+					if val == "" {
+						continue
 					}
 					if addr, err := netip.ParseAddr(val); err == nil {
 						r = withOriginalPeerAddr(r)

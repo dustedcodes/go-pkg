@@ -42,8 +42,7 @@ func Require(key string) (string, error) {
 }
 
 // GetBool parses the environment variable key as a bool, returning fallback when key is
-// unset or whitespace-only. Unlike GetBoolOrDefault, it returns an error instead of panicking
-// and does not echo the raw variable value in the error message.
+// unset or whitespace-only. Parse errors identify key without echoing the raw value.
 func GetBool(key string, fallback bool) (bool, error) {
 	val, ok := os.LookupEnv(key)
 	if !ok {
@@ -60,19 +59,8 @@ func GetBool(key string, fallback bool) (bool, error) {
 	return b, nil
 }
 
-// GetBoolOrDefault returns the bool value of key, or fallback if key is unset or whitespace-only.
-// If key is set to a non-empty value that cannot be parsed as a bool, it panics with the key name
-// (without echoing the raw value). Prefer GetBool for error handling without panics.
-func GetBoolOrDefault(key string, fallback bool) bool {
-	b, err := GetBool(key, fallback)
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
 // GetInt parses the environment variable key as an int, returning fallback when key is
-// unset or whitespace-only.
+// unset or whitespace-only. Parse errors identify key without echoing the raw value.
 func GetInt(key string, fallback int) (int, error) {
 	val, ok := os.LookupEnv(key)
 	if !ok {
@@ -89,19 +77,8 @@ func GetInt(key string, fallback int) (int, error) {
 	return i, nil
 }
 
-// GetIntOrDefault returns the int value of key, or fallback if key is unset or whitespace-only.
-// If key is set to a non-empty value that cannot be parsed as an int, it panics with the key name
-// (without echoing the raw value). Prefer GetInt for error handling without panics.
-func GetIntOrDefault(key string, fallback int) int {
-	i, err := GetInt(key, fallback)
-	if err != nil {
-		panic(err)
-	}
-	return i
-}
-
 // GetInt64 parses the environment variable key as an int64, returning fallback when key is
-// unset or whitespace-only.
+// unset or whitespace-only. Parse errors identify key without echoing the raw value.
 func GetInt64(key string, fallback int64) (int64, error) {
 	val, ok := os.LookupEnv(key)
 	if !ok {
@@ -119,7 +96,7 @@ func GetInt64(key string, fallback int64) (int64, error) {
 }
 
 // GetFloat64 parses the environment variable key as a float64, returning fallback when key is
-// unset or whitespace-only.
+// unset or whitespace-only. Parse errors identify key without echoing the raw value.
 func GetFloat64(key string, fallback float64) (float64, error) {
 	val, ok := os.LookupEnv(key)
 	if !ok {
@@ -137,7 +114,7 @@ func GetFloat64(key string, fallback float64) (float64, error) {
 }
 
 // GetDuration parses the environment variable key as a time.Duration, returning fallback
-// when key is unset or whitespace-only.
+// when key is unset or whitespace-only. Parse errors identify key without echoing the raw value.
 func GetDuration(key string, fallback time.Duration) (time.Duration, error) {
 	val, ok := os.LookupEnv(key)
 	if !ok {
@@ -152,17 +129,6 @@ func GetDuration(key string, fallback time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("env: invalid duration for %q", key)
 	}
 	return d, nil
-}
-
-// GetDurationOrDefault returns the time.Duration value of key, or fallback if key is unset
-// or whitespace-only. If key is set to a non-empty unparseable value, it panics with the key name
-// (without echoing the raw value). Prefer GetDuration for error handling without panics.
-func GetDurationOrDefault(key string, fallback time.Duration) time.Duration {
-	d, err := GetDuration(key, fallback)
-	if err != nil {
-		panic(err)
-	}
-	return d
 }
 
 // GetSlice splits the environment variable key by sep (default ","), trims whitespace from

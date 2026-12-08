@@ -306,7 +306,7 @@ func (h *Handler) handleColor(ctx context.Context, target slog.Handler, r slog.R
 		msgAttr = h.replaceAttr(nil, msgAttr)
 	}
 	if !msgAttr.Equal(slog.Attr{}) {
-		msg = colorize(ansiWhite, msgAttr.Value.String())
+		msg = colorize(ansiWhite, sanitizeColorMessage(msgAttr.Value.String()))
 	}
 
 	attrText, err := h.formatColorAttrs(ctx, target, r)
@@ -420,6 +420,15 @@ func recordHasTrace(r slog.Record) (hasTraceID, hasSpanID bool) {
 		return !hasTraceID || !hasSpanID
 	})
 	return hasTraceID, hasSpanID
+}
+
+func sanitizeColorMessage(s string) string {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return strconv.Quote(s)
+		}
+	}
+	return s
 }
 
 func colorize(code int, v string) string {

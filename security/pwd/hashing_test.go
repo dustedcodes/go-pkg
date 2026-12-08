@@ -232,3 +232,46 @@ func Test_ZeroValueAndHashVerifyHelpers(t *testing.T) {
 	areEqual(t, true, ok2)
 	areEqual(t, false, upgrade2)
 }
+
+func Test_StrictBase64EmptySaltAndCustomArgon2Params(t *testing.T) {
+	// Empty salt or empty hash must be rejected.
+	if _, err := parsePasswordHash("argon2id/65536/3/2/32..YWJj"); err == nil {
+		t.Error("expected error for empty salt")
+	}
+	if _, err := parsePasswordHash("argon2id/65536/3/2/32.YWJj."); err == nil {
+		t.Error("expected error for empty hash")
+	}
+	// Non-canonical base64 padding bits ("AB==" has non-zero trailing bits) must be rejected.
+	if _, err := parsePasswordHash("argon2id/65536/3/2/32.AB==.YWJj"); err == nil {
+		t.Error("expected strict base64 error for non-canonical salt padding")
+	}
+
+	// Invalid Argon2Params rejected.
+	if _, err := NewHasherWithParams(Argon2Params{MemoryKiB: 1, Time: 1, Threads: 1, KeyLen: 32}); err == nil {
+		t.Error("expected error for out-of-bounds MemoryKiB")
+	}
+	if _, err := NewValidatorWithParams(Argon2Params{MemoryKiB: 1024, Time: 0, Threads: 1, KeyLen: 32}); err == nil {
+		t.Error("expected error for out-of-bounds Time")
+	}
+
+	// Custom fast Argon2id parameters round-trip and trigger needsUpgrade on default validator.
+	fastParams := Argon2Params{MemoryKiB: 4096, Time: 1, Threads: 1, KeyLen: 32}
+	fastHasher, err := NewHasherWithParams(fastParams)
+	if err != nil {
+		t.Fatalf("NewHasherWithParams failed: %v", err)
+	}
+	fastValidator, err := NewValidatorWithParams(fastParams)
+	if err != nil {
+		t.Fatalf("NewValidatorWithParams failed: %v", err)
+	}
+
+	stored := fastHasher.ComputeHash("CustomParams!1")
+	ok, needsUpgrade := fastValidator.ValidatePassword("CustomParams!1", stored)
+	areEqual(t, true, ok)
+	areEqual(t, false, needsUpgrade)
+
+	// Default validator sees fastParams as outdated -> needsUpgrade=true.
+	okDef, upgradeDef := Verify("CustomParams!1", stored)
+	areEqual(t, true, okDef)
+	areEqual(t, true, upgradeDef)
+}

@@ -23,7 +23,7 @@ Every change — new package, refactor, bug fix, or API addition — must follow
 
 Assume all external input (HTTP requests, headers, paths, query strings, multipart uploads, tokens, ciphertexts, password hashes, `.env` files) is untrusted and potentially adversarial.
 
-- **Fail closed by default**: Empty allowlists deny traffic (`firewall.RestrictByIP`); unknown key IDs, expired tokens, and invalid signatures are rejected; untrusted peers cannot spoof proxy headers.
+- **Fail closed by default**: Empty allowlists deny traffic (`firewall.RestrictByPrefix`, `firewall.AllowHosts`); unknown key IDs, expired tokens, and invalid signatures are rejected; untrusted peers cannot spoof proxy headers.
 - **No secrets in logs or errors**: Redact sensitive headers (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`) and omit URL query strings by default; never echo raw `.env` lines, credentials, or password hashes into error messages.
 - **Modern cryptography & constant-time checks**:
   - Prefer authenticated encryption (**AES-GCM AEAD**) over unauthenticated modes (`AES-CBC`).
@@ -61,25 +61,25 @@ Keep external dependencies as few as possible to minimize supply-chain risk, mai
 | `config/env`, `config/parse` | Typed env/string getters | Clean fallbacks; keep zero external dependencies. |
 | `encoding/base36`, `encoding/base62` | Integer encoders/decoders | Exact integer arithmetic (no `float64` `math.Pow`), strict ASCII validation, overflow detection, safe negative handling. |
 | `http/atom`, `http/rss`, `http/sitemap` | XML feed & sitemap builders | `URLSet.XMLName` must be `xml.Name`; guard `nil` `*time.Location`; optional attributes use `,omitempty`. |
-| `http/htmlview` | HTML template rendering | Buffer rendered output in memory before calling `w.WriteHeader`; set `Content-Type: text/html; charset=utf-8`; return error on missing template key. |
+| `http/htmlview` | HTML template rendering | Buffer rendered output in memory before calling `w.WriteHeader`; set `Content-Type: text/html; charset=utf-8`; return error from `New` and on missing template key (`ErrTemplateNotFound` / `ErrWriteResponse`). |
 | `http/route` | Path routing (`ShiftPath`) | Always `path.Clean("/" + p)` before splitting; handle empty string without panicking. |
-| `http/webfile` | Uploaded `multipart.File` helpers | Sniff bytes via `http.DetectContentType(buff[:n])` before trusting filename extensions; stream `Hash` via `io.Copy`; always seek back to `io.SeekStart`. |
-| `http/middleware/assets` | CSS/JS bundler & static server | Protect `devMode` reloads with `sync.RWMutex`; serve static files via `os.OpenInRoot` + `http.ServeContent`; never panic on client write errors; use `minify/v2` and SHA-256 cache busting. |
-| `http/middleware/firewall` | Body limits & IP allowlist | Fail closed on empty allowlist; parse IPv4 & IPv6 via `net.SplitHostPort` + `netip.ParseAddr` (unmapped). |
+| `http/webfile` | `io.ReadSeeker` file helpers | Sniff bytes via `io.ReadFull` + `http.DetectContentType` before trusting filename extensions; stream `SHA256`/`HMACSHA256` via `io.Copy`; always seek back to `io.SeekStart` (including on read errors). |
+| `http/middleware/assets` | CSS/JS bundler & static server | Protect `devMode` reloads with `sync.RWMutex` and expose bundles only via lock-safe accessors (`CSSPath`/`JSPath`/`CSSBundle`/`JSBundle`); reject empty `dirPath`; serve static files via `os.OpenInRoot` + `http.ServeContent`; use `minify/v2` and SHA-256 cache busting. |
+| `http/middleware/firewall` | Body limits & CIDR/Host allowlists | Fail closed on empty allowlist (`RestrictByPrefix`, `AllowHosts`); parse IPv4 & IPv6 via `net.SplitHostPort` + `netip.ParseAddr` (unmapped). |
 | `http/middleware/headers` | Security response headers | Omit `Strict-Transport-Security` when `HSTSMaxAge <= 0`; `Security` leaves `includeSubDomains` opt-in; guard `HSTSPreload` on `HSTSIncludeSubDomains && HSTSMaxAge >= HSTSOneYear`; provide `DefaultSecurityOptions` and support CSP/CSP-Report-Only/Permissions/COOP/CORP via `SecurityWithOptions`. |
-| `http/middleware/healthz` | Liveness probe (`/ping`) | Handle `GET` and `HEAD` only; omit body on `HEAD`. |
-| `http/middleware/mware` | Middleware composition | Skip `nil` entries; outermost middleware executes first. |
-| `http/middleware/proxy` | Reverse proxy headers | Combine all `r.Header.Values("X-Forwarded-For")` headers; validate IPs via `netip.ParseAddr`; enforce trusted proxy CIDRs (`[]netip.Prefix`) via `GetRealIPFromTrusted`/`ForwardedHeadersFromTrusted` and preserve original peer in `PeerAddrFromContext`. |
-| `http/middleware/recoverer` | Panic recovery | Always re-panic `http.ErrAbortHandler`; guard `nil` `RecoverFunc` and `nil` returned handlers. |
-| `http/middleware/redirect` | HTTPS, host, trailing slash | Relative redirects in `TrailingSlash` collapsing leading `//`; build absolute URLs via `url.URL` (never raw `r.RequestURI`); `308` for non-GET/HEAD; case-insensitive host matching; enforce trusted proxies via `ForceHTTPSFromTrusted`/`HostsFromTrusted`. |
+| `http/middleware/healthz` | Liveness & readiness probes | Handle `GET` and `HEAD` only with `Cache-Control: no-store`; omit body on `HEAD`; support custom paths and readiness checks via `Probe`. |
+| `http/middleware/mware` | Middleware composition | Clone input slice and skip `nil` entries; outermost middleware executes first. |
+| `http/middleware/proxy` | Reverse proxy headers & trust helpers | Combine all header values and walk right-to-left (`ClientIPFromXFF`); enforce trusted proxy CIDRs (`[]netip.Prefix`) via shared `IsTrustedPeer`/`IsTrustedRequest`/`IsHTTPS` and preserve original peer in `PeerAddrFromContext`. |
+| `http/middleware/recoverer` | Panic recovery | Always re-panic `http.ErrAbortHandler`; guard `nil` `PanicHandler`; capture `debug.Stack()`. |
+| `http/middleware/redirect` | HTTPS, host, trailing slash | Relative redirects in `TrailingSlash` collapsing leading `//`; build absolute URLs via `url.URL` (never raw `r.RequestURI`); `308` for non-GET/HEAD; case-insensitive host matching; clone host maps; delegate HTTPS/proxy checks to `proxy.IsHTTPS`. |
 | `logging/handlers/logfmt` | Kubernetes/OTel logfmt `slog.Handler` | Default writer to `os.Stdout`; UTC `RFC3339Nano` timestamps; automatic top-level OTel `trace_id`/`span_id` extraction (including across `WithGroup`) with deduplication; `Color` off by default and synchronized under mutex when enabled; pass `testing/slogtest.TestHandler`. |
 | `logging/middlewares/httplogger` | OTel HTTP request logger | Completed-request logging enabled by default (`DisableRequestLogging` to disable); fail closed on proxy headers when `TrustedProxies` is empty unless `TrustAllProxies: true`; right-to-left XFF/`Forwarded` parsing; `IncludeQuery` and `IncludeHeaders` opt-in by default with sensitive headers always excluded; sanitize `X-Request-ID` and expose `RequestIDFromContext`; implement `Unwrap()` on response recorder. |
 | `logging/slogctx` | Context logger helpers | Guard `nil` context in `WithLogger`/`With`/`WithAttrs`/`WithGroup`/log helpers; return `slog.Default()` when context is `nil`, missing, or stores a `nil` `*slog.Logger`. |
 | `security/aes` | AES-GCM & AES-CBC | Prefer `NewGCM`/`EncryptGCM`/`DecryptGCM`; `DecryptCBC` validates minimum length & block alignment without panicking. |
 | `security/compare`, `security/sig` | Constant-time compare & HMAC | Always backed by `crypto/subtle.ConstantTimeCompare` / `crypto/hmac.Equal`. |
 | `security/pkcs7` | PKCS#7 padding | Constant-time `Unpad`; reject `padLen == 0` or `padLen > blockSize`; enforce `1 <= blockSize <= 255`; `Pad` allocates a fresh slice. |
-| `security/pwd` | Password hashing & policy | Argon2id default (`argon2id/65536/3/2/32`), bounded legacy PBKDF2 support via stdlib `crypto/pbkdf2`, rune-based `LengthCheck`, exported `ValidateFunc`. |
-| `security/rng` | CSPRNG byte helper | Backed by `crypto/rand`; reject negative lengths. |
+| `security/pwd` | Password hashing & policy | Argon2id default (`argon2id/65536/3/2/32`) with validated `Argon2Params`, strict base64 & non-empty salt/hash parsing, bounded legacy PBKDF2 support via stdlib `crypto/pbkdf2`, rune-based `LengthCheck`/`MaxLengthCheck`, exported `ValidateFunc`. |
+| `security/rng` | CSPRNG helpers | Backed by `crypto/rand`; return errors on invalid lengths/bounds (`Bytes`, `Hex`, `Base64URL`, `Int`). |
 | `security/token` | Expiring encrypted tokens | `v2` AES-GCM with `kid` key rotation and AAD binding `"v2.<kid>.<kind>"`; optional `LegacyKeys` for `v1` migration; strict base64 decoding; reject `.` in `kind` and `keyID`. |
 | `utils/*` | Small generic helpers | Use stdlib generics (`slices`, `maps`, `cmp.Ordered`); test helpers must call `t.Helper()`. |
 

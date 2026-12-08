@@ -22,16 +22,6 @@ func Bytes(length int) ([]byte, error) {
 	return b, nil
 }
 
-// GenerateBytes generates a cryptographically secure random byte slice of the given length.
-// It panics if length is negative. Prefer Bytes when error handling is desired.
-func GenerateBytes(length int) []byte {
-	b, err := Bytes(length)
-	if err != nil {
-		panic(err.Error())
-	}
-	return b
-}
-
 // Hex generates byteLen cryptographically secure random bytes encoded as lowercase hex.
 func Hex(byteLen int) (string, error) {
 	b, err := Bytes(byteLen)

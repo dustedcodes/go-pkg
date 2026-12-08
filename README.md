@@ -21,7 +21,7 @@ go get github.com/dustedcodes/go-pkg
 
 Configuration helpers for loading and parsing environment variables:
 - `config/dotenv` — Load `.env` files into environment variables (`Load`, `LoadOptional`, `Parse`; supports comments, UTF-8 BOM, quoted values, `export`, CRLF, last-key-wins for duplicates, and preserves pre-existing environment variables).
-- `config/env` — Typed environment variable getters (`GetBool`, `GetInt`, `GetInt64`, `GetFloat64`, `GetDuration`, `GetSlice`, `GetPrefixes`, `Require`, plus `*OrDefault` helpers).
+- `config/env` — Typed, non-panicking environment variable getters (`GetOrDefault`, `GetNonEmptyOrDefault`, `Require`, `GetBool`, `GetInt`, `GetInt64`, `GetFloat64`, `GetDuration`, `GetSlice`, `GetPrefixes`).
 - `config/parse` — Whitespace-trimming, fault-tolerant typed string parsers (`Bool`, `Int`, `Int64`, `Float64`, `Duration`).
 
 ### `encoding`
@@ -34,17 +34,17 @@ Compact integer encoding schemes:
 
 Utilities and middleware built on top of `net/http`:
 - `http/atom`, `http/rss`, `http/sitemap` — Feed and XML sitemap generators.
-- `http/htmlview` — Buffered HTML template view rendering helpers with optional dev hot reload (`New` with `template.FuncMap` & error returns, `Render`, `WriteView`, plus legacy `NewWriter`/`NewWriterFS`).
-- `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`), SHA-256 cache buster, `ETag`/conditional requests, lock-safe `CSSPath`/`JSPath` accessors, and static file server confined with `os.OpenInRoot` (`NewWithOptions`, `NewFSWithOptions`, `NewMiddleware`, `NewMiddlewareFS`).
-- `http/middleware/firewall` — Request size limiting (`LimitRequestSize`), fail-closed CIDR/IP allowlisting (`RestrictByPrefix`, `RestrictByIP`), and fail-closed `Host` allowlisting (`AllowHosts`).
+- `http/htmlview` — Buffered HTML template view rendering helpers with optional dev hot reload (`New` with `template.FuncMap` & error returns, `Render`, `WriteView`).
+- `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`), SHA-256 cache buster, `ETag`/conditional requests, race-free `CSSPath`/`JSPath`/`CSSBundle`/`JSBundle` accessors, and static file server confined with `os.OpenInRoot` (`New`, `NewFS`).
+- `http/middleware/firewall` — Request size limiting (`LimitRequestSize`), fail-closed CIDR allowlisting (`RestrictByPrefix`), and fail-closed `Host` allowlisting (`AllowHosts`).
 - `http/middleware/headers` — Security headers middleware (`Security`, `DefaultSecurityOptions`, `SecurityWithOptions`, and header/HSTS duration constants, including CSP, CSP-Report-Only, Permissions-Policy, COOP, and CORP).
 - `http/middleware/healthz` — Liveness & readiness probe middleware (`LivenessProbe`, `Probe`) with `Cache-Control: no-store`.
 - `http/middleware/mware` — Middleware chain composition (`Bind`, `Middleware` type alias).
-- `http/middleware/proxy` — Reverse proxy forwarding header helpers (`GetRealIPFromTrusted`, `ForwardedHeadersFromTrusted`, `ParseTrustedProxies`, `PeerAddrFromContext`).
-- `http/middleware/recoverer` — Panic recovery middleware (`HandlePanics`, `HandlePanicsWith`; properly re-panics `http.ErrAbortHandler`).
+- `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`GetRealIPFromTrusted`, `ForwardedHeadersFromTrusted`, `ParseTrustedProxies`, `PeerAddr`, `IsTrustedPeer`, `IsTrustedRequest`, `IsHTTPS`, `ClientIPFromXFF`).
+- `http/middleware/recoverer` — Panic recovery middleware (`HandlePanics` with direct `PanicHandler` and captured stack trace; properly re-panics `http.ErrAbortHandler`).
 - `http/middleware/redirect` — Safe case-insensitive HTTPS enforcement (`ForceHTTPSFromTrusted`), canonical host redirects (`HostsFromTrusted`), and relative `TrailingSlash` normalization.
 - `http/route` — Lightweight path routing helper (`ShiftPath`).
-- `http/webfile` — Content-sniffed MIME detection and streaming SHA-256/HMAC-SHA256 hashing (`DetectMimeType`, `SHA256`, `HMACSHA256`, plus multipart `MimeType`/`Hash`).
+- `http/webfile` — Content-sniffed MIME detection and streaming SHA-256/HMAC-SHA256 hashing for any `io.ReadSeeker` (`DetectMimeType`, `SHA256`, `HMACSHA256`).
 
 ### `logging`
 
@@ -145,8 +145,8 @@ Cryptographic and authentication helpers:
 - `security/aes` — AES-GCM authenticated encryption (`NewGCM`, `EncryptGCM`/`DecryptGCM`, recommended) and explicit AES-CBC helpers (`EncryptCBC`/`DecryptCBC`).
 - `security/compare` — Constant-time byte comparison (`crypto/subtle`).
 - `security/pkcs7` — PKCS#7 padding and constant-time unpadding.
-- `security/pwd` — Password hashing (defaults to **Argon2id** with automatic upgrade detection for legacy PBKDF2 hashes) and rune-aware password policy validation.
-- `security/rng` — Cryptographically secure random byte generation (`crypto/rand`).
+- `security/pwd` — Password hashing (defaults to **Argon2id** with configurable `Argon2Params` and automatic upgrade detection for legacy PBKDF2 hashes) and rune-aware password policy validation.
+- `security/rng` — Cryptographically secure random byte, hex, Base64URL, and uniform integer generation (`Bytes`, `Hex`, `Base64URL`, `Int`).
 - `security/sig` — HMAC signing and constant-time verification (`crypto/hmac`).
 - `security/token` — Authenticated, encrypted, expiring tokens (`NewGCMGenerator` / `NewGCMValidator` for versioned `v2` AES-GCM tokens with zero-downtime key rotation and optional legacy `v1` migration via `LegacyKeys`).
 

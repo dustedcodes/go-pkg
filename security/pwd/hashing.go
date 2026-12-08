@@ -195,15 +195,15 @@ func parsePasswordHash(pwdh string) (*passwordHash, error) {
 	// Get the strategy, encoded salt and encoded hash in the correct order.
 	strategy, encSalt, encHash := actualParams[0], actualParams[1], actualParams[2]
 
-	// If the salt is not base64 encoded then it's an invalid hash.
-	salt, err := base64.StdEncoding.DecodeString(encSalt)
-	if err != nil {
+	// If the salt is not valid non-empty strict base64 then it's an invalid hash.
+	salt, err := base64.StdEncoding.Strict().DecodeString(encSalt)
+	if err != nil || len(salt) == 0 {
 		return nil, errInvalidPwdh
 	}
 
-	// If the hash is not base64 encoded then it's an invalid hash.
-	hash, err := base64.StdEncoding.DecodeString(encHash)
-	if err != nil {
+	// If the hash is not valid non-empty strict base64 then it's an invalid hash.
+	hash, err := base64.StdEncoding.Strict().DecodeString(encHash)
+	if err != nil || len(hash) == 0 {
 		return nil, errInvalidPwdh
 	}
 
@@ -219,6 +219,50 @@ func parsePasswordHash(pwdh string) (*passwordHash, error) {
 // ------------------
 // Hash Generator
 // ------------------
+
+// Argon2Params configures the Argon2id cost parameters for password hashing.
+type Argon2Params struct {
+	MemoryKiB uint32
+	Time      uint32
+	Threads   uint8
+	KeyLen    uint32
+}
+
+// DefaultArgon2Params returns the default Argon2id parameters:
+// 64 MiB memory, 3 iterations, 2 threads, and a 32-byte key.
+func DefaultArgon2Params() Argon2Params {
+	return Argon2Params{
+		MemoryKiB: 65536,
+		Time:      3,
+		Threads:   2,
+		KeyLen:    32,
+	}
+}
+
+// Strategy validates p against safe Argon2id bounds and formats it as a strategy string.
+func (p Argon2Params) Strategy() (string, error) {
+	if p.MemoryKiB < minArgon2MemKiB || p.MemoryKiB > maxArgon2MemKiB {
+		return "", fmt.Errorf("pwd: MemoryKiB must be in [%d, %d], got %d", minArgon2MemKiB, maxArgon2MemKiB, p.MemoryKiB)
+	}
+	if p.Time < minArgon2Time || p.Time > maxArgon2Time {
+		return "", fmt.Errorf("pwd: Time must be in [%d, %d], got %d", minArgon2Time, maxArgon2Time, p.Time)
+	}
+	if p.Threads < minArgon2Threads || p.Threads > maxArgon2Threads {
+		return "", fmt.Errorf("pwd: Threads must be in [%d, %d], got %d", minArgon2Threads, maxArgon2Threads, p.Threads)
+	}
+	if p.KeyLen < minArgon2KeyLen || p.KeyLen > maxHashLen {
+		return "", fmt.Errorf("pwd: KeyLen must be in [%d, %d], got %d", minArgon2KeyLen, maxHashLen, p.KeyLen)
+	}
+	return fmt.Sprintf("argon2id/%d/%d/%d/%d", p.MemoryKiB, p.Time, p.Threads, p.KeyLen), nil
+}
+
+func defaultSalt(length int) []byte {
+	b, err := rng.Bytes(length)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
 
 // ErrEmptyPassword is returned by Hash when the provided password is empty.
 var ErrEmptyPassword = errors.New("pwd: password must not be empty")
@@ -267,7 +311,7 @@ func newHasher(
 func (h *Hasher) computePasswordHash(password string) *passwordHash {
 	generateSalt := h.generateSalt
 	if generateSalt == nil {
-		generateSalt = rng.GenerateBytes
+		generateSalt = defaultSalt
 	}
 	strategy := h.strategy
 	if strategy == "" {
@@ -300,12 +344,29 @@ func (h *Hasher) ComputeHash(password string) string {
 	return h.computePasswordHash(password).String()
 }
 
-// NewHasher creates a new Hasher instance using the default hashing strategy.
+// NewHasher creates a new Hasher instance using the default Argon2id hashing strategy.
 func NewHasher() *Hasher {
 	return newHasher(
-		rng.GenerateBytes,
+		defaultSalt,
 		createPasswordHashingStrategy,
 		defaultStrategy)
+}
+
+// NewHasherWithParams creates a Hasher configured with validated Argon2id parameters.
+func NewHasherWithParams(params Argon2Params) (*Hasher, error) {
+	strategy, err := params.Strategy()
+	if err != nil {
+		return nil, err
+	}
+	computeHash, err := createPasswordHashingStrategy(strategy)
+	if err != nil {
+		return nil, err
+	}
+	return &Hasher{
+		generateSalt: defaultSalt,
+		computeHash:  computeHash,
+		strategy:     strategy,
+	}, nil
 }
 
 // ------------------
@@ -376,10 +437,22 @@ func (v *Validator) ValidatePassword(password, passwordHash string) (ok, needsUp
 	return v.validatePassword(password, pwdh)
 }
 
-// NewValidator creates a new Validator instance.
+// NewValidator creates a new Validator instance targeting the default Argon2id strategy.
 func NewValidator() *Validator {
 	return newValidator(
 		parsePasswordHash,
 		createPasswordHashingStrategy,
 		defaultStrategy)
+}
+
+// NewValidatorWithParams creates a Validator whose needsUpgrade target matches params.
+func NewValidatorWithParams(params Argon2Params) (*Validator, error) {
+	strategy, err := params.Strategy()
+	if err != nil {
+		return nil, err
+	}
+	return newValidator(
+		parsePasswordHash,
+		createPasswordHashingStrategy,
+		strategy), nil
 }

@@ -198,4 +198,19 @@ func TestSharedTrustHelpers(t *testing.T) {
 	if gotEmpty := ClientIPFromXFF(nil, trusted); gotEmpty != "" {
 		t.Errorf("ClientIPFromXFF empty = %q, want empty", gotEmpty)
 	}
+
+	// GetRealIPFromTrusted resists leftmost X-Forwarded-For spoofing across multiple headers.
+	var gotRealIP string
+	mw := GetRealIPFromTrusted(trusted, "X-Forwarded-For")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRealIP = r.RemoteAddr
+		w.WriteHeader(http.StatusOK)
+	}))
+	reqXFF := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	reqXFF.RemoteAddr = "10.0.0.5:443"
+	reqXFF.Header.Add("X-Forwarded-For", "6.6.6.6")
+	reqXFF.Header.Add("X-Forwarded-For", "203.0.113.9, 10.0.0.2")
+	mw.ServeHTTP(httptest.NewRecorder(), reqXFF)
+	if gotRealIP != "203.0.113.9" {
+		t.Errorf("GetRealIPFromTrusted XFF = %q, want 203.0.113.9", gotRealIP)
+	}
 }

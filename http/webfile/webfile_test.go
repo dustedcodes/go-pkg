@@ -2,36 +2,46 @@ package webfile
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
-	"mime/multipart"
 	"strings"
 	"testing"
 )
 
-type memMultipartFile struct {
-	*bytes.Reader
+type failingReadSeeker struct {
+	pos int64
 }
 
-func (m *memMultipartFile) Close() error { return nil }
+func (f *failingReadSeeker) Read(_ []byte) (int, error) {
+	f.pos += 10
+	return 0, errors.New("disk read failed")
+}
 
-func TestMimeType_SniffsContentNotExtension(t *testing.T) {
+func (f *failingReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekStart {
+		f.pos = offset
+	}
+	return f.pos, nil
+}
+
+func TestDetectMimeType_SniffsContentAndResetsCursor(t *testing.T) {
 	// Attacker uploads HTML disguised with a .png filename.
 	payload := []byte("<!DOCTYPE html><html><script>alert(1)</script></html>")
-	f := &memMultipartFile{Reader: bytes.NewReader(payload)}
-	h := &multipart.FileHeader{Filename: "evil.png", Size: int64(len(payload))}
+	r := bytes.NewReader(payload)
 
-	got, err := MimeType(f, h)
+	got, err := DetectMimeType(r)
 	if err != nil {
-		t.Fatalf("MimeType failed: %v", err)
+		t.Fatalf("DetectMimeType failed: %v", err)
 	}
 	if !strings.HasPrefix(got, "text/html") {
 		t.Fatalf("expected text/html from content sniffing, got %q", got)
 	}
 
 	// Verify cursor was reset to start.
-	rest, err := io.ReadAll(f)
+	rest, err := io.ReadAll(r)
 	if err != nil {
 		t.Fatalf("ReadAll failed: %v", err)
 	}
@@ -40,49 +50,25 @@ func TestMimeType_SniffsContentNotExtension(t *testing.T) {
 	}
 
 	// Empty file should not fail with io.EOF.
-	empty := &memMultipartFile{Reader: bytes.NewReader(nil)}
-	if _, err := MimeType(empty, &multipart.FileHeader{Filename: "empty.txt"}); err != nil {
-		t.Fatalf("MimeType failed on empty file: %v", err)
+	if _, err := DetectMimeType(bytes.NewReader(nil)); err != nil {
+		t.Fatalf("DetectMimeType failed on empty file: %v", err)
+	}
+
+	// Read error still resets cursor back to 0.
+	fr := &failingReadSeeker{}
+	if _, err := DetectMimeType(fr); err == nil {
+		t.Fatal("expected read error")
+	}
+	if fr.pos != 0 {
+		t.Errorf("expected cursor reset to 0 on read error, got %d", fr.pos)
 	}
 }
 
-func TestHash_StreamsAndResetsCursor(t *testing.T) {
+func TestSHA256AndHMACSHA256_SeekToStartAndReset(t *testing.T) {
 	payload := bytes.Repeat([]byte("hello world!"), 1024)
-	salt := []byte("my-salt")
-	f := &memMultipartFile{Reader: bytes.NewReader(payload)}
-	h := &multipart.FileHeader{Filename: "doc.txt", Size: int64(len(payload))}
-
-	got, err := Hash(f, h, salt)
-	if err != nil {
-		t.Fatalf("Hash failed: %v", err)
-	}
-
-	expectedSum := sha256.Sum256(append(bytes.Clone(payload), salt...))
-	want := hex.EncodeToString(expectedSum[:])
-	if got != want {
-		t.Fatalf("Hash = %q, want %q", got, want)
-	}
-
-	// Verify cursor reset.
-	pos, err := f.Seek(0, io.SeekCurrent)
-	if err != nil || pos != 0 {
-		t.Fatalf("expected file cursor at 0, got %d (err=%v)", pos, err)
-	}
-}
-
-func TestReadSeekerHelpersSeekToStartBeforeReading(t *testing.T) {
-	payload := []byte("<!DOCTYPE html><html><body>hi</body></html>")
 	r := bytes.NewReader(payload)
-	// Advance cursor partway before calling DetectMimeType / SHA256 / HMACSHA256.
-	if _, err := r.Seek(10, io.SeekStart); err != nil {
-		t.Fatalf("Seek failed: %v", err)
-	}
 
-	ct, err := DetectMimeType(r)
-	if err != nil || !strings.HasPrefix(ct, "text/html") {
-		t.Fatalf("DetectMimeType = (%q, %v)", ct, err)
-	}
-
+	// Advance cursor partway before calling SHA256.
 	if _, seekErr := r.Seek(15, io.SeekStart); seekErr != nil {
 		t.Fatalf("Seek failed: %v", seekErr)
 	}
@@ -92,11 +78,28 @@ func TestReadSeekerHelpersSeekToStartBeforeReading(t *testing.T) {
 		t.Fatalf("SHA256 = (%q, %v)", gotHash, err)
 	}
 
+	pos, err := r.Seek(0, io.SeekCurrent)
+	if err != nil || pos != 0 {
+		t.Fatalf("expected cursor at 0, got %d (err=%v)", pos, err)
+	}
+
 	if _, hmacErr := HMACSHA256(r, nil); hmacErr == nil {
 		t.Fatal("expected error for empty HMAC key")
 	}
-	mac, err := HMACSHA256(r, []byte("secret-key"))
-	if err != nil || len(mac) != 64 {
-		t.Fatalf("HMACSHA256 = (%q, %v)", mac, err)
+	key := []byte("secret-key")
+	gotMAC, err := HMACSHA256(r, key)
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write(payload)
+	if err != nil || gotMAC != hex.EncodeToString(mac.Sum(nil)) {
+		t.Fatalf("HMACSHA256 = (%q, %v)", gotMAC, err)
+	}
+
+	// Read error resets cursor back to 0.
+	fr := &failingReadSeeker{}
+	if _, err := SHA256(fr); err == nil {
+		t.Fatal("expected read error from SHA256")
+	}
+	if fr.pos != 0 {
+		t.Errorf("expected SHA256 cursor reset to 0 on read error, got %d", fr.pos)
 	}
 }

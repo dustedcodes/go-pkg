@@ -129,7 +129,7 @@ func cloneTemplateFiles(templateFiles map[string][]string) map[string][]string {
 }
 
 // New creates a new Writer from opts, validating LayoutName and pre-parsing all configured
-// templates. Unlike NewWriter and NewWriterFS, New returns errors instead of panicking.
+// templates. It returns an error instead of panicking on invalid templates or layouts.
 func New(opts Options) (*Writer, error) {
 	if opts.LayoutName == "" {
 		return nil, errors.New("htmlview: LayoutName must not be empty")
@@ -156,52 +156,4 @@ func New(opts Options) (*Writer, error) {
 	}
 
 	return hw, nil
-}
-
-// NewWriter creates a new Writer, pre-parsing all configured templates from disk.
-// It panics if any template fails to parse. Prefer New for error returns and template.FuncMap support.
-func NewWriter(
-	hotReload bool,
-	layoutName string,
-	templateFiles map[string][]string,
-) *Writer {
-	cloned := cloneTemplateFiles(templateFiles)
-	templates := make(map[string]*template.Template, len(cloned))
-	for key, files := range cloned {
-		templates[key] = template.Must(template.ParseFiles(files...))
-	}
-
-	return &Writer{
-		hotReload:     hotReload,
-		layoutName:    layoutName,
-		templateFiles: cloned,
-		templates:     templates,
-	}
-}
-
-// NewWriterFS creates a new Writer backed by an fs.FS (such as embed.FS),
-// pre-parsing all configured templates. It panics if fsys is nil or any template fails to parse.
-// Prefer New for error returns and template.FuncMap support.
-func NewWriterFS(
-	fsys fs.FS,
-	hotReload bool,
-	layoutName string,
-	templateFiles map[string][]string,
-) *Writer {
-	if fsys == nil {
-		panic("htmlview: fsys must not be nil")
-	}
-	cloned := cloneTemplateFiles(templateFiles)
-	templates := make(map[string]*template.Template, len(cloned))
-	for key, files := range cloned {
-		templates[key] = template.Must(template.ParseFS(fsys, files...))
-	}
-
-	return &Writer{
-		fsys:          fsys,
-		hotReload:     hotReload,
-		layoutName:    layoutName,
-		templateFiles: cloned,
-		templates:     templates,
-	}
 }

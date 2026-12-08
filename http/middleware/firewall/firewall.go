@@ -1,11 +1,11 @@
-// Package firewall provides HTTP middleware for request size limiting and IP allowlisting.
+// Package firewall provides HTTP middleware for request size limiting, CIDR allowlisting,
+// and Host header allowlisting.
 package firewall
 
 import (
 	"net"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strings"
 )
 
@@ -34,47 +34,6 @@ func extractIP(remoteAddr string) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 	return addr.Unmap(), true
-}
-
-// RestrictByIP allows requests only from IP addresses present in whitelisted.
-// It fails closed when whitelisted is empty. If unauthorized is nil, HTTP 403 Forbidden is returned.
-func RestrictByIP(
-	whitelisted []net.IP,
-	unauthorized http.HandlerFunc,
-) func(http.Handler) http.Handler {
-	allowed := make([]netip.Addr, 0, len(whitelisted))
-	for _, ip := range whitelisted {
-		if addr, ok := netip.AddrFromSlice(ip); ok {
-			allowed = append(allowed, addr.Unmap())
-		}
-	}
-
-	deny := unauthorized
-	if deny == nil {
-		deny = func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
-		}
-	}
-
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(
-			func(w http.ResponseWriter, r *http.Request) {
-				if len(allowed) == 0 {
-					deny(w, r)
-					return
-				}
-				requestIP, ok := extractIP(r.RemoteAddr)
-				if !ok {
-					deny(w, r)
-					return
-				}
-				if slices.Contains(allowed, requestIP) {
-					next.ServeHTTP(w, r)
-					return
-				}
-				deny(w, r)
-			})
-	}
 }
 
 // RestrictByPrefix allows requests only when the client IP (r.RemoteAddr) falls within
