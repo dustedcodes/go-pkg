@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func TestWriter_WriteView(t *testing.T) {
@@ -53,5 +54,37 @@ func TestWriter_WriteView(t *testing.T) {
 	}
 	if rec3.Flushed || rec3.Body.Len() != 0 {
 		t.Error("expected no body written on template execution failure")
+	}
+}
+
+func TestWriter_WriteViewFS(t *testing.T) {
+	fsys := fstest.MapFS{
+		"templates/layout.html": &fstest.MapFile{
+			Data: []byte(`{{define "layout"}}<html>{{template "body" .}}</html>{{end}}`),
+		},
+		"templates/page.html": &fstest.MapFile{
+			Data: []byte(`{{define "body"}}<h1>{{.Title}}</h1>{{end}}`),
+		},
+	}
+
+	for _, hotReload := range []bool{false, true} {
+		w := NewWriterFS(fsys, hotReload, "layout", map[string][]string{
+			"home": {"templates/layout.html", "templates/page.html"},
+		})
+
+		rec := httptest.NewRecorder()
+		err := w.WriteView(rec, http.StatusOK, "home", struct{ Title string }{Title: "Embedded"})
+		if err != nil {
+			t.Fatalf("WriteViewFS(hotReload=%v) failed: %v", hotReload, err)
+		}
+		if rec.Code != http.StatusOK {
+			t.Errorf("status = %d, want 200", rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
+			t.Errorf("Content-Type = %q, want text/html; charset=utf-8", ct)
+		}
+		if rec.Body.String() != "<html><h1>Embedded</h1></html>" {
+			t.Errorf("body = %q", rec.Body.String())
+		}
 	}
 }

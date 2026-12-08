@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"net/http"
+	"slices"
 )
 
 // Writer renders named HTML templates using a shared layout.
 type Writer struct {
+	fsys          fs.FS
 	hotReload     bool
 	layoutName    string
 	templateFiles map[string][]string
@@ -27,13 +30,17 @@ func (hw *Writer) WriteView(
 	var t *template.Template
 	var err error
 
-	// In production use pre-parsed templates; in development reload from disk.
+	// In production use pre-parsed templates; in development reload from the source.
 	if hw.hotReload {
 		files, ok := hw.templateFiles[key]
 		if !ok || len(files) == 0 {
 			return fmt.Errorf("template with key %q not found", key)
 		}
-		t, err = template.ParseFiles(files...)
+		if hw.fsys != nil {
+			t, err = template.ParseFS(hw.fsys, files...)
+		} else {
+			t, err = template.ParseFiles(files...)
+		}
 		if err != nil {
 			return fmt.Errorf("error parsing template with key %q: %w", key, err)
 		}
@@ -60,22 +67,57 @@ func (hw *Writer) WriteView(
 	return nil
 }
 
-// NewWriter creates a new Writer, pre-parsing all configured templates.
+func cloneTemplateFiles(templateFiles map[string][]string) map[string][]string {
+	cloned := make(map[string][]string, len(templateFiles))
+	for key, files := range templateFiles {
+		cloned[key] = slices.Clone(files)
+	}
+	return cloned
+}
+
+// NewWriter creates a new Writer, pre-parsing all configured templates from disk.
 // It panics if any template fails to parse.
 func NewWriter(
 	hotReload bool,
 	layoutName string,
 	templateFiles map[string][]string,
 ) *Writer {
-	templates := make(map[string]*template.Template, len(templateFiles))
-	for key, files := range templateFiles {
+	cloned := cloneTemplateFiles(templateFiles)
+	templates := make(map[string]*template.Template, len(cloned))
+	for key, files := range cloned {
 		templates[key] = template.Must(template.ParseFiles(files...))
 	}
 
 	return &Writer{
 		hotReload:     hotReload,
 		layoutName:    layoutName,
-		templateFiles: templateFiles,
+		templateFiles: cloned,
+		templates:     templates,
+	}
+}
+
+// NewWriterFS creates a new Writer backed by an fs.FS (such as embed.FS),
+// pre-parsing all configured templates. It panics if fsys is nil or any template fails to parse.
+func NewWriterFS(
+	fsys fs.FS,
+	hotReload bool,
+	layoutName string,
+	templateFiles map[string][]string,
+) *Writer {
+	if fsys == nil {
+		panic("htmlview: fsys must not be nil")
+	}
+	cloned := cloneTemplateFiles(templateFiles)
+	templates := make(map[string]*template.Template, len(cloned))
+	for key, files := range cloned {
+		templates[key] = template.Must(template.ParseFS(fsys, files...))
+	}
+
+	return &Writer{
+		fsys:          fsys,
+		hotReload:     hotReload,
+		layoutName:    layoutName,
+		templateFiles: cloned,
 		templates:     templates,
 	}
 }
