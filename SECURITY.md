@@ -19,7 +19,7 @@ We aim to acknowledge reports within 48 hours and coordinate a fix and disclosur
 
 ## Security Guidance for Consumers
 
-- **`security/aes`**: Prefer `NewGCM` or `EncryptGCM` / `DecryptGCM` (authenticated AES-GCM). `EncryptCBC` / `DecryptCBC` (and deprecated `Encrypt` / `Decrypt`) use unauthenticated AES-CBC and must only be used when paired with Encrypt-then-MAC authentication.
+- **`security/aes`**: Prefer `NewGCM` or `EncryptGCM` / `DecryptGCM` (authenticated AES-GCM). `EncryptCBC` / `DecryptCBC` use unauthenticated AES-CBC and must only be used when paired with Encrypt-then-MAC authentication.
 - **`security/sig`**: Prefer `New` / `NewSHA256` (`Signer`) over top-level `Compute` / `Validate` so empty signing keys are rejected at startup.
 - **`security/token`**: Prefer `NewGCMGenerator` / `NewGCMValidator` (versioned `v2` AES-GCM tokens with URL-safe key IDs for zero-downtime key rotation and sentinel errors such as `ErrExpired`). Use `LegacyKeys` only during migration from `v1` tokens.
 - **`security/pwd`**: Default hashing uses Argon2id (`64 MiB`, `t=3`, `p=2`). Prefer `Hash` / `Verify` (which reject empty passwords), pair `DefaultPolicy` with `MaxLengthCheck` on public registration endpoints, and always check `needsUpgrade` on successful login to re-hash legacy passwords.

@@ -15,12 +15,12 @@ func Test_EncryptAndDecrypt_ReturnsInitialMessage(t *testing.T) {
 	}
 	plain := []byte{255, 166, 255, 18, 245, 164, 155, 234, 219, 108, 114, 42, 90}
 
-	ciphertext, err := Encrypt(key, plain)
+	ciphertext, err := EncryptCBC(key, plain)
 	if err != nil {
 		t.Fatalf("Error when encrypting message: %v", err)
 	}
 
-	plain2, err := Decrypt(key, ciphertext)
+	plain2, err := DecryptCBC(key, ciphertext)
 	if err != nil {
 		t.Fatalf("Error when decrypting message: %v", err)
 	}
@@ -49,7 +49,7 @@ func Test_Decrypt_WithEncryptedMessageFromDotnet_ReturnsCorrectPlainMessage(t *t
 	}
 	expected := "The world is flat, but don't tell anyone."
 
-	plain, err := Decrypt(key, ciphertext)
+	plain, err := DecryptCBC(key, ciphertext)
 	if err != nil {
 		t.Fatalf("Error when decrypting message: %v", err)
 	}
@@ -62,7 +62,7 @@ func Test_Decrypt_WithEncryptedMessageFromDotnet_ReturnsCorrectPlainMessage(t *t
 func Test_Decrypt_MalformedCiphertextDoesNotPanic(t *testing.T) {
 	key := bytes.Repeat([]byte{0x42}, 32)
 	for _, bad := range [][]byte{{}, make([]byte, 5), make([]byte, 16), make([]byte, 33)} {
-		if _, err := Decrypt(key, bad); err == nil {
+		if _, err := DecryptCBC(key, bad); err == nil {
 			t.Errorf("expected error for ciphertext len=%d", len(bad))
 		}
 	}
@@ -104,16 +104,16 @@ func Test_EncryptAndDecryptGCM(t *testing.T) {
 	}
 }
 
-func FuzzDecrypt(f *testing.F) {
+func FuzzDecryptCBC(f *testing.F) {
 	key := bytes.Repeat([]byte{0x42}, 32)
-	valid, _ := Encrypt(key, []byte("seed plaintext"))
+	valid, _ := EncryptCBC(key, []byte("seed plaintext"))
 	f.Add(valid)
 	f.Add([]byte{})
 	f.Add(make([]byte, 16))
 	f.Add(make([]byte, 32))
 
 	f.Fuzz(func(_ *testing.T, ciphertext []byte) {
-		_, _ = Decrypt(key, ciphertext)
+		_, _ = DecryptCBC(key, ciphertext)
 	})
 }
 

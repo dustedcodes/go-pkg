@@ -2,10 +2,15 @@ package token
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dustedcodes/go-pkg/security/aes"
+	"github.com/dustedcodes/go-pkg/security/sig"
 )
 
 func testKeys() ([]byte, []byte) {
@@ -15,22 +20,45 @@ func testKeys() ([]byte, []byte) {
 		196, 180, 143, 219, 86, 140, 248, 46,
 		94, 222, 169, 200, 175, 219, 104, 138,
 	}
-	sig := []byte("some-test-signing-key-32-bytes!!")
-	return enc, sig
+	signing := []byte("some-test-signing-key-32-bytes!!")
+	return enc, signing
+}
+
+// generateLegacyV1Token emits a v1 (AES-CBC + HMAC-SHA256) token for testing LegacyKeys migration.
+func generateLegacyV1Token(tb testing.TB, encKey, sigKey []byte, kind string, data []byte, ttl time.Duration) string {
+	tb.Helper()
+	expiry := time.Now().UTC().Add(ttl)
+	plainText := fmt.Sprintf("%s.%s.%s", kind, base64.RawURLEncoding.EncodeToString(data), expiry.Format(time.RFC3339))
+	ciphertext, err := aes.EncryptCBC(encKey, []byte(plainText))
+	if err != nil {
+		tb.Fatalf("EncryptCBC failed: %v", err)
+	}
+	signature := sig.ComputeSHA256(sigKey, ciphertext)
+	return fmt.Sprintf(
+		"%s.%s",
+		base64.RawURLEncoding.EncodeToString(signature),
+		base64.RawURLEncoding.EncodeToString(ciphertext),
+	)
 }
 
 func Test_RoundTrip(t *testing.T) {
-	encryptionKey, signingKey := testKeys()
+	encryptionKey, _ := testKeys()
 	tokenData := "bla bla FOO!BAR"
 	duration := 30 * time.Minute
 
-	generator := NewGenerator(encryptionKey, signingKey)
+	generator, err := NewGCMGenerator("k1", encryptionKey)
+	if err != nil {
+		t.Fatalf("NewGCMGenerator failed: %v", err)
+	}
 	tok, err := generator.Generate("1", []byte(tokenData), duration)
 	if err != nil {
 		t.Fatalf("Unexpected error when generating token: %v", err)
 	}
 
-	validator := NewValidator(encryptionKey, signingKey)
+	validator, err := NewGCMValidator(map[string][]byte{"k1": encryptionKey})
+	if err != nil {
+		t.Fatalf("NewGCMValidator failed: %v", err)
+	}
 	verifiedData, _, err := validator.Validate("1", tok)
 	if err != nil {
 		t.Fatalf("Unexpected error when validating token: %v", err)
@@ -41,8 +69,11 @@ func Test_RoundTrip(t *testing.T) {
 }
 
 func Test_Generate_RejectsInvalidKind(t *testing.T) {
-	enc, sig := testKeys()
-	g := NewGenerator(enc, sig)
+	enc, _ := testKeys()
+	g, err := NewGCMGenerator("k1", enc)
+	if err != nil {
+		t.Fatalf("NewGCMGenerator failed: %v", err)
+	}
 
 	for _, kind := range []string{"", "auth.session", "."} {
 		if _, err := g.Generate(kind, []byte("data"), time.Minute); err == nil {
@@ -51,15 +82,17 @@ func Test_Generate_RejectsInvalidKind(t *testing.T) {
 	}
 }
 
-func Test_Validate_FailureCases(t *testing.T) {
-	enc, sig := testKeys()
-	g := NewGenerator(enc, sig)
-	v := NewValidator(enc, sig)
-
-	tok, err := g.Generate("session", []byte("user-123"), time.Minute)
+func Test_Validate_LegacyV1FailureCases(t *testing.T) {
+	enc, signing := testKeys()
+	v, err := NewGCMValidator(
+		map[string][]byte{"k1": enc},
+		LegacyKeys{EncryptionKey: enc, SigningKey: signing},
+	)
 	if err != nil {
-		t.Fatalf("Generate failed: %v", err)
+		t.Fatalf("NewGCMValidator failed: %v", err)
 	}
+
+	tok := generateLegacyV1Token(t, enc, signing, "session", []byte("user-123"), time.Minute)
 
 	// Wrong kind
 	if _, _, valErr := v.Validate("reset", tok); valErr == nil {
@@ -85,13 +118,10 @@ func Test_Validate_FailureCases(t *testing.T) {
 		t.Error("expected error for tampered ciphertext")
 	}
 
-	// Expired token
-	expiredTok, err := g.Generate("session", []byte("user-123"), -time.Minute)
-	if err != nil {
-		t.Fatalf("Generate failed: %v", err)
-	}
-	if _, _, valErr := v.Validate("session", expiredTok); valErr == nil {
-		t.Error("expected error for expired token")
+	// Expired legacy v1 token
+	expiredTok := generateLegacyV1Token(t, enc, signing, "session", []byte("user-123"), -time.Minute)
+	if _, _, valErr := v.Validate("session", expiredTok); !errors.Is(valErr, ErrExpired) {
+		t.Errorf("expected ErrExpired for expired v1 token, got %v", valErr)
 	}
 
 	// Empty and malformed tokens
@@ -107,7 +137,6 @@ func Test_GCM_KeyRotationAndLegacyMigration(t *testing.T) {
 	key2 := bytes.Repeat([]byte{0x22}, 32)
 	legacyEnc, legacySig := testKeys()
 
-	genV1 := NewGenerator(legacyEnc, legacySig)
 	genK1, err := NewGCMGenerator("k1", key1)
 	if err != nil {
 		t.Fatalf("NewGCMGenerator(k1) failed: %v", err)
@@ -126,10 +155,7 @@ func Test_GCM_KeyRotationAndLegacyMigration(t *testing.T) {
 		t.Fatalf("NewGCMValidator failed: %v", err)
 	}
 
-	tokV1, err := genV1.Generate("session", []byte("legacy-user"), time.Minute)
-	if err != nil {
-		t.Fatalf("v1 Generate failed: %v", err)
-	}
+	tokV1 := generateLegacyV1Token(t, legacyEnc, legacySig, "session", []byte("legacy-user"), time.Minute)
 	tokK1, err := genK1.Generate("session", []byte("user-k1"), time.Minute)
 	if err != nil {
 		t.Fatalf("k1 Generate failed: %v", err)
@@ -200,14 +226,13 @@ func Test_GCM_KeyRotationAndLegacyMigration(t *testing.T) {
 func FuzzValidate(f *testing.F) {
 	key := bytes.Repeat([]byte{0x33}, 32)
 	legacyEnc, legacySig := testKeys()
-	genV1 := NewGenerator(legacyEnc, legacySig)
 	genV2, _ := NewGCMGenerator("k1", key)
 	v, _ := NewGCMValidator(
 		map[string][]byte{"k1": key},
 		LegacyKeys{EncryptionKey: legacyEnc, SigningKey: legacySig},
 	)
 
-	tokV1, _ := genV1.Generate("session", []byte("hello"), time.Hour)
+	tokV1 := generateLegacyV1Token(f, legacyEnc, legacySig, "session", []byte("hello"), time.Hour)
 	tokV2, _ := genV2.Generate("session", []byte("hello"), time.Hour)
 	f.Add("session", tokV1)
 	f.Add("session", tokV2)
@@ -256,6 +281,16 @@ func Test_SentinelErrorsKeyIDValidationAndValidateToken(t *testing.T) {
 	}
 	if vt.KeyID != "k_2026-01" || vt.Version != 2 || vt.IsLegacy || string(vt.Data) != "payload" {
 		t.Fatalf("unexpected ValidatedToken: %+v", vt)
+	}
+
+	// Legacy v1 token reports Version=1 and IsLegacy=true.
+	v1Tok := generateLegacyV1Token(t, legacyEnc, legacySig, "auth", []byte("v1-data"), time.Minute)
+	vt1, err := v.ValidateToken("auth", v1Tok)
+	if err != nil {
+		t.Fatalf("ValidateToken v1 failed: %v", err)
+	}
+	if vt1.Version != 1 || !vt1.IsLegacy || string(vt1.Data) != "v1-data" {
+		t.Fatalf("unexpected v1 ValidatedToken: %+v", vt1)
 	}
 
 	// Expired token wraps ErrExpired.

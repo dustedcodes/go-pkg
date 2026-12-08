@@ -38,28 +38,6 @@ type Validator struct {
 	signingKey    []byte
 }
 
-// NewValidator creates a legacy v1 (AES-CBC + HMAC-SHA256) token validator.
-// encryptionKey must be 16, 24, or 32 bytes; signingKey must be non-empty.
-//
-// Deprecated: Use NewGCMValidator for v2 AES-GCM tokens with key rotation
-// and error returns instead of panics.
-func NewValidator(
-	encryptionKey []byte,
-	signingKey []byte,
-) *Validator {
-	if !validAESKeyLen(encryptionKey) {
-		panic("encryptionKey must be 16, 24, or 32 bytes long.")
-	}
-	if len(signingKey) == 0 {
-		panic("signingKey cannot be empty.")
-	}
-	return &Validator{
-		now:           time.Now,
-		encryptionKey: bytes.Clone(encryptionKey),
-		signingKey:    bytes.Clone(signingKey),
-	}
-}
-
 // NewGCMValidator creates a v2 AES-GCM token validator backed by a key ring keyed by key ID
 // for zero-downtime key rotation. Key IDs must be non-empty and contain only [A-Za-z0-9_-].
 // Optionally pass LegacyKeys to continue accepting v1 tokens during a migration window.

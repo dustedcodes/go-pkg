@@ -38,7 +38,6 @@ func Test_EncodeAndDecode(t *testing.T) {
 			t.Fatalf("Decode(%q) failed: %v", enc, err)
 		}
 		areEqual(t, tt.num, dec)
-		areEqual(t, tt.num, DecodeToInt(enc))
 	}
 }
 

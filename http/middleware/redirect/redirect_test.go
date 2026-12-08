@@ -57,7 +57,7 @@ func TestForceHTTPS_AndHosts(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	h := ForceHTTPS(true, "example.com")(ok)
+	h := ForceHTTPSFromTrusted(true, nil, "example.com")(ok)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "http://example.com/login?next=/app", nil)
 	// Crafted RequestURI with @evil.com must not cause open redirect.
@@ -70,8 +70,8 @@ func TestForceHTTPS_AndHosts(t *testing.T) {
 		t.Fatalf("Location = %q", loc)
 	}
 
-	// Hosts redirect does not mutate r.Host and redirects cleanly.
-	hostsMW := Hosts(map[string]string{"www.example.com": "example.com"}, true)(ok)
+	// HostsFromTrusted redirect does not mutate r.Host and redirects cleanly.
+	hostsMW := HostsFromTrusted(map[string]string{"www.example.com": "example.com"}, true, nil)(ok)
 	rec2 := httptest.NewRecorder()
 	req2 := httptest.NewRequest(http.MethodGet, "https://www.example.com/about", nil)
 	hostsMW.ServeHTTP(rec2, req2)

@@ -47,7 +47,6 @@ func Test_Decode(t *testing.T) {
 			t.Errorf("Decode(%q) unexpected error: %v", tt.input, err)
 		}
 		areEqual(t, tt.want, got)
-		areEqual(t, tt.want, DecodeToInt(tt.input))
 	}
 
 	for _, bad := range []string{"", "!", "٢", "ZZZZZZZZZZZZZZZZZZZZ"} {

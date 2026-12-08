@@ -154,14 +154,3 @@ func decodeUnsigned(str string, limit uint64) (uint64, error) {
 	}
 	return acc, nil
 }
-
-// DecodeToInt decodes a Base62 string into an integer, returning 0 on invalid input.
-//
-// Deprecated: Use Decode instead so invalid inputs and overflow errors are not silently masked as 0.
-func DecodeToInt(str string) int {
-	v, err := Decode(str)
-	if err != nil {
-		return 0
-	}
-	return v
-}

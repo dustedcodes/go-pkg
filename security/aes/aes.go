@@ -1,8 +1,8 @@
 // Package aes provides AES encryption and decryption helpers.
 //
 // Prefer NewGCM or EncryptGCM / DecryptGCM for authenticated encryption (AEAD).
-// EncryptCBC / DecryptCBC (and deprecated Encrypt / Decrypt) use unauthenticated AES-CBC
-// and must be paired with an Encrypt-then-MAC authentication layer.
+// EncryptCBC / DecryptCBC use unauthenticated AES-CBC and must be paired with an
+// Encrypt-then-MAC authentication layer.
 package aes
 
 import (
@@ -86,14 +86,6 @@ func (g *GCM) Decrypt(ciphertext, additionalData []byte) ([]byte, error) {
 	return plain, nil
 }
 
-// Encrypt computes an AES-CBC ciphertext with PKCS#7 padding and a random prepended IV.
-//
-// Deprecated: AES-CBC does not provide integrity or authenticity. Use NewGCM or EncryptGCM
-// for authenticated encryption (AEAD), or EncryptCBC when pairing explicitly with Encrypt-then-MAC.
-func Encrypt(key, plain []byte) ([]byte, error) {
-	return EncryptCBC(key, plain)
-}
-
 // EncryptCBC computes an unauthenticated AES-CBC ciphertext with PKCS#7 padding and a
 // random prepended IV. Callers MUST authenticate the returned ciphertext (Encrypt-then-MAC).
 func EncryptCBC(key, plain []byte) ([]byte, error) {
@@ -124,14 +116,6 @@ func EncryptCBC(key, plain []byte) ([]byte, error) {
 	copy(result[ivLen:], encrypted)
 
 	return result, nil
-}
-
-// Decrypt reverts an AES-CBC ciphertext (with prepended IV and PKCS#7 padding) into plaintext.
-//
-// Deprecated: AES-CBC does not authenticate ciphertext. Use NewGCM or DecryptGCM for
-// authenticated decryption (AEAD), or DecryptCBC after verifying an Encrypt-then-MAC tag.
-func Decrypt(key, scrambled []byte) ([]byte, error) {
-	return DecryptCBC(key, scrambled)
 }
 
 // DecryptCBC reverts an unauthenticated AES-CBC ciphertext (with prepended IV and PKCS#7 padding)

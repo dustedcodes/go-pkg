@@ -1,7 +1,4 @@
-// Package proxy provides HTTP middleware for extracting client IP and scheme behind reverse proxies.
-//
-// Security note: Prefer GetRealIPFromTrusted and ForwardedHeadersFromTrusted with an explicit
-// list of trusted proxy CIDRs so that untrusted clients cannot spoof forwarding headers.
+// Package proxy provides HTTP middleware for extracting client IP and scheme behind trusted reverse proxies.
 package proxy
 
 import (
@@ -86,15 +83,6 @@ func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
 	return false
 }
 
-// GetRealIP inspects headersToCheck in order and sets r.RemoteAddr to the first valid
-// IP address found.
-//
-// Deprecated: Use GetRealIPFromTrusted with an explicit list of trusted proxy CIDRs
-// so untrusted clients cannot spoof forwarding headers.
-func GetRealIP(headersToCheck ...string) func(http.Handler) http.Handler {
-	return getRealIP(nil, false, headersToCheck...)
-}
-
 // GetRealIPFromTrusted inspects headersToCheck in order and sets r.RemoteAddr to the first
 // valid IP address found, ONLY when the immediate peer (r.RemoteAddr) is within trustedProxies.
 // If trustedProxies is empty, forwarding headers are never trusted.
@@ -106,14 +94,7 @@ func GetRealIPFromTrusted(
 	trustedProxies []netip.Prefix,
 	headersToCheck ...string,
 ) func(http.Handler) http.Handler {
-	return getRealIP(slices.Clone(trustedProxies), true, headersToCheck...)
-}
-
-func getRealIP(
-	trustedProxies []netip.Prefix,
-	enforceTrusted bool,
-	headersToCheck ...string,
-) func(http.Handler) http.Handler {
+	trusted := slices.Clone(trustedProxies)
 	headers := slices.Clone(headersToCheck)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
@@ -122,7 +103,7 @@ func getRealIP(
 				if orig, ok := PeerAddrFromContext(r.Context()); ok {
 					peerAddr = orig
 				}
-				if enforceTrusted && !isTrustedPeer(peerAddr, trustedProxies) {
+				if !isTrustedPeer(peerAddr, trusted) {
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -147,17 +128,8 @@ func getRealIP(
 	}
 }
 
-// ForwardedHeaders parses X-Forwarded-For and X-Forwarded-Proto headers and updates
-// r.URL.Scheme, r.URL.Host, and r.RemoteAddr accordingly.
-//
-// Deprecated: Use ForwardedHeadersFromTrusted with an explicit list of trusted proxy CIDRs
-// so untrusted clients cannot spoof forwarding headers.
-func ForwardedHeaders(proxyCount int) func(http.Handler) http.Handler {
-	return forwardedHeaders(nil, false, proxyCount)
-}
-
-// ForwardedHeadersFromTrusted behaves like ForwardedHeaders, except X-Forwarded-For
-// and X-Forwarded-Proto are ONLY honored when the immediate peer (r.RemoteAddr) is
+// ForwardedHeadersFromTrusted parses X-Forwarded-For and X-Forwarded-Proto headers and updates
+// r.URL.Scheme, r.URL.Host, and r.RemoteAddr ONLY when the immediate peer (r.RemoteAddr) is
 // within trustedProxies. If trustedProxies is empty, forwarding headers are ignored.
 //
 // Set proxyCount to the number of trusted proxies in front of the service so that
@@ -168,14 +140,7 @@ func ForwardedHeadersFromTrusted(
 	trustedProxies []netip.Prefix,
 	proxyCount int,
 ) func(http.Handler) http.Handler {
-	return forwardedHeaders(slices.Clone(trustedProxies), true, proxyCount)
-}
-
-func forwardedHeaders(
-	trustedProxies []netip.Prefix,
-	enforceTrusted bool,
-	proxyCount int,
-) func(http.Handler) http.Handler {
+	trusted := slices.Clone(trustedProxies)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +157,7 @@ func forwardedHeaders(
 				}
 
 				// Skip if no trusted proxies are configured or peer is untrusted.
-				if proxyCount <= 0 || (enforceTrusted && !isTrustedPeer(peerAddr, trustedProxies)) {
+				if proxyCount <= 0 || !isTrustedPeer(peerAddr, trusted) {
 					next.ServeHTTP(w, r)
 					return
 				}

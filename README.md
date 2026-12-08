@@ -27,8 +27,8 @@ Configuration helpers for loading and parsing environment variables:
 ### `encoding`
 
 Compact integer encoding schemes:
-- `encoding/base36` — Base36 encoding and decoding (`EncodeToString`, `Decode`, `DecodeToInt`).
-- `encoding/base62` — Base62 encoding and decoding (`EncodeToString`, `Decode`, `DecodeToInt`).
+- `encoding/base36` — Base36 encoding and decoding (`EncodeToString`, `Decode`, `EncodeInt64`/`DecodeInt64`, `EncodeUint64`/`DecodeUint64`).
+- `encoding/base62` — Base62 encoding and decoding (`EncodeToString`, `Decode`, `EncodeInt64`/`DecodeInt64`, `EncodeUint64`/`DecodeUint64`).
 
 ### `http`
 
@@ -142,13 +142,13 @@ func main() {
 ### `security`
 
 Cryptographic and authentication helpers:
-- `security/aes` — AES-GCM authenticated encryption (`EncryptGCM`/`DecryptGCM`, recommended) and legacy AES-CBC helpers (`Encrypt`/`Decrypt`).
+- `security/aes` — AES-GCM authenticated encryption (`NewGCM`, `EncryptGCM`/`DecryptGCM`, recommended) and explicit AES-CBC helpers (`EncryptCBC`/`DecryptCBC`).
 - `security/compare` — Constant-time byte comparison (`crypto/subtle`).
 - `security/pkcs7` — PKCS#7 padding and constant-time unpadding.
 - `security/pwd` — Password hashing (defaults to **Argon2id** with automatic upgrade detection for legacy PBKDF2 hashes) and rune-aware password policy validation.
 - `security/rng` — Cryptographically secure random byte generation (`crypto/rand`).
 - `security/sig` — HMAC signing and constant-time verification (`crypto/hmac`).
-- `security/token` — Authenticated, encrypted, expiring tokens. Prefer `NewGCMGenerator` / `NewGCMValidator` for versioned `v2` AES-GCM tokens with zero-downtime key rotation and optional legacy `v1` migration support.
+- `security/token` — Authenticated, encrypted, expiring tokens (`NewGCMGenerator` / `NewGCMValidator` for versioned `v2` AES-GCM tokens with zero-downtime key rotation and optional legacy `v1` migration via `LegacyKeys`).
 
 ```go
 gen, err := token.NewGCMGenerator("k2", currentKey)

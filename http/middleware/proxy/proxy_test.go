@@ -8,8 +8,9 @@ import (
 )
 
 func TestForwardedHeaders_MultiHeaderSpoofingProtection(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 	var gotRemoteAddr, gotScheme string
-	h := ForwardedHeaders(1)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := ForwardedHeadersFromTrusted(trusted, 1)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotRemoteAddr = r.RemoteAddr
 		gotScheme = r.URL.Scheme
 		w.WriteHeader(http.StatusOK)
@@ -17,6 +18,7 @@ func TestForwardedHeaders_MultiHeaderSpoofingProtection(t *testing.T) {
 
 	// Attacker injects a first X-Forwarded-For header; trusted proxy appends a second header with true client IP.
 	req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	req.RemoteAddr = "10.0.0.1:443"
 	req.Header.Add("X-Forwarded-For", "1.2.3.4")
 	req.Header.Add("X-Forwarded-For", "203.0.113.50")
 	req.Header.Set("X-Forwarded-Proto", "https")
@@ -31,8 +33,9 @@ func TestForwardedHeaders_MultiHeaderSpoofingProtection(t *testing.T) {
 }
 
 func TestGetRealIP_ValidatesIP(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
 	var gotRemoteAddr string
-	h := GetRealIP("X-Real-IP", "X-Forwarded-For")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := GetRealIPFromTrusted(trusted, "X-Real-IP", "CF-Connecting-IP")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotRemoteAddr = r.RemoteAddr
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -40,7 +43,7 @@ func TestGetRealIP_ValidatesIP(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "192.0.2.1:9999"
 	req.Header.Set("X-Real-IP", "not-an-ip")
-	req.Header.Set("X-Forwarded-For", "2001:db8::1, 10.0.0.1")
+	req.Header.Set("CF-Connecting-IP", "2001:db8::1")
 
 	h.ServeHTTP(httptest.NewRecorder(), req)
 	if gotRemoteAddr != "2001:db8::1" {

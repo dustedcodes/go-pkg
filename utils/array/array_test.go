@@ -6,7 +6,7 @@ import (
 	"github.com/dustedcodes/go-pkg/utils/assert"
 )
 
-func Test_ContainsMoreThan(t *testing.T) {
+func Test_ContainsOtherThan(t *testing.T) {
 	testCases := []struct {
 		Expected bool
 		Array    []int
