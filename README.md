@@ -34,10 +34,10 @@ Compact integer encoding schemes:
 
 Utilities and middleware built on top of `net/http`:
 - `http/atom`, `http/rss`, `http/sitemap` — Feed and XML sitemap generators.
-- `http/htmlview` — Buffered HTML template view rendering helpers with optional dev hot reload.
-- `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`), SHA-256 cache buster, and static file server confined with `os.OpenInRoot`.
-- `http/middleware/firewall` — Request size limiting (`LimitRequestSize`) and fail-closed IPv4/IPv6 IP allowlisting (`RestrictByIP`).
-- `http/middleware/headers` — Security headers middleware (`Security`, `SecurityWithOptions`).
+- `http/htmlview` — Buffered HTML template view rendering helpers with optional dev hot reload (`NewWriter`, `NewWriterFS` for `fs.FS`/`embed.FS`).
+- `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`), SHA-256 cache buster, and static file server confined with `os.OpenInRoot` (`NewMiddleware`, `NewMiddlewareFS` for `fs.FS`/`embed.FS`).
+- `http/middleware/firewall` — Request size limiting (`LimitRequestSize`), fail-closed IPv4/IPv6 IP allowlisting (`RestrictByIP`), and fail-closed `Host` allowlisting (`AllowHosts`).
+- `http/middleware/headers` — Security headers middleware (`Security`, `SecurityWithOptions`, including CSP, Permissions-Policy, COOP, and CORP).
 - `http/middleware/healthz` — `GET`/`HEAD /ping` liveness probe.
 - `http/middleware/mware` — Middleware chain composition (`Bind`).
 - `http/middleware/proxy` — Reverse proxy forwarding header helpers. Prefer `GetRealIPFromTrusted` and `ForwardedHeadersFromTrusted` with explicit trusted proxy CIDRs (`[]netip.Prefix`).
@@ -90,7 +90,7 @@ It handles:
 - Context-aware log levels based on response status (`5xx` -> `ERROR`, `4xx` -> `WARN`, others -> `INFO`)
 - Optional explicit trace attribute attachment (`AddTrace`) or automatic trace extraction via `logfmt.Handler`
 - `Forwarded` header parsing (RFC 7239)
-- Sensitive header redaction by default (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`) and opt-in query logging (`IncludeQuery: true`)
+- Sensitive header redaction by default (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`), opt-in query logging (`IncludeQuery: true`), optional `DisableHeaderLogging`, and optional `TrustedProxies` CIDR checks for forwarding headers
 
 ```go
 import (
