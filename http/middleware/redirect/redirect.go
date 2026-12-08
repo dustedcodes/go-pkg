@@ -136,9 +136,10 @@ func TrailingSlash(next http.Handler) http.Handler {
 		func(w http.ResponseWriter, r *http.Request) {
 			p := r.URL.Path
 			if strings.HasPrefix(r.Proto, "HTTP") && len(p) > 1 && strings.HasSuffix(p, "/") {
-				// Strip trailing slashes and collapse leading slashes so a path like
-				// "//evil.com/" can never become a protocol-relative open redirect.
-				trimmed := "/" + strings.Trim(p, "/")
+				// Strip trailing slashes and normalize backslashes/leading slashes so paths like
+				// "//evil.com/" or "/\evil.com/" can never become protocol-relative open redirects.
+				cleaned := strings.ReplaceAll(p, "\\", "/")
+				trimmed := "/" + strings.Trim(cleaned, "/")
 				target := url.URL{
 					Path:     trimmed,
 					RawQuery: r.URL.RawQuery,

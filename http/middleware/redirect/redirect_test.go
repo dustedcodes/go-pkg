@@ -32,6 +32,15 @@ func TestTrailingSlash_PreventsOpenRedirect(t *testing.T) {
 		t.Fatalf("Location = %q, want /evil.com", loc)
 	}
 
+	// Backslash attack "/\evil.com/" must not redirect to "/\evil.com".
+	recBS := httptest.NewRecorder()
+	reqBS := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	reqBS.URL.Path = `/\evil.com/`
+	h.ServeHTTP(recBS, reqBS)
+	if loc := recBS.Header().Get("Location"); loc != "/evil.com" {
+		t.Fatalf("backslash Location = %q, want /evil.com", loc)
+	}
+
 	// POST preserves method via 308 Permanent Redirect.
 	rec3 := httptest.NewRecorder()
 	req3 := httptest.NewRequest(http.MethodPost, "http://example.com/submit/", nil)
