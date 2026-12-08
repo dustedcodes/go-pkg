@@ -8,14 +8,15 @@ import (
 
 // SecurityOptions configures the HTTP security headers applied by SecurityWithOptions.
 type SecurityOptions struct {
-	HSTSMaxAge              int
-	HSTSIncludeSubDomains   bool
-	HSTSPreload             bool
-	FrameOptions            string
-	ReferrerPolicy          string
-	ContentSecurityPolicy   string
-	PermissionsPolicy       string
-	CrossOriginOpenerPolicy string
+	HSTSMaxAge                int
+	HSTSIncludeSubDomains     bool
+	HSTSPreload               bool
+	FrameOptions              string
+	ReferrerPolicy            string
+	ContentSecurityPolicy     string
+	PermissionsPolicy         string
+	CrossOriginOpenerPolicy   string
+	CrossOriginResourcePolicy string
 }
 
 // Security sets standard HTTP security response headers on every response.
@@ -64,6 +65,9 @@ func SecurityWithOptions(opts SecurityOptions) func(http.Handler) http.Handler {
 				}
 				if opts.CrossOriginOpenerPolicy != "" {
 					h.Set("Cross-Origin-Opener-Policy", opts.CrossOriginOpenerPolicy)
+				}
+				if opts.CrossOriginResourcePolicy != "" {
+					h.Set("Cross-Origin-Resource-Policy", opts.CrossOriginResourcePolicy)
 				}
 				next.ServeHTTP(w, r)
 			},
