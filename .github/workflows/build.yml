@@ -124,12 +124,14 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
 
-          if ! NEXT_VERSION="$(cog bump --auto --dry-run 2>&1)"; then
-            echo "No release needed: ${NEXT_VERSION}"
+          BEFORE_SHA="$(git rev-parse HEAD)"
+          cog bump --auto --skip-ci
+          AFTER_SHA="$(git rev-parse HEAD)"
+
+          if [ "${BEFORE_SHA}" = "${AFTER_SHA}" ]; then
+            echo "No release needed."
             exit 0
           fi
 
-          cog bump --auto --skip-ci
           TAG="$(git describe --tags --exact-match HEAD)"
-
           git push --atomic origin master "${TAG}"
