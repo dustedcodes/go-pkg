@@ -37,7 +37,7 @@ var defaultExcludedHeaders = []string{
 	"x-auth-token",
 }
 
-// Options holds configuration for the RequestScoped middleware.
+// Options holds configuration for the Middleware.
 // The zero value provides safe production defaults: completed requests are logged,
 // query strings and arbitrary request headers are omitted, and proxy forwarding headers
 // are ignored unless TrustedProxies (or TrustAllProxies) is explicitly configured.
@@ -59,8 +59,9 @@ type Options struct {
 	IncludeQuery bool
 	// IncludeHeaders is an explicit opt-in allowlist of request header names to log as
 	// http.request.header.<name> attributes (matching OpenTelemetry semconv opt-in guidance).
-	// When empty, arbitrary request headers are not logged. Sensitive headers in
-	// defaultExcludedHeaders and ExcludeHeaders are still omitted.
+	// When empty, arbitrary request headers are not logged. Sensitive headers (Authorization,
+	// Cookie, Proxy-Authorization, Set-Cookie, X-API-Key, X-Auth-Token) and ExcludeHeaders
+	// are always omitted.
 	IncludeHeaders []string
 	// ExcludeHeaders is an additional list of header names to exclude from logging
 	// (sensitive headers such as Authorization and Cookie are always excluded).
@@ -86,7 +87,7 @@ func DefaultOptions() Options {
 }
 
 // RequestIDFromContext returns the sanitized or generated request ID attached to ctx
-// by RequestScoped, or "" if none is present.
+// by Middleware, or "" if none is present.
 func RequestIDFromContext(ctx context.Context) string {
 	if ctx == nil {
 		return ""
@@ -209,10 +210,10 @@ func buildExcludeMap(excludeHeaders []string) map[string]struct{} {
 	return m
 }
 
-// RequestScoped returns an HTTP middleware that creates a request-scoped slog.Logger
+// Middleware returns an HTTP middleware that creates a request-scoped slog.Logger
 // (with request.id), stores it and the request ID in the request context, and logs
 // completed HTTP requests with status code, response size, and duration unless disabled.
-func RequestScoped(opts Options) func(http.Handler) http.Handler {
+func Middleware(opts Options) func(http.Handler) http.Handler {
 	includeMap := buildHeaderSet(opts.IncludeHeaders)
 	excludeMap := buildExcludeMap(opts.ExcludeHeaders)
 	trustedProxies := slices.Clone(opts.TrustedProxies)

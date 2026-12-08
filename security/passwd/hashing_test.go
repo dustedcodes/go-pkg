@@ -120,7 +120,7 @@ func Test_ComputePasswordHash_WithPBKDF2_ReturnsCorrectHash(t *testing.T) {
 	generateSaltMock := func(int) ([]byte, error) { return salt, nil }
 	expected := "pbkdf2/hmacsha256/1S/RS.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.bq49IfnqhTqO0Lqf9s1FAR8GxnG53Ra+IYGdHa6ghu/F8H1zH4qSVTPlP2Nlh1ixkoLaYvvcyhYmbABg+h8Cw+3XIOk1No45h9MAlNs+24YMpk9aTa+F+tNE"
 	strategy := "pbkdf2/hmacsha256/1S/RS"
-	computeHash, err := createPbkdf2Fn(strategy)
+	computeHash, err := createPBKDF2Func(strategy)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -148,7 +148,7 @@ func Test_ComputePasswordHash_WithPBKDF2and5Iterations_ReturnsCorrectHash(t *tes
 	generateSaltMock := func(_ int) ([]byte, error) { return salt, nil }
 	expected := "pbkdf2/hmacsha256/1S/5.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.z0OcRkumNrQwYzNk++JjqHPf3M53nfUdRXwG9AvvxWbXDwlIfKQqNpwNfiBtZoFHgxu7vfwZWTsrOIVJjtE7Vf8W6Yda+5kghh8471AMpsbMkm4pQD71Oa/8"
 	strategy := "pbkdf2/hmacsha256/1S/5"
-	computeHash, err := createPbkdf2Fn(strategy)
+	computeHash, err := createPBKDF2Func(strategy)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -175,7 +175,7 @@ func Test_ComputePasswordHash_WithPBKDF2andSmallHashLengthAndLowIterations_Retur
 	generateSaltMock := func(int) ([]byte, error) { return salt, nil }
 	expected := "pbkdf2/hmacsha256/A/9.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.4xR4SWrsQI+InQ=="
 	strategy := "pbkdf2/hmacsha256/A/9"
-	computeHash, err := createPbkdf2Fn(strategy)
+	computeHash, err := createPBKDF2Func(strategy)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

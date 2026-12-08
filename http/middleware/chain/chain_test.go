@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestBind_OrderAndNilSkip(t *testing.T) {
+func TestCompose_OrderAndNilSkip(t *testing.T) {
 	var order []string
 	makeMW := func(label string) func(http.Handler) http.Handler {
 		return func(next http.Handler) http.Handler {
@@ -18,12 +18,12 @@ func TestBind_OrderAndNilSkip(t *testing.T) {
 		}
 	}
 
-	chain := Bind(makeMW("first"), nil, makeMW("second"))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := Compose(makeMW("first"), nil, makeMW("second"))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		order = append(order, "handler")
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	chain.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 
 	want := []string{"first", "second", "handler"}
 	if !reflect.DeepEqual(order, want) {
@@ -31,7 +31,7 @@ func TestBind_OrderAndNilSkip(t *testing.T) {
 	}
 }
 
-func TestBind_ClonesSliceAndGuardsNilNext(t *testing.T) {
+func TestCompose_ClonesSliceAndGuardsNilNext(t *testing.T) {
 	var called []string
 	mws := []Middleware{
 		func(next http.Handler) http.Handler {
@@ -41,7 +41,7 @@ func TestBind_ClonesSliceAndGuardsNilNext(t *testing.T) {
 			})
 		},
 	}
-	bound := Bind(mws...)
+	composed := Compose(mws...)
 	mws[0] = func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			called = append(called, "mutated")
@@ -50,7 +50,7 @@ func TestBind_ClonesSliceAndGuardsNilNext(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	bound(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	composed(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("nil next status = %d, want 404", rec.Code)
 	}

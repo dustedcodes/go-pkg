@@ -20,9 +20,9 @@ func Test_Happy(t *testing.T) {
 
 	policyCheck := Policy(
 		MinLengthCheck(8),
-		DigitsCheck(1),
-		LowerCaseCheck(1),
-		UpperCaseCheck(1),
+		DigitCheck(1),
+		LowercaseCheck(1),
+		UppercaseCheck(1),
 	)
 
 	ok, _ := policyCheck(password)
@@ -42,9 +42,9 @@ func Test_Unhappy(t *testing.T) {
 
 	policyCheck := Policy(
 		MinLengthCheck(10),
-		DigitsCheck(1),
-		LowerCaseCheck(1),
-		UpperCaseCheck(1),
+		DigitCheck(1),
+		LowercaseCheck(1),
+		UppercaseCheck(1),
 	)
 
 	for _, pw := range invalidPasswords {

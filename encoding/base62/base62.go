@@ -71,7 +71,7 @@ func EncodeUint64(num uint64) string {
 }
 
 // Decode decodes a case-sensitive Base62 string (0-9, A-Z, a-z) into an integer.
-// It returns an error wrapping ErrEmptyInput, ErrInvalidInput, or ErrOverflow on failure.
+// It returns ErrEmptyInput, ErrInvalidInput, or ErrOverflow on failure.
 func Decode(str string) (int, error) {
 	v, err := decodeSigned(str, uint64(math.MaxInt))
 	if err != nil {
@@ -81,11 +81,13 @@ func Decode(str string) (int, error) {
 }
 
 // DecodeInt64 decodes a case-sensitive Base62 string (0-9, A-Z, a-z) into a signed 64-bit integer.
+// It returns ErrEmptyInput, ErrInvalidInput, or ErrOverflow on failure.
 func DecodeInt64(str string) (int64, error) {
 	return decodeSigned(str, uint64(math.MaxInt64))
 }
 
 // DecodeUint64 decodes a case-sensitive Base62 string (0-9, A-Z, a-z) into an unsigned 64-bit integer.
+// It returns ErrEmptyInput, ErrInvalidInput, or ErrOverflow on failure.
 func DecodeUint64(str string) (uint64, error) {
 	if str == "" {
 		return 0, ErrEmptyInput

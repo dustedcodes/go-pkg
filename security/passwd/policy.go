@@ -38,22 +38,22 @@ func newCheck(match matchFunc, minCount int, group string) CheckFunc {
 	}
 }
 
-// UpperCaseCheck validates that a password contains at least minCount uppercase letters.
-func UpperCaseCheck(minCount int) CheckFunc {
+// UppercaseCheck returns a CheckFunc that requires at least minCount uppercase letters.
+func UppercaseCheck(minCount int) CheckFunc {
 	return newCheck(unicode.IsUpper, minCount, pluralize("uppercase letter", minCount))
 }
 
-// LowerCaseCheck validates that a password contains at least minCount lowercase letters.
-func LowerCaseCheck(minCount int) CheckFunc {
+// LowercaseCheck returns a CheckFunc that requires at least minCount lowercase letters.
+func LowercaseCheck(minCount int) CheckFunc {
 	return newCheck(unicode.IsLower, minCount, pluralize("lowercase letter", minCount))
 }
 
-// DigitsCheck validates that a password contains at least minCount digits.
-func DigitsCheck(minCount int) CheckFunc {
+// DigitCheck returns a CheckFunc that requires at least minCount digits.
+func DigitCheck(minCount int) CheckFunc {
 	return newCheck(unicode.IsDigit, minCount, pluralize("digit", minCount))
 }
 
-// SpecialCharCheck validates that a password contains at least minCount special characters.
+// SpecialCharCheck returns a CheckFunc that requires at least minCount special characters.
 // Any character from the set !@£$%^&*()_-+={}[]€#:;"'|\?/<>,.~`§± counts as special.
 func SpecialCharCheck(minCount int) CheckFunc {
 	const special = "!@£$%^&*()_-+={}[]€#:;\"'|\\?/<>,.~`§±"
@@ -63,7 +63,7 @@ func SpecialCharCheck(minCount int) CheckFunc {
 	return newCheck(check, minCount, pluralize("special character", minCount))
 }
 
-// MinLengthCheck validates that a password meets a minimum character (rune) length.
+// MinLengthCheck returns a CheckFunc that requires at least minLength characters (runes).
 func MinLengthCheck(minLength int) CheckFunc {
 	return func(password string) (bool, string) {
 		if utf8.RuneCountInString(password) < minLength {
@@ -73,7 +73,7 @@ func MinLengthCheck(minLength int) CheckFunc {
 	}
 }
 
-// MaxLengthCheck validates that a password does not exceed maxLength characters (runes),
+// MaxLengthCheck returns a CheckFunc that enforces a maximum length of maxLength characters (runes),
 // helping bound CPU/memory work when hashing untrusted password inputs.
 func MaxLengthCheck(maxLength int) CheckFunc {
 	return func(password string) (bool, string) {
@@ -106,9 +106,9 @@ func Policy(checks ...CheckFunc) PolicyFunc {
 
 var defaultPolicy = Policy(
 	MinLengthCheck(8),
-	UpperCaseCheck(1),
-	LowerCaseCheck(1),
-	DigitsCheck(1),
+	UppercaseCheck(1),
+	LowercaseCheck(1),
+	DigitCheck(1),
 	SpecialCharCheck(1),
 )
 

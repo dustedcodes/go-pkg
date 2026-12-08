@@ -23,7 +23,7 @@ Every change — new package, refactor, bug fix, or API addition — must follow
 
 Assume all external input (HTTP requests, headers, paths, query strings, multipart uploads, tokens, ciphertexts, password hashes, `.env` files) is untrusted and potentially adversarial.
 
-- **Fail closed by default**: Empty allowlists deny traffic (`firewall.RestrictByPrefix`, `firewall.AllowHosts`); unknown key IDs, expired tokens, and invalid signatures are rejected; untrusted peers cannot spoof proxy headers.
+- **Fail closed by default**: Empty allowlists deny traffic (`firewall.AllowPrefixes`, `firewall.AllowHosts`); unknown key IDs, expired tokens, and invalid signatures are rejected; untrusted peers cannot spoof proxy headers.
 - **No secrets in logs or errors**: Redact sensitive headers (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`) and omit URL query strings by default; never echo raw `.env` lines, credentials, or password hashes into error messages.
 - **Modern cryptography & constant-time checks**:
   - Prefer authenticated encryption (**AES-GCM AEAD**) over unauthenticated modes (`AES-CBC`).
@@ -39,7 +39,7 @@ Design APIs so that the **safest path is the easiest and default path**, and dan
 
 - **Safe defaults, explicit opt-in for risk**: Sensitive data stays redacted unless the caller explicitly enables it (e.g., `httplogger.Options.IncludeQuery`); proxy forwarding headers require explicit trusted proxy CIDRs (`[]netip.Prefix`) in `*FromTrusted` constructors.
 - **Strong types over raw strings**: Use `netip.Prefix`, `time.Duration`, `slog.Leveler`, and typed option structs (`headers.SecurityOptions`, `token.LegacyKeys`) instead of loosely typed strings or `any`.
-- **Return errors in new constructors and decoders**: Avoid `panic` in library code (existing legacy constructors that panic are kept only for backwards compatibility; prefer error-returning variants like `token.NewGCMGenerator`, `base62.Decode`).
+- **Return errors in new constructors and decoders**: Avoid `panic` in library code (prefer error-returning constructors and decoders like `token.NewGenerator`, `base62.Decode`).
 - **Defensive ownership**: Clone caller-provided slices/maps (especially cryptographic keys and allowlists) on construction so caller mutation cannot corrupt internal state, and never mutate caller backing arrays (e.g., `pkcs7.Pad`).
 - **Design for rotation and migration**: Version wire formats (`v2.<kid>.<payload>`) and support upgrade signaling (`needsUpgrade` in `security/passwd`, `LegacyKeys` in `security/token`) so consumers can rotate keys or algorithms with zero downtime.
 
@@ -65,7 +65,7 @@ Keep external dependencies as few as possible to minimize supply-chain risk, mai
 | `http/route` | Path routing (`ShiftPath`) | Always `path.Clean("/" + p)` before splitting; handle empty string without panicking. |
 | `http/webfile` | `io.ReadSeeker` file helpers | Sniff bytes via `io.ReadFull` + `http.DetectContentType` (`DetectContentType`) before trusting filename extensions; stream `SHA256`/`HMACSHA256` via `io.Copy`; always seek back to `io.SeekStart` (including on read errors). |
 | `http/middleware/assets` | CSS/JS bundler & static server | Protect `devMode` reloads with `sync.RWMutex` and expose bundles only via lock-safe accessors (`CSSPath`/`JSPath`/`CSSBundle`/`JSBundle`); reject empty `dirPath`; skip hidden dotfiles/dot-directories (except `.well-known`); read/serve disk files via `os.OpenRoot`/`os.OpenInRoot` + `http.ServeContent`; enforce `GET`/`HEAD` (`405`) on both bundles and static files; use `minify/v2` and SHA-256 cache busting. |
-| `http/middleware/firewall` | Body limits & CIDR/Host allowlists | Fail closed on empty allowlist (`RestrictByPrefix`, `AllowHosts`); parse IPv4 & IPv6 via `netutil.ParseAddr` and normalize 4-in-6 CIDR prefixes via `netutil.NormalizePrefix`. |
+| `http/middleware/firewall` | Body limits & CIDR/Host allowlists | Fail closed on empty allowlist (`AllowPrefixes`, `AllowHosts`); parse IPv4 & IPv6 via `netutil.ParseAddr` and normalize 4-in-6 CIDR prefixes via `netutil.NormalizePrefix`. |
 | `http/middleware/headers` | Security response headers | Omit `Strict-Transport-Security` when `HSTSMaxAge <= 0`; `Security` leaves `includeSubDomains` opt-in; guard `HSTSPreload` on `HSTSIncludeSubDomains && HSTSMaxAge >= HSTSOneYear`; provide `DefaultSecurityOptions` and support CSP/CSP-Report-Only/Permissions/COOP/CORP via `SecurityWithOptions`. |
 | `http/middleware/healthz` | Liveness & readiness probes | Handle `GET` and `HEAD` only with `Cache-Control: no-store`; omit body on `HEAD`; normalize path trimming/leading `/` in `Probe`. |
 | `http/middleware/chain` | Middleware composition | Clone input slice and skip `nil` entries; outermost middleware executes first. |
@@ -80,7 +80,7 @@ Keep external dependencies as few as possible to minimize supply-chain risk, mai
 | `security/pkcs7` | PKCS#7 padding | Constant-time `Unpad`; reject `padLen == 0` or `padLen > blockSize`; enforce `1 <= blockSize <= 255`; `Pad` allocates a fresh slice. |
 | `security/passwd` | Password hashing & policy | Argon2id default (`argon2id/65536/3/2/32`) with validated `Argon2Params`, `(*Hasher).Hash`/`(*Verifier).Verify`, `Argon2Params.Validate`/`String`, strict base64 & CR/LF rejection, bounded legacy PBKDF2 support via stdlib `crypto/pbkdf2`, rune-based `MinLengthCheck`/`MaxLengthCheck`, `DefaultPolicy()` constructor, exported `CheckFunc`. |
 | `security/rng` | CSPRNG helpers | Backed by `crypto/rand`; return errors on invalid lengths/bounds (`Bytes`, `Hex`, `Base64URL`, `Int`). |
-| `security/token` | Expiring encrypted tokens | `v2` AES-GCM with `kid` key rotation and AAD binding `"v2.<kid>.<kind>"`; optional `LegacyKeys` for `v1` migration; strict base64 & CR/LF rejection; reject `.` in `kind` and `keyID`; cached ciphers/signers; guard zero/nil receivers (`ErrUninitialized`); `Validate` returns `*ValidatedToken` with version and key ID metadata. |
+| `security/token` | Expiring encrypted tokens | `v2` AES-GCM with `kid` key rotation and AAD binding `"v2.<kid>.<kind>"`; optional `LegacyKeys` for `v1` migration; strict base64 & CR/LF rejection; reject `.` in `kind` and `keyID`; cached ciphers/signers; guard zero/nil receivers (`ErrUninitialized`); `Validate` returns `*Validated` with version and key ID metadata. |
 | `container/*`, `testing/assert` | Small generic helpers | Use stdlib generics (`slices`, `maps`, `cmp.Ordered`); test helpers must call `t.Helper()`. |
 
 ---

@@ -20,10 +20,10 @@ const (
 var (
 	// ErrNoAllowedHosts is returned when an enabled redirect middleware has no usable hosts.
 	ErrNoAllowedHosts = errors.New("redirect: at least one non-empty host is required when enabled")
-	// ErrInvalidRedirectHost is returned when a configured host or redirect destination is invalid.
-	ErrInvalidRedirectHost = errors.New("redirect: invalid host")
-	// ErrRedirectCycle is returned when a host redirect map contains a self-redirect or cycle.
-	ErrRedirectCycle = errors.New("redirect: host map contains a redirect cycle")
+	// ErrInvalidHost is returned when a configured host or redirect destination is invalid.
+	ErrInvalidHost = errors.New("redirect: invalid host")
+	// ErrCycle is returned when a host redirect map contains a self-redirect or cycle.
+	ErrCycle = errors.New("redirect: host map contains a redirect cycle")
 )
 
 func isValidHost(host string) bool {
@@ -86,8 +86,8 @@ func safeFullURL(
 // trustedProxies.
 //
 // When enable is false, a pass-through middleware and nil error are returned (even if hosts is empty).
-// When enable is true and no non-empty host remains after trimming, ErrNoAllowedHosts is returned
-// so misconfigured/empty host lists cannot silently disable HTTPS enforcement.
+// When enable is true, ErrNoAllowedHosts is returned if no non-empty host remains after trimming,
+// and ErrInvalidHost is returned if any host contains a scheme, path, whitespace, or invalid character.
 //
 // This middleware composes safely with proxy.ForwardedHeadersFromTrusted in either order
 // by delegating peer-trust and HTTPS detection to proxy.IsHTTPS.
@@ -104,7 +104,7 @@ func ForceHTTPSFromTrusted(
 	for _, h := range hosts {
 		if normalized := strings.ToLower(strings.TrimSpace(h)); normalized != "" {
 			if !isValidHost(normalized) {
-				return nil, ErrInvalidRedirectHost
+				return nil, ErrInvalidHost
 			}
 			allowHosts[normalized] = normalized
 		}
@@ -162,8 +162,9 @@ func TrailingSlash(next http.Handler) http.Handler {
 // X-Forwarded-Proto ONLY when the immediate peer is within trustedProxies.
 //
 // When enable is false, a pass-through middleware and nil error are returned.
-// When enable is true, hosts must contain at least one valid mapping with valid hostnames
-// (no schemes, paths, or whitespace) and no self-redirects or redirect cycles.
+// When enable is true, returns ErrNoAllowedHosts if hosts is empty, ErrInvalidHost if any source
+// or destination host is invalid (empty, contains a scheme, path, or whitespace), or ErrCycle if
+// hosts contains a self-redirect or multi-hop redirect cycle.
 //
 // The hosts map is cloned on construction so subsequent caller mutations cannot race.
 // This middleware composes safely with proxy.ForwardedHeadersFromTrusted in either order.
@@ -184,10 +185,10 @@ func HostsFromTrusted(
 		k := strings.ToLower(strings.TrimSpace(src))
 		v := strings.TrimSpace(dst)
 		if !isValidHost(k) || !isValidHost(v) {
-			return nil, ErrInvalidRedirectHost
+			return nil, ErrInvalidHost
 		}
 		if strings.EqualFold(k, v) {
-			return nil, ErrRedirectCycle
+			return nil, ErrCycle
 		}
 		normalized[k] = v
 	}
@@ -200,7 +201,7 @@ func HostsFromTrusted(
 				break
 			}
 			if _, seen := visited[curr]; seen {
-				return nil, ErrRedirectCycle
+				return nil, ErrCycle
 			}
 			visited[curr] = struct{}{}
 			curr = strings.ToLower(nextHost)

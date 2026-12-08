@@ -83,6 +83,7 @@ func (s *Signer) SignHex(msg []byte) (string, error) {
 }
 
 // SignReader streams r into the HMAC and returns the computed signature.
+// Returns ErrUninitialized if s is nil or zero-initialized, or ErrNilReader if r is nil.
 func (s *Signer) SignReader(r io.Reader) ([]byte, error) {
 	if !s.isReady() {
 		return nil, ErrUninitialized

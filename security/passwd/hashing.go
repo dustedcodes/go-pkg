@@ -66,13 +66,13 @@ const (
 
 // supportedStrategies maps algorithm identifiers to their hashFuncFactory.
 var supportedStrategies = map[string]hashFuncFactory{
-	"argon2id": createArgon2idFn,
-	"pbkdf2":   createPbkdf2Fn,
+	"argon2id": createArgon2idFunc,
+	"pbkdf2":   createPBKDF2Func,
 }
 
-// createArgon2idFn creates the Argon2id key derivation function from a strategy
+// createArgon2idFunc creates the Argon2id key derivation function from a strategy
 // in the format "argon2id/<memoryKiB>/<time>/<threads>/<keyLen>".
-func createArgon2idFn(strategy string) (hashFunc, error) {
+func createArgon2idFunc(strategy string) (hashFunc, error) {
 	errInvalidStrategy := errors.New("invalid strategy, cannot create Argon2id hashing function")
 
 	const expectedArgs = 5
@@ -108,8 +108,8 @@ func createArgon2idFn(strategy string) (hashFunc, error) {
 	}, nil
 }
 
-// createPbkdf2Fn creates the legacy PBKDF2 key stretching function from a strategy.
-func createPbkdf2Fn(strategy string) (hashFunc, error) {
+// createPBKDF2Func creates the legacy PBKDF2 key stretching function from a strategy.
+func createPBKDF2Func(strategy string) (hashFunc, error) {
 	errInvalidStrategy := errors.New("invalid strategy, cannot create PBKDF2 hashing function")
 
 	// PBKDF2 has 4 required parameters:

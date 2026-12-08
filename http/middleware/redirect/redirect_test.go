@@ -221,7 +221,7 @@ func TestHostsFromTrusted_Validation(t *testing.T) {
 	if _, err := HostsFromTrusted(true, nil, nil); !errors.Is(err, ErrNoAllowedHosts) {
 		t.Fatalf("empty map err = %v, want ErrNoAllowedHosts", err)
 	}
-	// Invalid destinations (scheme, path, whitespace, empty) -> ErrInvalidRedirectHost.
+	// Invalid destinations (scheme, path, whitespace, empty) -> ErrInvalidHost.
 	for _, bad := range []map[string]string{
 		{"www.example.com": "https://example.com"},
 		{"www.example.com": "example.com/path"},
@@ -229,19 +229,19 @@ func TestHostsFromTrusted_Validation(t *testing.T) {
 		{"www.example.com": ""},
 		{"": "example.com"},
 	} {
-		if _, err := HostsFromTrusted(true, nil, bad); !errors.Is(err, ErrInvalidRedirectHost) {
-			t.Errorf("bad map %v err = %v, want ErrInvalidRedirectHost", bad, err)
+		if _, err := HostsFromTrusted(true, nil, bad); !errors.Is(err, ErrInvalidHost) {
+			t.Errorf("bad map %v err = %v, want ErrInvalidHost", bad, err)
 		}
 	}
-	// Self-redirect and multi-hop cycles -> ErrRedirectCycle.
-	if _, err := HostsFromTrusted(true, nil, map[string]string{"example.com": "EXAMPLE.COM"}); !errors.Is(err, ErrRedirectCycle) {
-		t.Errorf("self-redirect err = %v, want ErrRedirectCycle", err)
+	// Self-redirect and multi-hop cycles -> ErrCycle.
+	if _, err := HostsFromTrusted(true, nil, map[string]string{"example.com": "EXAMPLE.COM"}); !errors.Is(err, ErrCycle) {
+		t.Errorf("self-redirect err = %v, want ErrCycle", err)
 	}
-	if _, err := HostsFromTrusted(true, nil, map[string]string{"a.example.com": "b.example.com", "b.example.com": "a.example.com"}); !errors.Is(err, ErrRedirectCycle) {
-		t.Errorf("cycle err = %v, want ErrRedirectCycle", err)
+	if _, err := HostsFromTrusted(true, nil, map[string]string{"a.example.com": "b.example.com", "b.example.com": "a.example.com"}); !errors.Is(err, ErrCycle) {
+		t.Errorf("cycle err = %v, want ErrCycle", err)
 	}
 	// ForceHTTPSFromTrusted rejects invalid host with scheme/path.
-	if _, err := ForceHTTPSFromTrusted(true, nil, "https://example.com"); !errors.Is(err, ErrInvalidRedirectHost) {
-		t.Errorf("ForceHTTPS invalid host err = %v, want ErrInvalidRedirectHost", err)
+	if _, err := ForceHTTPSFromTrusted(true, nil, "https://example.com"); !errors.Is(err, ErrInvalidHost) {
+		t.Errorf("ForceHTTPS invalid host err = %v, want ErrInvalidHost", err)
 	}
 }

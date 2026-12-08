@@ -53,18 +53,18 @@ func Test_RoundTrip(t *testing.T) {
 	tokenData := "bla bla FOO!BAR"
 	duration := 30 * time.Minute
 
-	generator, err := NewGCMGenerator("k1", encryptionKey)
+	generator, err := NewGenerator("k1", encryptionKey)
 	if err != nil {
-		t.Fatalf("NewGCMGenerator failed: %v", err)
+		t.Fatalf("NewGenerator failed: %v", err)
 	}
 	tok, err := generator.Generate("1", []byte(tokenData), duration)
 	if err != nil {
 		t.Fatalf("Unexpected error when generating token: %v", err)
 	}
 
-	validator, err := NewGCMValidator(map[string][]byte{"k1": encryptionKey})
+	validator, err := NewValidator(map[string][]byte{"k1": encryptionKey})
 	if err != nil {
-		t.Fatalf("NewGCMValidator failed: %v", err)
+		t.Fatalf("NewValidator failed: %v", err)
 	}
 	vt, err := validator.Validate("1", tok)
 	if err != nil {
@@ -77,9 +77,9 @@ func Test_RoundTrip(t *testing.T) {
 
 func Test_Generate_RejectsInvalidKind(t *testing.T) {
 	enc, _ := testKeys()
-	g, err := NewGCMGenerator("k1", enc)
+	g, err := NewGenerator("k1", enc)
 	if err != nil {
-		t.Fatalf("NewGCMGenerator failed: %v", err)
+		t.Fatalf("NewGenerator failed: %v", err)
 	}
 
 	for _, kind := range []string{"", "auth.session", "."} {
@@ -91,12 +91,12 @@ func Test_Generate_RejectsInvalidKind(t *testing.T) {
 
 func Test_Validate_LegacyV1FailureCases(t *testing.T) {
 	enc, signing := testKeys()
-	v, err := NewGCMValidator(
+	v, err := NewValidator(
 		map[string][]byte{"k1": enc},
 		LegacyKeys{EncryptionKey: enc, SigningKey: signing},
 	)
 	if err != nil {
-		t.Fatalf("NewGCMValidator failed: %v", err)
+		t.Fatalf("NewValidator failed: %v", err)
 	}
 
 	tok := generateLegacyV1Token(t, enc, signing, "session", []byte("user-123"), time.Minute)
@@ -144,22 +144,22 @@ func Test_GCM_KeyRotationAndLegacyMigration(t *testing.T) {
 	key2 := bytes.Repeat([]byte{0x22}, 32)
 	legacyEnc, legacySig := testKeys()
 
-	genK1, err := NewGCMGenerator("k1", key1)
+	genK1, err := NewGenerator("k1", key1)
 	if err != nil {
-		t.Fatalf("NewGCMGenerator(k1) failed: %v", err)
+		t.Fatalf("NewGenerator(k1) failed: %v", err)
 	}
-	genK2, err := NewGCMGenerator("k2", key2)
+	genK2, err := NewGenerator("k2", key2)
 	if err != nil {
-		t.Fatalf("NewGCMGenerator(k2) failed: %v", err)
+		t.Fatalf("NewGenerator(k2) failed: %v", err)
 	}
 
 	// Validator supports rotated keys k1 + k2 AND legacy v1 tokens during migration.
-	validator, err := NewGCMValidator(
+	validator, err := NewValidator(
 		map[string][]byte{"k1": key1, "k2": key2},
 		LegacyKeys{EncryptionKey: legacyEnc, SigningKey: legacySig},
 	)
 	if err != nil {
-		t.Fatalf("NewGCMValidator failed: %v", err)
+		t.Fatalf("NewValidator failed: %v", err)
 	}
 
 	tokV1 := generateLegacyV1Token(t, legacyEnc, legacySig, "session", []byte("legacy-user"), time.Minute)
@@ -222,21 +222,21 @@ func Test_GCM_KeyRotationAndLegacyMigration(t *testing.T) {
 		t.Errorf("expected ErrExpired for expired v2 token, got %v", valErr)
 	}
 
-	// GCM-only validator rejects legacy v1 tokens and wraps both ErrLegacyDisabled and ErrInvalidToken.
-	strictV2, err := NewGCMValidator(map[string][]byte{"k2": key2})
+	// GCM-only validator rejects legacy v1 tokens and wraps both ErrLegacyDisabled and ErrInvalid.
+	strictV2, err := NewValidator(map[string][]byte{"k2": key2})
 	if err != nil {
-		t.Fatalf("strict NewGCMValidator failed: %v", err)
+		t.Fatalf("strict NewValidator failed: %v", err)
 	}
-	if _, valErr := strictV2.Validate("session", tokV1); !errors.Is(valErr, ErrLegacyDisabled) || !errors.Is(valErr, ErrInvalidToken) {
-		t.Errorf("strict v2 validator v1 err = %v, want ErrLegacyDisabled & ErrInvalidToken", valErr)
+	if _, valErr := strictV2.Validate("session", tokV1); !errors.Is(valErr, ErrLegacyDisabled) || !errors.Is(valErr, ErrInvalid) {
+		t.Errorf("strict v2 validator v1 err = %v, want ErrLegacyDisabled & ErrInvalid", valErr)
 	}
 }
 
 func FuzzValidate(f *testing.F) {
 	key := bytes.Repeat([]byte{0x33}, 32)
 	legacyEnc, legacySig := testKeys()
-	genV2, _ := NewGCMGenerator("k1", key)
-	v, _ := NewGCMValidator(
+	genV2, _ := NewGenerator("k1", key)
+	v, _ := NewValidator(
 		map[string][]byte{"k1": key},
 		LegacyKeys{EncryptionKey: legacyEnc, SigningKey: legacySig},
 	)
@@ -260,7 +260,7 @@ func Test_SentinelErrorsKeyIDValidationAndValidate(t *testing.T) {
 
 	// Reject non-URL-safe keyIDs.
 	for _, badKID := range []string{"", "a.b", "a/b", "a?b", "k1\n", "k 1"} {
-		if _, err := NewGCMGenerator(badKID, key); err == nil {
+		if _, err := NewGenerator(badKID, key); err == nil {
 			t.Errorf("expected error for invalid keyID %q", badKID)
 		}
 	}
@@ -275,13 +275,13 @@ func Test_SentinelErrorsKeyIDValidationAndValidate(t *testing.T) {
 		t.Fatalf("zero Validator err = %v, want ErrUninitialized", err)
 	}
 
-	genV2, err := NewGCMGenerator("k_2026-01", key)
+	genV2, err := NewGenerator("k_2026-01", key)
 	if err != nil {
-		t.Fatalf("NewGCMGenerator failed: %v", err)
+		t.Fatalf("NewGenerator failed: %v", err)
 	}
-	v, err := NewGCMValidator(map[string][]byte{"k_2026-01": key}, LegacyKeys{EncryptionKey: legacyEnc, SigningKey: legacySig})
+	v, err := NewValidator(map[string][]byte{"k_2026-01": key}, LegacyKeys{EncryptionKey: legacyEnc, SigningKey: legacySig})
 	if err != nil {
-		t.Fatalf("NewGCMValidator failed: %v", err)
+		t.Fatalf("NewValidator failed: %v", err)
 	}
 
 	tok, err := genV2.Generate("session", []byte("payload"), time.Minute)
@@ -293,7 +293,7 @@ func Test_SentinelErrorsKeyIDValidationAndValidate(t *testing.T) {
 		t.Fatalf("Validate failed: %v", err)
 	}
 	if vt.KeyID != "k_2026-01" || vt.Version != 2 || vt.IsLegacy || string(vt.Data) != "payload" {
-		t.Fatalf("unexpected ValidatedToken: %+v", vt)
+		t.Fatalf("unexpected Validated: %+v", vt)
 	}
 
 	// Legacy v1 token reports Version=1 and IsLegacy=true.
@@ -303,13 +303,13 @@ func Test_SentinelErrorsKeyIDValidationAndValidate(t *testing.T) {
 		t.Fatalf("Validate v1 failed: %v", err)
 	}
 	if vt1.Version != 1 || !vt1.IsLegacy || string(vt1.Data) != "v1-data" {
-		t.Fatalf("unexpected v1 ValidatedToken: %+v", vt1)
+		t.Fatalf("unexpected v1 Validated: %+v", vt1)
 	}
 
 	// CR/LF injection inside Base64 payload must be rejected to prevent token malleability.
 	for _, injected := range []string{tok + "\n", tok + "\r\n", tok[:10] + "\n" + tok[10:]} {
-		if _, crlfErr := v.Validate("session", injected); !errors.Is(crlfErr, ErrInvalidToken) {
-			t.Errorf("CR/LF injected token %q err = %v, want ErrInvalidToken", injected, crlfErr)
+		if _, crlfErr := v.Validate("session", injected); !errors.Is(crlfErr, ErrInvalid) {
+			t.Errorf("CR/LF injected token %q err = %v, want ErrInvalid", injected, crlfErr)
 		}
 	}
 
@@ -320,7 +320,7 @@ func Test_SentinelErrorsKeyIDValidationAndValidate(t *testing.T) {
 		}
 	}
 
-	// Expired token wraps ErrExpired (distinct from ErrInvalidToken).
+	// Expired token wraps ErrExpired (distinct from ErrInvalid).
 	genV2.now = func() time.Time { return time.Now().Add(-2 * time.Minute) }
 	expTok, err := genV2.Generate("session", []byte("old"), time.Minute)
 	genV2.now = time.Now
@@ -331,9 +331,9 @@ func Test_SentinelErrorsKeyIDValidationAndValidate(t *testing.T) {
 		t.Fatalf("expired token err = %v, want ErrExpired", err)
 	}
 
-	// Unknown key ID wraps both ErrUnknownKeyID and ErrInvalidToken.
+	// Unknown key ID wraps both ErrUnknownKeyID and ErrInvalid.
 	unknown := strings.Replace(tok, "v2.k_2026-01.", "v2.other.", 1)
-	if _, err := v.Validate("session", unknown); !errors.Is(err, ErrUnknownKeyID) || !errors.Is(err, ErrInvalidToken) {
-		t.Fatalf("unknown keyID err = %v, want ErrUnknownKeyID & ErrInvalidToken", err)
+	if _, err := v.Validate("session", unknown); !errors.Is(err, ErrUnknownKeyID) || !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown keyID err = %v, want ErrUnknownKeyID & ErrInvalid", err)
 	}
 }

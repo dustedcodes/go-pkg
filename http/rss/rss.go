@@ -36,18 +36,21 @@ func formatContact(email, name string) string {
 
 // Image specifies a GIF, JPEG, or PNG image that can be displayed with an RSS channel.
 type Image struct {
-	// Required elements
-	URL   string `xml:"url"`
+	// URL is the URL of the GIF, JPEG, or PNG image representing the channel (required).
+	URL string `xml:"url"`
+	// Title describes the image and is used in the HTML alt attribute (required).
 	Title string `xml:"title"`
-	Link  string `xml:"link"`
-
-	// Optional elements
-	Width       int    `xml:"width,omitempty"`
-	Height      int    `xml:"height,omitempty"`
+	// Link is the URL of the site linked when the image is rendered (required).
+	Link string `xml:"link"`
+	// Width is the optional width of the image in pixels.
+	Width int `xml:"width,omitempty"`
+	// Height is the optional height of the image in pixels.
+	Height int `xml:"height,omitempty"`
+	// Description contains optional text for the title attribute of the image link.
 	Description string `xml:"description,omitempty"`
 }
 
-// NewImage specifies a GIF, JPEG, or PNG image that can be displayed with the channel.
+// NewImage creates a new RSS channel image with the required url, title, and link.
 func NewImage(url, title, link string) *Image {
 	return &Image{
 		URL:   url,
@@ -76,35 +79,49 @@ func (i *Image) SetDescription(description string) *Image {
 
 // GUID uniquely identifies an RSS item.
 type GUID struct {
-	IsPermaLink bool   `xml:"isPermaLink,attr"`
-	Value       string `xml:",chardata"`
+	// IsPermaLink indicates whether Value is a permanent URL to the item.
+	IsPermaLink bool `xml:"isPermaLink,attr"`
+	// Value is the unique identifier string.
+	Value string `xml:",chardata"`
 }
 
 // Enclosure describes a media object attached to an RSS item.
 type Enclosure struct {
-	URL      string `xml:"url,attr"`
-	Length   int64  `xml:"length,attr"`
+	// URL locates the enclosed media object.
+	URL string `xml:"url,attr"`
+	// Length is the size of the media object in bytes.
+	Length int64 `xml:"length,attr"`
+	// MIMEType is the standard MIME media type of the enclosed object.
 	MIMEType string `xml:"type,attr"`
 }
 
 // Category includes an item or channel in a categorization taxonomy.
 type Category struct {
+	// Domain is an optional string identifying the categorization taxonomy.
 	Domain string `xml:"domain,attr,omitempty"`
-	Value  string `xml:",chardata"`
+	// Value is the category name.
+	Value string `xml:",chardata"`
 }
 
 // Item represents a single entry in an RSS channel.
 type Item struct {
-	Title       string `xml:"title,omitempty"`
+	// Title is the title of the item.
+	Title string `xml:"title,omitempty"`
+	// Description is the synopsis or full body of the item.
 	Description string `xml:"description,omitempty"`
-
-	// Optional elements
-	Link       string     `xml:"link,omitempty"`
-	Author     string     `xml:"author,omitempty"`
-	Comments   string     `xml:"comments,omitempty"`
-	PubDate    string     `xml:"pubDate,omitempty"`
-	GUID       *GUID      `xml:"guid,omitempty"`
-	Enclosure  *Enclosure `xml:"enclosure,omitempty"`
+	// Link is the optional URL of the item.
+	Link string `xml:"link,omitempty"`
+	// Author is the optional email address (and optional name) of the item's author.
+	Author string `xml:"author,omitempty"`
+	// Comments is the optional URL of a comments page for the item.
+	Comments string `xml:"comments,omitempty"`
+	// PubDate is the optional RFC 1123Z publication timestamp of the item.
+	PubDate string `xml:"pubDate,omitempty"`
+	// GUID uniquely identifies the item.
+	GUID *GUID `xml:"guid,omitempty"`
+	// Enclosure describes an optional media object attached to the item.
+	Enclosure *Enclosure `xml:"enclosure,omitempty"`
+	// Categories lists optional taxonomy categories for the item.
 	Categories []Category `xml:"category,omitempty"`
 }
 
@@ -198,24 +215,36 @@ func (i *Item) AddCategory(value, domain string) *Item {
 
 // Channel represents an RSS 2.0 channel.
 type Channel struct {
-	// Required elements
-	Title       string `xml:"title"`
-	Link        string `xml:"link"`
+	// Title is the name of the channel (required).
+	Title string `xml:"title"`
+	// Link is the URL of the website corresponding to the channel (required).
+	Link string `xml:"link"`
+	// Description describes the channel (required).
 	Description string `xml:"description"`
-
-	// Optional elements
-	Language       string     `xml:"language,omitempty"`
-	Copyright      string     `xml:"copyright,omitempty"`
-	ManagingEditor string     `xml:"managingEditor,omitempty"`
-	WebMaster      string     `xml:"webMaster,omitempty"`
-	PubDate        string     `xml:"pubDate,omitempty"`
-	LastBuildDate  string     `xml:"lastBuildDate,omitempty"`
-	Generator      string     `xml:"generator,omitempty"`
-	Docs           string     `xml:"docs,omitempty"`
-	Categories     []Category `xml:"category,omitempty"`
-	TTL            int        `xml:"ttl,omitempty"`
-	Image          *Image     `xml:"image,omitempty"`
-	Items          []*Item    `xml:"item,omitempty"`
+	// Language is the optional language tag the channel is written in.
+	Language string `xml:"language,omitempty"`
+	// Copyright is the optional copyright notice for channel content.
+	Copyright string `xml:"copyright,omitempty"`
+	// ManagingEditor is the optional editorial contact email (and name).
+	ManagingEditor string `xml:"managingEditor,omitempty"`
+	// WebMaster is the optional technical contact email (and name).
+	WebMaster string `xml:"webMaster,omitempty"`
+	// PubDate is the optional RFC 1123Z publication timestamp for the channel.
+	PubDate string `xml:"pubDate,omitempty"`
+	// LastBuildDate is the optional RFC 1123Z timestamp of the last content change.
+	LastBuildDate string `xml:"lastBuildDate,omitempty"`
+	// Generator identifies the program used to generate the channel.
+	Generator string `xml:"generator,omitempty"`
+	// Docs is an optional URL pointing to documentation for the RSS format used.
+	Docs string `xml:"docs,omitempty"`
+	// Categories lists optional taxonomy categories for the channel.
+	Categories []Category `xml:"category,omitempty"`
+	// TTL is the optional cache time-to-live in minutes.
+	TTL int `xml:"ttl,omitempty"`
+	// Image is an optional image displayed with the channel.
+	Image *Image `xml:"image,omitempty"`
+	// Items holds the items published in the channel.
+	Items []*Item `xml:"item,omitempty"`
 }
 
 // NewChannel creates a new RSS channel.
@@ -279,7 +308,7 @@ func (c *Channel) SetDocs(docs string) *Channel {
 	return c
 }
 
-// AddCategory specifies one or more categories that the channel belongs to.
+// AddCategory appends a category with an optional taxonomy domain to the channel.
 func (c *Channel) AddCategory(value, domain string) *Channel {
 	c.Categories = append(c.Categories, Category{
 		Domain: domain,
@@ -308,15 +337,18 @@ func (c *Channel) AddItem(item *Item) *Channel {
 
 // Feed represents a top-level RSS 2.0 document.
 type Feed struct {
+	// XMLName sets the root XML element name to <rss>.
 	XMLName xml.Name `xml:"rss"`
-	Version string   `xml:"version,attr"`
+	// Version specifies the RSS version attribute (defaults to "2.0" when empty).
+	Version string `xml:"version,attr"`
+	// Channel holds the channel metadata and items for the feed.
 	Channel *Channel `xml:"channel"`
 }
 
-// NewFeed creates a new RSS feed.
+// NewFeed creates a new RSS 2.0 feed.
 func NewFeed(channel *Channel) *Feed {
 	return &Feed{
-		Version: "2.0",
+		Version: defaultRSSVersion,
 		Channel: channel,
 	}
 }
@@ -324,7 +356,9 @@ func NewFeed(channel *Channel) *Feed {
 // XMLOptions configures XML serialization for Feed.ToXML.
 // The zero value produces compact XML prefixed with the standard XML declaration header.
 type XMLOptions struct {
-	Indent     bool
+	// Indent formats the XML output with two-space indentation when true.
+	Indent bool
+	// OmitHeader omits the leading <?xml version="1.0" encoding="UTF-8"?> declaration when true.
 	OmitHeader bool
 }
 
@@ -340,6 +374,7 @@ func (f *Feed) toXML(indent bool) ([]byte, error) {
 }
 
 // ToXML returns the XML representation of the RSS feed.
+// If f.Version is empty, it defaults to "2.0" without mutating f.
 func (f *Feed) ToXML(opts XMLOptions) ([]byte, error) {
 	data, err := f.toXML(opts.Indent)
 	if err != nil {

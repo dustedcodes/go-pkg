@@ -1,4 +1,9 @@
-// Package dotenv loads key-value pairs from .env files into process environment variables.
+// Package dotenv parses .env content and loads key-value pairs into process environment variables.
+//
+// Supported syntax: blank lines and lines starting with '#' are ignored, leading UTF-8 BOMs
+// and optional "export" prefixes are stripped, surrounding single or double quotes on values
+// are stripped, duplicate keys within the same input take the last value, and NUL bytes in
+// keys or values are rejected.
 package dotenv
 
 import (
@@ -68,7 +73,8 @@ func parseEnv(data []byte, source string) ([]envEntry, error) {
 }
 
 // Parse reads .env content from r and returns the parsed key-value pairs without modifying
-// process environment variables. Later definitions of duplicate keys win.
+// process environment variables. Returns an error if r is nil or any line is malformed.
+// See the package documentation for supported .env syntax rules.
 func Parse(r io.Reader) (map[string]string, error) {
 	if r == nil {
 		return nil, errors.New("dotenv: reader must not be nil")
@@ -90,6 +96,7 @@ func Parse(r io.Reader) (map[string]string, error) {
 
 // LoadOptional loads key=value pairs from filePath if the file exists, returning nil
 // when the file does not exist. Pre-existing process environment variables are not overwritten.
+// See Load and the package documentation for supported .env syntax rules.
 func LoadOptional(filePath string) error {
 	return load(filePath, true)
 }

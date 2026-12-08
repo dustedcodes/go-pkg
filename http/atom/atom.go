@@ -23,15 +23,18 @@ const (
 
 // Link defines a reference from an entry or feed to a Web resource.
 type Link struct {
-	// Required elements
+	// Href is the IRI of the referenced resource (required).
 	Href string `xml:"href,attr"`
-
-	// Optional elements
-	Rel      string `xml:"rel,attr,omitempty"`
-	Type     string `xml:"type,attr,omitempty"`
+	// Rel is the link relation type (see the Rel* constants).
+	Rel string `xml:"rel,attr,omitempty"`
+	// Type is the advisory MIME media type of the linked resource.
+	Type string `xml:"type,attr,omitempty"`
+	// HrefLang indicates the language of the referenced resource.
 	HrefLang string `xml:"hreflang,attr,omitempty"`
-	Title    string `xml:"title,attr,omitempty"`
-	Length   int64  `xml:"length,attr,omitempty"`
+	// Title conveys human-readable information about the link.
+	Title string `xml:"title,attr,omitempty"`
+	// Length is the advisory length of the linked resource in bytes.
+	Length int64 `xml:"length,attr,omitempty"`
 }
 
 // NewLink creates a new Atom link.
@@ -39,9 +42,7 @@ func NewLink(href string) *Link {
 	return &Link{Href: href}
 }
 
-// SetRel sets the rel attribute of the link.
-//
-// Available values include: alternate, enclosure, related, self, via.
+// SetRel sets the rel attribute of the link (see RelAlternate, RelEnclosure, RelRelated, RelSelf, RelVia).
 func (l *Link) SetRel(rel string) *Link {
 	l.Rel = rel
 	return l
@@ -73,12 +74,12 @@ func (l *Link) SetLength(length int64) *Link {
 
 // Person describes a person, corporation, or similar entity in an Atom feed.
 type Person struct {
-	// Required elements
+	// Name conveys a human-readable name for the person (required).
 	Name string `xml:"name"`
-
-	// Optional elements
+	// Email is an optional email address associated with the person.
 	Email string `xml:"email,omitempty"`
-	URI   string `xml:"uri,omitempty"`
+	// URI is an optional IRI associated with the person (e.g., a homepage).
+	URI string `xml:"uri,omitempty"`
 }
 
 // NewPerson creates a new Atom Person element.
@@ -100,12 +101,12 @@ func (p *Person) SetURI(uri string) *Person {
 
 // Category conveys information about a category associated with an entry or feed.
 type Category struct {
-	// Required elements
+	// Term identifies the category (required).
 	Term string `xml:"term,attr"`
-
-	// Optional elements
+	// Scheme is an optional IRI identifying the categorization scheme.
 	Scheme string `xml:"scheme,attr,omitempty"`
-	Label  string `xml:"label,attr,omitempty"`
+	// Label provides an optional human-readable label for display.
+	Label string `xml:"label,attr,omitempty"`
 }
 
 // NewCategory creates a new Atom category.
@@ -127,11 +128,11 @@ func (c *Category) SetLabel(label string) *Category {
 
 // Generator identifies the agent used to generate a feed.
 type Generator struct {
-	// Required elements
+	// Text is the human-readable name of the generating agent (required).
 	Text string `xml:",chardata"`
-
-	// Optional elements
-	URI     string `xml:"uri,attr,omitempty"`
+	// URI is an optional IRI for the generating agent.
+	URI string `xml:"uri,attr,omitempty"`
+	// Version is the optional version string of the generating agent.
 	Version string `xml:"version,attr,omitempty"`
 }
 
@@ -154,11 +155,11 @@ func (g *Generator) SetVersion(version string) *Generator {
 
 // Source contains metadata from the source feed of a copied entry.
 type Source struct {
-	// Required elements
+	// ID is the permanent, universally unique identifier of the source feed (required).
 	ID string `xml:"id"`
-
-	// Optional elements
-	Title   string `xml:"title,omitempty"`
+	// Title is the optional human-readable title of the source feed.
+	Title string `xml:"title,omitempty"`
+	// Updated is the optional RFC 3339 timestamp of the source feed's last update.
 	Updated string `xml:"updated,omitempty"`
 }
 
@@ -186,8 +187,9 @@ func (s *Source) SetUpdated(updated time.Time) *Source {
 
 // Text represents an Atom text construct (plain text or escaped HTML).
 type Text struct {
-	// Required elements
+	// Type specifies the text representation ("text" or "html").
 	Type string `xml:"type,attr"`
+	// Body holds the text content.
 	Body string `xml:",chardata"`
 }
 
@@ -203,23 +205,30 @@ func NewHTML(body string) *Text {
 
 // Entry represents an individual entry within an Atom feed.
 type Entry struct {
-	// Required elements
-	ID      string `xml:"id"`
-	Title   *Text  `xml:"title"`
+	// ID is a permanent, universally unique identifier for the entry (required).
+	ID string `xml:"id"`
+	// Title conveys a human-readable title for the entry (required).
+	Title *Text `xml:"title"`
+	// Updated is the RFC 3339 timestamp of the most recent significant update (required).
 	Updated string `xml:"updated"`
-
-	// Recommended elements
-	Author  *Person `xml:"author,omitempty"`
-	Content *Text   `xml:"content,omitempty"`
-	Links   []*Link `xml:"link,omitempty"`
-	Summary *Text   `xml:"summary,omitempty"`
-
-	// Optional elements
-	Categories   []*Category `xml:"category,omitempty"`
-	Contributors []*Person   `xml:"contributor,omitempty"`
-	Published    string      `xml:"published,omitempty"`
-	Rights       *Text       `xml:"rights,omitempty"`
-	Source       *Source     `xml:"source,omitempty"`
+	// Author identifies the author of the entry (recommended).
+	Author *Person `xml:"author,omitempty"`
+	// Content contains or links to the full content of the entry (recommended).
+	Content *Text `xml:"content,omitempty"`
+	// Links holds references associated with the entry (recommended).
+	Links []*Link `xml:"link,omitempty"`
+	// Summary conveys a short summary or excerpt of the entry (recommended).
+	Summary *Text `xml:"summary,omitempty"`
+	// Categories holds optional categories associated with the entry.
+	Categories []*Category `xml:"category,omitempty"`
+	// Contributors holds optional contributors to the entry.
+	Contributors []*Person `xml:"contributor,omitempty"`
+	// Published is the optional RFC 3339 timestamp of initial publication.
+	Published string `xml:"published,omitempty"`
+	// Rights conveys optional copyright or licensing information for the entry.
+	Rights *Text `xml:"rights,omitempty"`
+	// Source preserves metadata from the origin feed if the entry was copied.
+	Source *Source `xml:"source,omitempty"`
 }
 
 // NewEntry creates a new Atom entry.
@@ -292,36 +301,43 @@ func (e *Entry) SetSource(source *Source) *Entry {
 
 // Feed represents a top-level Atom feed document.
 type Feed struct {
+	// XMLName sets the root XML element name to <feed>.
 	XMLName xml.Name `xml:"feed"`
-	XMLNS   string   `xml:"xmlns,attr"`
-
-	// Required elements
-	ID      string `xml:"id"`
-	Title   *Text  `xml:"title"`
+	// XMLNS sets the Atom XML namespace (defaults to "http://www.w3.org/2005/Atom" when empty).
+	XMLNS string `xml:"xmlns,attr"`
+	// ID is a permanent, universally unique identifier for the feed (required).
+	ID string `xml:"id"`
+	// Title conveys a human-readable title for the feed (required).
+	Title *Text `xml:"title"`
+	// Updated is the RFC 3339 timestamp of the most recent significant update (required).
 	Updated string `xml:"updated"`
-
-	// Strongly recommended elements
+	// Author identifies the author of the feed (strongly recommended).
 	Author *Person `xml:"author,omitempty"`
-	Links  []*Link `xml:"link,omitempty"`
-
-	// Optional elements
-	Categories   []*Category `xml:"category,omitempty"`
-	Contributors []*Person   `xml:"contributor,omitempty"`
-	Generator    *Generator  `xml:"generator,omitempty"`
-	Icon         string      `xml:"icon,omitempty"`
-	Logo         string      `xml:"logo,omitempty"`
-	Rights       *Text       `xml:"rights,omitempty"`
-	Subtitle     *Text       `xml:"subtitle,omitempty"`
-
-	// Entries
+	// Links holds references associated with the feed (strongly recommended).
+	Links []*Link `xml:"link,omitempty"`
+	// Categories holds optional categories associated with the feed.
+	Categories []*Category `xml:"category,omitempty"`
+	// Contributors holds optional contributors to the feed.
+	Contributors []*Person `xml:"contributor,omitempty"`
+	// Generator identifies the agent used to generate the feed.
+	Generator *Generator `xml:"generator,omitempty"`
+	// Icon is an optional IRI to a small square icon for the feed.
+	Icon string `xml:"icon,omitempty"`
+	// Logo is an optional IRI to a visual logo for the feed.
+	Logo string `xml:"logo,omitempty"`
+	// Rights conveys optional copyright or licensing information for the feed.
+	Rights *Text `xml:"rights,omitempty"`
+	// Subtitle conveys an optional human-readable subtitle for the feed.
+	Subtitle *Text `xml:"subtitle,omitempty"`
+	// Entries holds the individual entries in the feed.
 	Entries []*Entry `xml:"entry,omitempty"`
 }
 
-// NewFeed creates a new Atom feed.
-func NewFeed(permalink string, title *Text, updated time.Time) *Feed {
+// NewFeed creates a new Atom feed with the standard Atom namespace.
+func NewFeed(id string, title *Text, updated time.Time) *Feed {
 	return &Feed{
 		XMLNS:   defaultAtomXMLNS,
-		ID:      permalink,
+		ID:      id,
 		Title:   title,
 		Updated: updated.Format(time.RFC3339),
 	}
@@ -390,7 +406,9 @@ func (f *Feed) AddEntry(entry *Entry) *Feed {
 // XMLOptions configures XML serialization for Feed.ToXML.
 // The zero value produces compact XML prefixed with the standard XML declaration header.
 type XMLOptions struct {
-	Indent     bool
+	// Indent formats the XML output with two-space indentation when true.
+	Indent bool
+	// OmitHeader omits the leading <?xml version="1.0" encoding="UTF-8"?> declaration when true.
 	OmitHeader bool
 }
 
@@ -406,6 +424,7 @@ func (f *Feed) toXML(indent bool) ([]byte, error) {
 }
 
 // ToXML returns the XML representation of the Atom feed.
+// If f.XMLNS is empty, it defaults to "http://www.w3.org/2005/Atom" without mutating f.
 func (f *Feed) ToXML(opts XMLOptions) ([]byte, error) {
 	data, err := f.toXML(opts.Indent)
 	if err != nil {

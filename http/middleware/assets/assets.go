@@ -29,11 +29,11 @@ type staticFile struct {
 }
 
 // Bundle holds a minified, versioned virtual asset bundle (CSS or JS).
-// VirtualFileName is empty when no source files were bundled.
+// Path is empty when no source files were bundled.
 type Bundle struct {
-	// VirtualFileName is the URL path the bundle is served at, e.g. "/<sha256-prefix>.css"
+	// Path is the URL path the bundle is served at, e.g. "/<sha256-prefix>.css"
 	// ("/output.dev.css" or "/output.dev.js" in DevMode).
-	VirtualFileName string
+	Path string
 	// Contents is the minified bundle body.
 	Contents []byte
 	// ETag is the quoted strong ETag derived from the SHA-256 of Contents.
@@ -49,8 +49,9 @@ type Options struct {
 	DevMode bool
 	// Logger receives asset indexing and reload messages when non-nil.
 	Logger *slog.Logger
-	// ExtraMIMETypes registers additional lowercase file extensions (e.g., ".pdf": "application/pdf")
-	// to be indexed and served as static files.
+	// ExtraMIMETypes registers additional file extensions (e.g., ".pdf": "application/pdf")
+	// to be indexed and served as static files, or overrides built-in MIME mappings.
+	// Extension keys are normalized to lowercase with a leading dot.
 	ExtraMIMETypes map[string]string
 }
 
@@ -149,7 +150,7 @@ func (m *Middleware) CSSPath() string {
 	if m.css == nil {
 		return ""
 	}
-	return m.css.VirtualFileName
+	return m.css.Path
 }
 
 // JSPath returns the current virtual URL path of the bundled JS asset (or "" if none).
@@ -160,7 +161,7 @@ func (m *Middleware) JSPath() string {
 	if m.js == nil {
 		return ""
 	}
-	return m.js.VirtualFileName
+	return m.js.Path
 }
 
 // CSSBundle returns a race-free copy of the current CSS bundle.
@@ -171,9 +172,9 @@ func (m *Middleware) CSSBundle() Bundle {
 		return Bundle{}
 	}
 	return Bundle{
-		VirtualFileName: m.css.VirtualFileName,
-		Contents:        bytes.Clone(m.css.Contents),
-		ETag:            m.css.ETag,
+		Path:     m.css.Path,
+		Contents: bytes.Clone(m.css.Contents),
+		ETag:     m.css.ETag,
 	}
 }
 
@@ -185,14 +186,15 @@ func (m *Middleware) JSBundle() Bundle {
 		return Bundle{}
 	}
 	return Bundle{
-		VirtualFileName: m.js.VirtualFileName,
-		Contents:        bytes.Clone(m.js.Contents),
-		ETag:            m.js.ETag,
+		Path:     m.js.Path,
+		Contents: bytes.Clone(m.js.Contents),
+		ETag:     m.js.ETag,
 	}
 }
 
-// ServeFiles returns an HTTP middleware that serves bundled CSS/JS and indexed static assets.
-func (m *Middleware) ServeFiles(next http.Handler) http.Handler {
+// Handler returns an HTTP middleware that serves bundled CSS/JS and indexed static assets,
+// passing unmatched requests to next.
+func (m *Middleware) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
 			// During development hot reload assets safely under a write lock.
@@ -215,13 +217,13 @@ func (m *Middleware) ServeFiles(next http.Handler) http.Handler {
 			m.mu.RUnlock()
 
 			// CSS bundle request:
-			if cssBundle != nil && cssBundle.VirtualFileName != "" && path == cssBundle.VirtualFileName {
+			if cssBundle != nil && cssBundle.Path != "" && path == cssBundle.Path {
 				m.serveBundle(w, r, cssBundle, "text/css; charset=utf-8")
 				return
 			}
 
 			// JS bundle request:
-			if jsBundle != nil && jsBundle.VirtualFileName != "" && path == jsBundle.VirtualFileName {
+			if jsBundle != nil && jsBundle.Path != "" && path == jsBundle.Path {
 				m.serveBundle(w, r, jsBundle, "text/javascript; charset=utf-8")
 				return
 			}
@@ -250,7 +252,7 @@ func (m *Middleware) serveBundle(w http.ResponseWriter, r *http.Request, bundle 
 		w.Header().Set("ETag", bundle.ETag)
 	}
 	w.Header().Set("Content-Type", contentType)
-	http.ServeContent(w, r, bundle.VirtualFileName, time.Time{}, bytes.NewReader(bundle.Contents))
+	http.ServeContent(w, r, bundle.Path, time.Time{}, bytes.NewReader(bundle.Contents))
 }
 
 func (m *Middleware) serveStaticFile(w http.ResponseWriter, r *http.Request, asset staticFile) {
@@ -506,9 +508,9 @@ func (m *Middleware) initAssets() error {
 			cssVersion = cssHash
 		}
 		cssBundle = &Bundle{
-			VirtualFileName: "/" + cssVersion + ".css",
-			Contents:        []byte(cssString),
-			ETag:            `"` + cssHash + `"`,
+			Path:     "/" + cssVersion + ".css",
+			Contents: []byte(cssString),
+			ETag:     `"` + cssHash + `"`,
 		}
 	}
 
@@ -524,9 +526,9 @@ func (m *Middleware) initAssets() error {
 			jsVersion = jsHash
 		}
 		jsBundle = &Bundle{
-			VirtualFileName: "/" + jsVersion + ".js",
-			Contents:        []byte(jsString),
-			ETag:            `"` + jsHash + `"`,
+			Path:     "/" + jsVersion + ".js",
+			Contents: []byte(jsString),
+			ETag:     `"` + jsHash + `"`,
 		}
 	}
 

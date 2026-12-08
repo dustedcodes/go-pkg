@@ -48,64 +48,66 @@ type Writer struct {
 	templates     map[string]*template.Template
 }
 
-func (hw *Writer) parseTemplate(files []string) (*template.Template, error) {
+func (wr *Writer) parseTemplate(files []string) (*template.Template, error) {
 	if len(files) == 0 {
 		return nil, errors.New("htmlview: template file list must not be empty")
 	}
 	baseName := filepath.Base(files[0])
 	t := template.New(baseName)
-	if len(hw.funcs) > 0 {
-		t = t.Funcs(hw.funcs)
+	if len(wr.funcs) > 0 {
+		t = t.Funcs(wr.funcs)
 	}
-	if hw.fsys != nil {
-		return t.ParseFS(hw.fsys, files...)
+	if wr.fsys != nil {
+		return t.ParseFS(wr.fsys, files...)
 	}
 	return t.ParseFiles(files...)
 }
 
 // Render executes the template registered under key with model into memory and returns
 // the rendered HTML bytes without writing to any http.ResponseWriter.
-func (hw *Writer) Render(key string, model any) ([]byte, error) {
+func (wr *Writer) Render(key string, model any) ([]byte, error) {
 	var t *template.Template
 	var err error
 
 	// In production use pre-parsed templates; in development reload from the source.
-	if hw.hotReload {
-		files, ok := hw.templateFiles[key]
+	if wr.hotReload {
+		files, ok := wr.templateFiles[key]
 		if !ok || len(files) == 0 {
 			return nil, fmt.Errorf("%w: %q", ErrTemplateNotFound, key)
 		}
-		t, err = hw.parseTemplate(files)
+		t, err = wr.parseTemplate(files)
 		if err != nil {
 			return nil, fmt.Errorf("error parsing template with key %q: %w", key, err)
 		}
 	} else {
 		var ok bool
-		t, ok = hw.templates[key]
+		t, ok = wr.templates[key]
 		if !ok || t == nil {
 			return nil, fmt.Errorf("%w: %q", ErrTemplateNotFound, key)
 		}
 	}
 
 	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, hw.layoutName, model); err != nil {
+	if err := t.ExecuteTemplate(&buf, wr.layoutName, model); err != nil {
 		return nil, fmt.Errorf("error executing template with key %q: %w", key, err)
 	}
 	return buf.Bytes(), nil
 }
 
 // WriteView renders the template registered under key with model into an in-memory buffer
-// before writing the HTTP status code and HTML body to w.
+// before writing the HTTP status code and HTML body to w. If Content-Type is not already set
+// on w, it defaults to "text/html; charset=utf-8".
 //
 // If rendering fails, nothing is written to w and callers may safely write an error response.
-// If writing to w fails after headers are committed, the returned error wraps ErrWriteResponse.
-func (hw *Writer) WriteView(
+// If writing to w fails after headers are committed (excluding http.ErrBodyNotAllowed for
+// HEAD/204/304 responses), the returned error wraps ErrWriteResponse.
+func (wr *Writer) WriteView(
 	w http.ResponseWriter,
 	statusCode int,
 	key string,
 	model any,
 ) error {
-	rendered, err := hw.Render(key, model)
+	rendered, err := wr.Render(key, model)
 	if err != nil {
 		return err
 	}
@@ -135,7 +137,7 @@ func New(opts Options) (*Writer, error) {
 		return nil, errors.New("htmlview: LayoutName must not be empty")
 	}
 
-	hw := &Writer{
+	wr := &Writer{
 		fsys:          opts.FS,
 		hotReload:     opts.HotReload,
 		layoutName:    opts.LayoutName,
@@ -144,16 +146,16 @@ func New(opts Options) (*Writer, error) {
 		templates:     make(map[string]*template.Template, len(opts.TemplateFiles)),
 	}
 
-	for key, files := range hw.templateFiles {
-		t, err := hw.parseTemplate(files)
+	for key, files := range wr.templateFiles {
+		t, err := wr.parseTemplate(files)
 		if err != nil {
 			return nil, fmt.Errorf("htmlview: failed parsing template %q: %w", key, err)
 		}
-		if t.Lookup(hw.layoutName) == nil {
-			return nil, fmt.Errorf("htmlview: template %q does not define layout %q", key, hw.layoutName)
+		if t.Lookup(wr.layoutName) == nil {
+			return nil, fmt.Errorf("htmlview: template %q does not define layout %q", key, wr.layoutName)
 		}
-		hw.templates[key] = t
+		wr.templates[key] = t
 	}
 
-	return hw, nil
+	return wr, nil
 }

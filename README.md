@@ -21,7 +21,7 @@ go get github.com/dustedcodes/go-pkg
 
 Configuration helpers for loading and parsing environment variables:
 - `config/dotenv` — Load `.env` files into environment variables (`Load`, `LoadOptional`, `Parse`; supports comments, UTF-8 BOM, quoted values, `export`, CRLF, NUL-byte rejection, last-key-wins for duplicates, and preserves pre-existing environment variables).
-- `config/env` — Typed, non-panicking environment variable getters (`GetOrDefault`, `GetNonEmptyOrDefault`, `Require`, `GetBool`, `GetInt`, `GetInt64`, `GetFloat64`, `GetDuration`, `GetSlice`, `GetPrefixes`) with `ErrNotSet` and `ErrInvalidValue` sentinels.
+- `config/env` — Typed, non-panicking environment variable getters (`String`, `TrimmedString`, `Require`, `Bool`, `Int`, `Int64`, `Float64`, `Duration`, `Strings`, `Prefixes`) with `ErrNotSet` and `ErrInvalidValue` sentinels.
 - `config/parse` — Whitespace-trimming, fault-tolerant typed string parsers (`Bool`, `Int`, `Int64`, `Float64`, `Duration`).
 
 ### `encoding`
@@ -35,11 +35,11 @@ Compact integer encoding schemes:
 Utilities and middleware built on top of `net/http`:
 - `http/atom`, `http/rss`, `http/sitemap` — Feed and XML sitemap generators.
 - `http/htmlview` — Buffered HTML template view rendering helpers with optional dev hot reload (`New` with `template.FuncMap` & error returns, `Render`, `WriteView`).
-- `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`), SHA-256 cache buster, `ETag`/conditional requests, race-free `CSSPath`/`JSPath`/`CSSBundle`/`JSBundle` accessors, and static file server confined with `os.OpenRoot`/`os.OpenInRoot` (`New`, `NewFS`, `Options.ExtraMIMETypes`).
-- `http/middleware/firewall` — Request size limiting (`LimitRequestSize`), fail-closed CIDR allowlisting (`RestrictByPrefix`), and fail-closed `Host` allowlisting (`AllowHosts`).
+- `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`), SHA-256 cache buster, `ETag`/conditional requests, race-free `CSSPath`/`JSPath`/`CSSBundle`/`JSBundle` accessors, and static file server confined with `os.OpenRoot`/`os.OpenInRoot` (`New`, `NewFS`, `(*Middleware).Handler`, `Options.ExtraMIMETypes`).
+- `http/middleware/firewall` — Request size limiting (`LimitRequestSize`), fail-closed CIDR allowlisting (`AllowPrefixes`), and fail-closed `Host` allowlisting (`AllowHosts`).
 - `http/middleware/headers` — Security headers middleware (`Security`, `DefaultSecurityOptions`, `SecurityWithOptions`, and header/HSTS duration constants, including CSP, CSP-Report-Only, Permissions-Policy, COOP, and CORP).
 - `http/middleware/healthz` — Liveness & readiness probe middleware (`LivenessProbe`, `Probe`) with `Cache-Control: no-store`.
-- `http/middleware/chain` — Middleware chain composition (`Bind`, `Middleware` type alias).
+- `http/middleware/chain` — Middleware chain composition (`Compose`, `Middleware` type alias).
 - `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`RealIPFromTrusted`, `ForwardedHeadersFromTrusted`, `ParseTrustedProxies`, `PeerAddr`, `IsTrustedPeer`, `IsTrustedRequest`, `IsHTTPS`, `ClientIPFromXFF`).
 - `http/middleware/recoverer` — Panic recovery middleware (`HandlePanics` with direct `PanicHandler` and captured stack trace; properly re-panics `http.ErrAbortHandler`).
 - `http/middleware/redirect` — Safe case-insensitive HTTPS enforcement (`ForceHTTPSFromTrusted`), validated canonical host redirects (`HostsFromTrusted`), and relative `TrailingSlash` normalization.
@@ -106,7 +106,7 @@ func main() {
 	// opts.IncludeHeaders = []string{"X-Tenant-ID"} // Optional: opt in to specific headers
 	// opts.TrustedProxies = trustedCIDRs            // Optional: trust forwarding headers from proxy CIDRs
 
-	mw := httplogger.RequestScoped(opts)
+	mw := httplogger.Middleware(opts)
 
 	http.Handle("/", mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		slogctx.Info(r.Context(), "Handling request")
@@ -148,16 +148,16 @@ Cryptographic and authentication helpers:
 - `security/passwd` — Password hashing (`Hash`/`Verify`, `Hasher`/`Verifier`; defaults to **Argon2id** with configurable `Argon2Params` and automatic upgrade detection for legacy PBKDF2 hashes) and rune-aware password policy checks (`Policy`, `CheckFunc`).
 - `security/rng` — Cryptographically secure random byte, hex, Base64URL, and uniform integer generation (`Bytes`, `Hex`, `Base64URL`, `Int`).
 - `security/sig` — HMAC signing and constant-time verification via `Signer` (`New`, `NewSHA256`, `Sign`, `SignHex`, `SignReader`, `Verify`, `VerifyHex`).
-- `security/token` — Authenticated, encrypted, expiring tokens (`NewGCMGenerator` / `NewGCMValidator` for versioned `v2` AES-GCM tokens with zero-downtime key rotation and optional legacy `v1` migration via `LegacyKeys`).
+- `security/token` — Authenticated, encrypted, expiring tokens (`NewGenerator` / `NewValidator` for versioned `v2` AES-GCM tokens with zero-downtime key rotation and optional legacy `v1` migration via `LegacyKeys`).
 
 ```go
-gen, err := token.NewGCMGenerator("k2", currentKey)
+gen, err := token.NewGenerator("k2", currentKey)
 if err != nil {
 	return err
 }
 tok, err := gen.Generate("session", payload, 30*time.Minute)
 
-val, err := token.NewGCMValidator(map[string][]byte{
+val, err := token.NewValidator(map[string][]byte{
 	"k1": previousKey,
 	"k2": currentKey,
 })

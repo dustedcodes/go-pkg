@@ -1,6 +1,6 @@
 // Package token provides authenticated, encrypted, expiring token generation and validation.
 //
-// NewGCMGenerator and NewGCMValidator emit and verify versioned v2 tokens encrypted with
+// NewGenerator and NewValidator emit and verify versioned v2 tokens encrypted with
 // AES-GCM (AEAD) and support zero-downtime key rotation via key IDs (with optional
 // LegacyKeys validation for migrating existing v1 tokens).
 package token
@@ -20,8 +20,8 @@ const v2Prefix = "v2"
 var (
 	// ErrExpired indicates that a valid token has passed its expiration timestamp.
 	ErrExpired = errors.New("token: expired")
-	// ErrInvalidToken indicates that a token is empty, malformed, tampered, or fails authentication.
-	ErrInvalidToken = errors.New("token: invalid token")
+	// ErrInvalid indicates that a token is empty, malformed, tampered, or fails authentication.
+	ErrInvalid = errors.New("token: invalid token")
 	// ErrUnknownKeyID indicates that a v2 token references a key ID not present in the validator's key ring.
 	ErrUnknownKeyID = errors.New("token: unknown key ID")
 	// ErrInvalidKind indicates that the token kind argument is empty or contains '.'.
@@ -59,10 +59,10 @@ type Generator struct {
 	cipher *aescrypt.GCM
 }
 
-// NewGCMGenerator creates a v2 AES-GCM (AEAD) token generator bound to keyID for key rotation.
+// NewGenerator creates a v2 AES-GCM (AEAD) token generator bound to keyID for key rotation.
 // keyID must be non-empty and contain only URL-safe characters [A-Za-z0-9_-];
 // encryptionKey must be 16, 24, or 32 bytes.
-func NewGCMGenerator(keyID string, encryptionKey []byte) (*Generator, error) {
+func NewGenerator(keyID string, encryptionKey []byte) (*Generator, error) {
 	if !validKeyID(keyID) {
 		return nil, errors.New("keyID must be non-empty and contain only [A-Za-z0-9_-]")
 	}
@@ -79,6 +79,7 @@ func NewGCMGenerator(keyID string, encryptionKey []byte) (*Generator, error) {
 
 // Generate encrypts and authenticates data with a token kind and positive time-to-live.
 // kind must be non-empty and must not contain '.'. ttl must be > 0.
+// Returns ErrUninitialized, ErrInvalidKind, or ErrInvalidTTL on invalid receiver or arguments.
 func (g *Generator) Generate(kind string, data []byte, ttl time.Duration) (string, error) {
 	if g == nil || g.cipher == nil {
 		return "", ErrUninitialized

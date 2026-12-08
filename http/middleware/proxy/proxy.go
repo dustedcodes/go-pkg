@@ -162,9 +162,11 @@ func ClientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) string {
 }
 
 // RealIPFromTrusted inspects headersToCheck in order and sets r.RemoteAddr to the
-// resolved client IP ONLY when the immediate peer (r.RemoteAddr) is within trustedProxies.
-// If trustedProxies is empty, forwarding headers are never trusted.
+// resolved client IP ONLY when the original immediate peer (PeerAddr(r)) is within
+// trustedProxies. If trustedProxies is empty, forwarding headers are never trusted.
 //
+// When r.RemoteAddr is updated, the original peer address is preserved in r.Context()
+// (via PeerAddrFromContext) so downstream trusted-proxy middlewares compose safely in any order.
 // All values for each header are combined and walked right-to-left via ClientIPFromXFF
 // skipping trusted proxy prefixes, so both single-value headers (e.g., "X-Real-IP",
 // "CF-Connecting-IP") and multi-value headers (e.g., "X-Forwarded-For") resist leftmost
@@ -204,15 +206,18 @@ func RealIPFromTrusted(
 	}
 }
 
-// ForwardedHeadersFromTrusted parses X-Forwarded-For and X-Forwarded-Proto headers and updates
-// r.URL.Scheme, r.URL.Host, and r.RemoteAddr ONLY when the immediate peer (r.RemoteAddr) is
-// within trustedProxies. If trustedProxies is empty, forwarding headers are ignored.
+// ForwardedHeadersFromTrusted initializes r.URL.Scheme (from r.TLS) and r.URL.Host
+// (from r.Host) for downstream handlers, and applies X-Forwarded-Proto and X-Forwarded-For
+// overrides ONLY when proxyCount > 0 and the original immediate peer (PeerAddr(r)) is
+// within trustedProxies. If trustedProxies is empty or proxyCount <= 0, forwarding headers
+// are ignored.
 //
 // Set proxyCount to the maximum number of trusted proxies in front of the service (including the
 // immediate peer). For proxyCount >= 2, trailing X-Forwarded-For hops are skipped right-to-left
 // only while they remain within trustedProxies, preventing spoofing when fewer proxies are traversed.
-// The original peer address is preserved in r.Context() (via PeerAddrFromContext) so downstream
-// trusted-proxy middlewares such as redirect.ForceHTTPSFromTrusted compose safely in any order.
+// When r.RemoteAddr is updated, the original peer address is preserved in r.Context()
+// (via PeerAddrFromContext) so downstream trusted-proxy middlewares such as
+// redirect.ForceHTTPSFromTrusted compose safely in any order.
 func ForwardedHeadersFromTrusted(
 	trustedProxies []netip.Prefix,
 	proxyCount int,

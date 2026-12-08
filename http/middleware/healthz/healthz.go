@@ -15,6 +15,8 @@ func LivenessProbe(next http.Handler) http.Handler {
 }
 
 // Probe handles GET and HEAD requests on path with Cache-Control: no-store.
+// Leading/trailing whitespace in path is trimmed, an empty path defaults to "/ping", and
+// a missing leading "/" is prepended automatically.
 // When check is nil or returns nil, it responds with 200 OK ("pong" on /ping, "ok" otherwise).
 // When check returns a non-nil error, it responds with 503 Service Unavailable.
 func Probe(path string, check func(context.Context) error) func(http.Handler) http.Handler {

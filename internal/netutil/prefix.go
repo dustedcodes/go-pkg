@@ -30,8 +30,9 @@ func NormalizePrefix(p netip.Prefix) netip.Prefix {
 	return p
 }
 
-// ParseAddr parses a bare IP, bracketed IPv6 ("[::1]"), or host:port ("[::1]:443", "10.0.0.1:80")
-// into an unmapped netip.Addr.
+// ParseAddr trims whitespace and parses a bare IP, bracketed IPv6 ("[::1]"), or host:port
+// ("[::1]:443", "10.0.0.1:80") into an unmapped netip.Addr. It returns (addr, true) on success
+// or (netip.Addr{}, false) if raw is not a valid address.
 func ParseAddr(raw string) (netip.Addr, bool) {
 	host := strings.TrimSpace(raw)
 	if host == "" {
@@ -51,7 +52,7 @@ func ParseAddr(raw string) (netip.Addr, bool) {
 
 // ParsePrefix parses a single CIDR prefix (e.g., "10.0.0.0/8", "::ffff:10.0.0.0/104")
 // or bare IP address (e.g., "127.0.0.1", "::1") into a normalized netip.Prefix.
-// Returned errors never echo the raw input string.
+// Returns ErrEmptyEntry, ErrInvalidCIDR, or ErrInvalidIP without echoing the raw input string.
 func ParsePrefix(raw string) (netip.Prefix, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {

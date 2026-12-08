@@ -25,12 +25,12 @@ func LimitRequestSize(
 	}
 }
 
-// RestrictByPrefix allows requests only when the client IP (r.RemoteAddr) falls within
+// AllowPrefixes allows requests only when the client IP (r.RemoteAddr) falls within
 // one of the allowed CIDR prefixes. It fails closed when allowed is empty.
-// If unauthorized is nil, HTTP 403 Forbidden is returned.
-func RestrictByPrefix(
+// If onDeny is nil, HTTP 403 Forbidden is returned.
+func AllowPrefixes(
 	allowed []netip.Prefix,
-	unauthorized http.Handler,
+	onDeny http.Handler,
 ) func(http.Handler) http.Handler {
 	prefixes := make([]netip.Prefix, 0, len(allowed))
 	for _, p := range allowed {
@@ -39,7 +39,7 @@ func RestrictByPrefix(
 		}
 	}
 
-	deny := unauthorized
+	deny := onDeny
 	if deny == nil {
 		deny = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
@@ -71,10 +71,10 @@ func RestrictByPrefix(
 
 // AllowHosts allows requests only when the Host header matches one of allowedHosts
 // (case-insensitive). It fails closed when allowedHosts contains no non-empty entries.
-// If unauthorized is nil, HTTP 421 Misdirected Request is returned.
+// If onDeny is nil, HTTP 421 Misdirected Request is returned.
 func AllowHosts(
 	allowedHosts []string,
-	unauthorized http.Handler,
+	onDeny http.Handler,
 ) func(http.Handler) http.Handler {
 	allowed := make(map[string]struct{}, len(allowedHosts))
 	for _, host := range allowedHosts {
@@ -83,7 +83,7 @@ func AllowHosts(
 		}
 	}
 
-	deny := unauthorized
+	deny := onDeny
 	if deny == nil {
 		deny = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, http.StatusText(http.StatusMisdirectedRequest), http.StatusMisdirectedRequest)

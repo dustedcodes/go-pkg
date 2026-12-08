@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestRestrictByPrefix_IPv4IPv6CIDRAndFailClosed(t *testing.T) {
+func TestAllowPrefixes_IPv4IPv6CIDRAndFailClosed(t *testing.T) {
 	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -18,12 +18,12 @@ func TestRestrictByPrefix_IPv4IPv6CIDRAndFailClosed(t *testing.T) {
 	recEmpty := httptest.NewRecorder()
 	reqEmpty := httptest.NewRequest(http.MethodGet, "/", nil)
 	reqEmpty.RemoteAddr = "10.0.0.1:1234"
-	RestrictByPrefix(nil, nil)(okHandler).ServeHTTP(recEmpty, reqEmpty)
+	AllowPrefixes(nil, nil)(okHandler).ServeHTTP(recEmpty, reqEmpty)
 	if recEmpty.Code != http.StatusForbidden {
 		t.Fatalf("empty prefixes status = %d, want 403", recEmpty.Code)
 	}
 
-	mw := RestrictByPrefix([]netip.Prefix{
+	mw := AllowPrefixes([]netip.Prefix{
 		netip.MustParsePrefix("10.0.0.0/8"),
 		netip.MustParsePrefix("::ffff:127.0.0.0/104"),
 		netip.MustParsePrefix("fd00::/8"),

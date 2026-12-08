@@ -32,7 +32,7 @@ func TestAssets_BundlesServesAndDevModeRaceSafe(t *testing.T) {
 	notFound := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	})
-	handler := mw.ServeFiles(notFound)
+	handler := mw.Handler(notFound)
 
 	// Serve CSS bundle.
 	rec := httptest.NewRecorder()
@@ -56,7 +56,7 @@ func TestAssets_BundlesServesAndDevModeRaceSafe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dev New failed: %v", err)
 	}
-	devHandler := devMW.ServeFiles(notFound)
+	devHandler := devMW.Handler(notFound)
 
 	var wg sync.WaitGroup
 	for range 8 {
@@ -105,7 +105,7 @@ func TestAssets_ValidationMethodsAndOptions(t *testing.T) {
 	notFound := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	})
-	handler := mw.ServeFiles(notFound)
+	handler := mw.Handler(notFound)
 
 	// POST to JS bundle and static file must both be rejected with 405.
 	recPost := httptest.NewRecorder()
@@ -186,14 +186,14 @@ func TestAssets_FSAndEmptyJSBundle(t *testing.T) {
 	if mw.CSSPath() == "" {
 		t.Fatal("expected non-empty CSSPath")
 	}
-	if jsB := mw.JSBundle(); jsB.VirtualFileName != "" || len(jsB.Contents) != 0 {
-		t.Fatalf("expected empty JS bundle when no .js files exist, got %q (%d bytes)", jsB.VirtualFileName, len(jsB.Contents))
+	if jsB := mw.JSBundle(); jsB.Path != "" || len(jsB.Contents) != 0 {
+		t.Fatalf("expected empty JS bundle when no .js files exist, got %q (%d bytes)", jsB.Path, len(jsB.Contents))
 	}
 
 	notFound := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	})
-	handler := mw.ServeFiles(notFound)
+	handler := mw.Handler(notFound)
 
 	// Serve embedded CSS bundle.
 	recCSS := httptest.NewRecorder()
@@ -221,10 +221,10 @@ func TestAssets_FSAndEmptyJSBundle(t *testing.T) {
 }
 
 func TestAssets_RejectsSymlinkEscapeAndHandlesZeroValueMiddleware(t *testing.T) {
-	// Zero-value Middleware.ServeFiles must pass through safely without panicking.
+	// Zero-value Middleware.Handler must pass through safely without panicking.
 	var zeroMW Middleware
 	recZero := httptest.NewRecorder()
-	zeroMW.ServeFiles(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	zeroMW.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 	})).ServeHTTP(recZero, httptest.NewRequest(http.MethodGet, "/anything", nil))
 	if recZero.Code != http.StatusTeapot {

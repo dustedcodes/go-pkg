@@ -24,8 +24,8 @@ func DetectContentType(r io.ReadSeeker) (string, error) {
 		return "", fmt.Errorf("error seeking file: %w", err)
 	}
 
-	buff := make([]byte, 512)
-	n, err := io.ReadFull(r, buff)
+	buf := make([]byte, 512)
+	n, err := io.ReadFull(r, buf)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		readErr := fmt.Errorf("error reading the first 512 bytes: %w", err)
 		if _, seekErr := r.Seek(0, io.SeekStart); seekErr != nil {
@@ -38,7 +38,7 @@ func DetectContentType(r io.ReadSeeker) (string, error) {
 		return "", fmt.Errorf("error seeking file: %w", err)
 	}
 
-	return http.DetectContentType(buff[:n]), nil
+	return http.DetectContentType(buf[:n]), nil
 }
 
 // SHA256 streams r from the start into a lowercase hex-encoded SHA-256 digest,

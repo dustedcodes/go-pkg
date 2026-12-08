@@ -22,9 +22,9 @@ type LegacyKeys struct {
 	SigningKey []byte
 }
 
-// ValidatedToken holds the decrypted payload and metadata of a verified token,
+// Validated holds the decrypted payload and metadata of a verified token,
 // enabling callers to detect legacy v1 tokens or rotated key IDs during migration.
-type ValidatedToken struct {
+type Validated struct {
 	// Data is the decrypted, authenticated payload.
 	Data []byte
 	// ValidUntil is the expiry time embedded in the token.
@@ -46,10 +46,11 @@ type Validator struct {
 	legacySigner  *sig.Signer
 }
 
-// NewGCMValidator creates a v2 AES-GCM token validator backed by a key ring keyed by key ID
+// NewValidator creates a v2 AES-GCM token validator backed by a key ring keyed by key ID
 // for zero-downtime key rotation. Key IDs must be non-empty and contain only [A-Za-z0-9_-].
-// Optionally pass LegacyKeys to continue accepting v1 tokens during a migration window.
-func NewGCMValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, error) {
+// At most one LegacyKeys configuration may optionally be passed to continue accepting v1
+// tokens during a migration window.
+func NewValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, error) {
 	if len(keys) == 0 {
 		return nil, errors.New("keys map cannot be empty")
 	}
@@ -77,11 +78,11 @@ func NewGCMValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, 
 	if len(legacy) == 1 {
 		lk := legacy[0]
 		if n := len(lk.EncryptionKey); n != 16 && n != 24 && n != 32 {
-			return nil, errors.New("legacy encryptionKey must be 16, 24, or 32 bytes long")
+			return nil, errors.New("legacy encryption key must be 16, 24, or 32 bytes long")
 		}
 		signer, err := sig.NewSHA256(lk.SigningKey)
 		if err != nil {
-			return nil, fmt.Errorf("legacy signingKey: %w", err)
+			return nil, fmt.Errorf("legacy signing key: %w", err)
 		}
 		v.encryptionKey = bytes.Clone(lk.EncryptionKey)
 		v.legacySigner = signer
@@ -92,20 +93,20 @@ func NewGCMValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, 
 
 // Validate verifies the authenticity, decrypts the payload, and checks the kind and expiry of a token.
 // It supports both versioned v2 (AES-GCM with key ID) and legacy v1 (AES-CBC + HMAC-SHA256) tokens.
-// The returned ValidatedToken carries the payload together with version and key ID metadata so
+// The returned Validated value carries the payload together with version and key ID metadata so
 // callers can observe legacy v1 usage or old key IDs during rotation.
-// Returned errors wrap exported sentinels (ErrExpired, ErrInvalidToken, ErrUnknownKeyID,
+// Returned errors wrap exported sentinels (ErrExpired, ErrInvalid, ErrUnknownKeyID,
 // ErrInvalidKind, ErrLegacyDisabled, ErrUninitialized) for inspection via errors.Is.
-func (v *Validator) Validate(kind, tok string) (*ValidatedToken, error) {
+func (v *Validator) Validate(kind, tok string) (*Validated, error) {
 	if v == nil || len(v.ciphers) == 0 {
 		return nil, ErrUninitialized
 	}
 	if tok == "" {
-		return nil, fmt.Errorf("%w: empty token", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: empty token", ErrInvalid)
 	}
 	// Reject CR/LF explicitly: Go's base64.Strict() ignores \r and \n, which would make tokens malleable.
 	if strings.ContainsAny(tok, "\r\n") {
-		return nil, fmt.Errorf("%w: token must not contain CR or LF", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: token must not contain CR or LF", ErrInvalid)
 	}
 	if kind == "" || strings.Contains(kind, ".") {
 		return nil, fmt.Errorf("%w: invalid expected token kind", ErrInvalidKind)
@@ -124,40 +125,40 @@ func (v *Validator) currentTime() time.Time {
 	return time.Now().UTC()
 }
 
-func (v *Validator) validateV2(kind, tok string) (*ValidatedToken, error) {
+func (v *Validator) validateV2(kind, tok string) (*Validated, error) {
 	parts := strings.SplitN(tok, ".", 4)
 	if len(parts) != 3 || parts[0] != v2Prefix {
-		return nil, fmt.Errorf("%w: v2 token must consist of three parts", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: v2 token must consist of three parts", ErrInvalid)
 	}
 
 	keyID := parts[1]
 	gcmCipher, ok := v.ciphers[keyID]
 	if !ok {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidToken, ErrUnknownKeyID)
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, ErrUnknownKeyID)
 	}
 
 	strictBase64 := base64.RawURLEncoding.Strict()
 	ciphertext, err := strictBase64.DecodeString(parts[2])
 	if err != nil {
-		return nil, fmt.Errorf("%w: v2 payload must be base64 encoded", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: v2 payload must be base64 encoded", ErrInvalid)
 	}
 
 	plain, err := gcmCipher.Decrypt(ciphertext, v2AAD(keyID, kind))
 	if err != nil {
-		return nil, fmt.Errorf("%w: failed to verify and decrypt v2 token", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: failed to verify and decrypt v2 token", ErrInvalid)
 	}
 
 	encodedData, expiryStr, ok := strings.Cut(string(plain), ".")
 	if !ok {
-		return nil, fmt.Errorf("%w: decrypted v2 payload is malformed", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: decrypted v2 payload is malformed", ErrInvalid)
 	}
 	if strings.ContainsAny(encodedData, "\r\n") {
-		return nil, fmt.Errorf("%w: decrypted payload must not contain CR or LF", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: decrypted payload must not contain CR or LF", ErrInvalid)
 	}
 
 	expiry, err := time.Parse(time.RFC3339Nano, expiryStr)
 	if err != nil {
-		return nil, fmt.Errorf("%w: invalid expiry date", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: invalid expiry date", ErrInvalid)
 	}
 
 	if v.currentTime().After(expiry) {
@@ -166,10 +167,10 @@ func (v *Validator) validateV2(kind, tok string) (*ValidatedToken, error) {
 
 	data, err := strictBase64.DecodeString(encodedData)
 	if err != nil {
-		return nil, fmt.Errorf("%w: failed to base64 decode plaintext message", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: failed to base64 decode plaintext message", ErrInvalid)
 	}
 
-	return &ValidatedToken{
+	return &Validated{
 		Data:       data,
 		ValidUntil: expiry,
 		KeyID:      keyID,
@@ -178,58 +179,58 @@ func (v *Validator) validateV2(kind, tok string) (*ValidatedToken, error) {
 	}, nil
 }
 
-func (v *Validator) validateV1(kind, tok string) (*ValidatedToken, error) {
+func (v *Validator) validateV1(kind, tok string) (*Validated, error) {
 	if len(v.encryptionKey) == 0 || v.legacySigner == nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidToken, ErrLegacyDisabled)
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, ErrLegacyDisabled)
 	}
 
 	// Decompose the token into the two core parts: signature and encrypted data.
 	const expectedTokenParams = 2
 	tokenParts := strings.SplitN(tok, ".", expectedTokenParams)
 	if len(tokenParts) != expectedTokenParams {
-		return nil, fmt.Errorf("%w: token must consist of two parts", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: token must consist of two parts", ErrInvalid)
 	}
 
 	// Base64 decode the signature and ciphertext strictly to prevent token malleability.
 	strictBase64 := base64.RawURLEncoding.Strict()
 	signature, err := strictBase64.DecodeString(tokenParts[0])
 	if err != nil {
-		return nil, fmt.Errorf("%w: signature must be base64 encoded", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: signature must be base64 encoded", ErrInvalid)
 	}
 
 	ciphertext, err := strictBase64.DecodeString(tokenParts[1])
 	if err != nil {
-		return nil, fmt.Errorf("%w: data must be base64 encoded", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: data must be base64 encoded", ErrInvalid)
 	}
 
 	// Validate the signature before anything else (Encrypt-then-MAC).
 	if !v.legacySigner.Verify(ciphertext, signature) {
-		return nil, fmt.Errorf("%w: signature does not match data", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: signature does not match data", ErrInvalid)
 	}
 
 	// Decrypt the ciphertext message.
 	plain, err := aescrypt.DecryptCBC(v.encryptionKey, ciphertext)
 	if err != nil {
-		return nil, fmt.Errorf("%w: failed to decrypt data", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: failed to decrypt data", ErrInvalid)
 	}
 
 	// Message consists of three parts: the token kind, data, and the expiry date.
 	const expectedMsgParams = 3
 	msgParts := strings.SplitN(string(plain), ".", expectedMsgParams)
 	if len(msgParts) != expectedMsgParams {
-		return nil, fmt.Errorf("%w: decrypted message must consist of 3 parts", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: decrypted message must consist of 3 parts", ErrInvalid)
 	}
 
 	// Validate that the received token kind matches the expected kind.
 	actualKind := msgParts[0]
 	if subtle.ConstantTimeCompare([]byte(kind), []byte(actualKind)) != 1 {
-		return nil, fmt.Errorf("%w: token does not match expected kind", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: token does not match expected kind", ErrInvalid)
 	}
 
 	// Validate the expiry of the token.
 	expiry, err := time.Parse(time.RFC3339, msgParts[2])
 	if err != nil {
-		return nil, fmt.Errorf("%w: invalid expiry date", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: invalid expiry date", ErrInvalid)
 	}
 
 	if v.currentTime().After(expiry) {
@@ -237,16 +238,16 @@ func (v *Validator) validateV1(kind, tok string) (*ValidatedToken, error) {
 	}
 
 	if strings.ContainsAny(msgParts[1], "\r\n") {
-		return nil, fmt.Errorf("%w: decrypted payload must not contain CR or LF", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: decrypted payload must not contain CR or LF", ErrInvalid)
 	}
 
 	// Base64 decode data.
 	data, err := strictBase64.DecodeString(msgParts[1])
 	if err != nil {
-		return nil, fmt.Errorf("%w: failed to base64 decode plaintext message", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: failed to base64 decode plaintext message", ErrInvalid)
 	}
 
-	return &ValidatedToken{
+	return &Validated{
 		Data:       data,
 		ValidUntil: expiry,
 		Version:    1,
