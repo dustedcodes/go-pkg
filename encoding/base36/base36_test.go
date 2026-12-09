@@ -2,16 +2,12 @@ package base36
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
-)
 
-func areEqual[T comparable](t *testing.T, expected, actual T) {
-	t.Helper()
-	if expected != actual {
-		t.Errorf("Expected: %v, Actual: %v", expected, actual)
-	}
-}
+	"github.com/dustedcodes/go-pkg/testing/assert"
+)
 
 func Test_EncodeToString(t *testing.T) {
 	tests := []struct {
@@ -27,7 +23,7 @@ func Test_EncodeToString(t *testing.T) {
 		{-1000, "-RS"},
 	}
 	for _, tt := range tests {
-		areEqual(t, tt.want, Encode(tt.num))
+		assert.Equal(t, tt.want, Encode(tt.num))
 	}
 }
 
@@ -45,10 +41,8 @@ func Test_Decode(t *testing.T) {
 	}
 	for _, tt := range tests {
 		got, err := Decode(tt.input)
-		if err != nil {
-			t.Errorf("Decode(%q) unexpected error: %v", tt.input, err)
-		}
-		areEqual(t, tt.want, got)
+		assert.NoError(t, err)
+		assert.Equal(t, tt.want, got)
 	}
 
 	for _, bad := range []struct {
@@ -63,25 +57,43 @@ func Test_Decode(t *testing.T) {
 		{"ZZZZZZZZZZZZZZZZZZZZ", ErrOverflow},
 	} {
 		_, err := Decode(bad.input)
-		if !errors.Is(err, bad.want) {
-			t.Errorf("Decode(%q) err = %v, want %v", bad.input, err, bad.want)
-		}
+		assert.ErrorIs(t, err, bad.want)
 		if bad.input != "" && strings.Contains(err.Error(), bad.input) {
 			t.Errorf("Decode(%q) error echoed raw input: %v", bad.input, err)
 		}
+		_, err64 := DecodeInt64(bad.input)
+		assert.ErrorIs(t, err64, bad.want)
+	}
+
+	for _, bad := range []struct {
+		input string
+		want  error
+	}{
+		{"", ErrEmptyInput},
+		{"-1", ErrInvalidInput},
+		{"+1", ErrInvalidInput},
+		{"bad!", ErrInvalidInput},
+		{"ZZZZZZZZZZZZZZZZZZZZ", ErrOverflow},
+	} {
+		_, err := DecodeUint64(bad.input)
+		assert.ErrorIs(t, err, bad.want)
 	}
 
 	// 64-bit variants.
-	encI64 := EncodeInt64(-9223372036854775807)
+	encI64 := EncodeInt64(math.MinInt64)
 	gotI64, err := DecodeInt64(encI64)
-	if err != nil || gotI64 != -9223372036854775807 {
-		t.Fatalf("DecodeInt64(%q) = (%d, %v)", encI64, gotI64, err)
-	}
-	encU64 := EncodeUint64(18446744073709551615)
+	assert.NoError(t, err)
+	assert.Equal(t, int64(math.MinInt64), gotI64)
+
+	assert.Equal(t, "0", EncodeUint64(0))
+	gotU0, err := DecodeUint64("0")
+	assert.NoError(t, err)
+	assert.Equal(t, uint64(0), gotU0)
+
+	encU64 := EncodeUint64(math.MaxUint64)
 	gotU64, err := DecodeUint64(encU64)
-	if err != nil || gotU64 != 18446744073709551615 {
-		t.Fatalf("DecodeUint64(%q) = (%d, %v)", encU64, gotU64, err)
-	}
+	assert.NoError(t, err)
+	assert.Equal(t, uint64(math.MaxUint64), gotU64)
 }
 
 func FuzzDecode(f *testing.F) {

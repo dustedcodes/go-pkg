@@ -125,3 +125,25 @@ func TestWithAttrsClonesCallerSlice(t *testing.T) {
 		t.Fatalf("handler's retained slice was affected by caller mutation: %+v", mh.retained[0])
 	}
 }
+
+func TestAddSourceReportsCallerNotSlogctx(t *testing.T) {
+	var buf bytes.Buffer
+	base := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{AddSource: true}))
+	ctx := WithLogger(context.Background(), base)
+
+	Info(ctx, "from-info")
+	LogAttrs(ctx, slog.LevelInfo, "from-logattrs")
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 log lines, got %d: %q", len(lines), buf.String())
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, "slogctx_test.go") {
+			t.Errorf("expected source to point to slogctx_test.go, got %q", line)
+		}
+		if strings.Contains(line, "slogctx.go") {
+			t.Errorf("source must not point to slogctx.go wrapper: %q", line)
+		}
+	}
+}

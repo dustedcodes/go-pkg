@@ -16,9 +16,17 @@ func TestGetters(t *testing.T) {
 	if got := String("TEST_STR_KEY", "fallback"); got != "value" {
 		t.Errorf("got %q, want value", got)
 	}
+	t.Setenv("TEST_EXPLICIT_EMPTY_STR", "")
+	if got := String("TEST_EXPLICIT_EMPTY_STR", "fallback"); got != "" {
+		t.Errorf("String(explicit empty) = %q, want \"\"", got)
+	}
 	t.Setenv("TEST_EMPTY_STR_KEY", "   ")
 	if got := TrimmedString("TEST_EMPTY_STR_KEY", "fallback"); got != "fallback" {
 		t.Errorf("TrimmedString = %q, want fallback", got)
+	}
+	t.Setenv("TEST_TRIMMED_STR_KEY", "  hello  ")
+	if got := TrimmedString("TEST_TRIMMED_STR_KEY", "fallback"); got != "hello" {
+		t.Errorf("TrimmedString = %q, want hello", got)
 	}
 
 	if got, err := Bool("UNSET_BOOL_KEY", true); err != nil || !got {
@@ -62,9 +70,36 @@ func TestErrorReturningHelpersAndNoSecretLeak(t *testing.T) {
 	if _, err := Require("UNSET_REQUIRED_KEY"); !errors.Is(err, ErrNotSet) {
 		t.Fatalf("unset Require err = %v, want ErrNotSet", err)
 	}
+	t.Setenv("TEST_BLANK_REQUIRED_KEY", "   ")
+	if _, err := Require("TEST_BLANK_REQUIRED_KEY"); !errors.Is(err, ErrNotSet) {
+		t.Fatalf("blank Require err = %v, want ErrNotSet", err)
+	}
 	t.Setenv("TEST_REQUIRED_KEY", "ok")
 	if got, err := Require("TEST_REQUIRED_KEY"); err != nil || got != "ok" {
 		t.Fatalf("Require = (%q, %v)", got, err)
+	}
+
+	t.Setenv("TEST_BAD_BOOL", "SECRET_BOOL")
+	if _, err := Bool("TEST_BAD_BOOL", false); !errors.Is(err, ErrInvalidValue) || strings.Contains(err.Error(), "SECRET_BOOL") {
+		t.Errorf("Bool bad value err = %v, want ErrInvalidValue without secret", err)
+	}
+	t.Setenv("TEST_BAD_DUR", "SECRET_DUR")
+	if _, err := Duration("TEST_BAD_DUR", time.Second); !errors.Is(err, ErrInvalidValue) || strings.Contains(err.Error(), "SECRET_DUR") {
+		t.Errorf("Duration bad value err = %v, want ErrInvalidValue without secret", err)
+	}
+	if got, err := Int64("UNSET_I64_KEY", 7); err != nil || got != 7 {
+		t.Errorf("Int64 unset = (%d, %v), want (7, nil)", got, err)
+	}
+	t.Setenv("TEST_BAD_I64", "SECRET_I64")
+	if _, err := Int64("TEST_BAD_I64", 0); !errors.Is(err, ErrInvalidValue) || strings.Contains(err.Error(), "SECRET_I64") {
+		t.Errorf("Int64 bad value err = %v, want ErrInvalidValue without secret", err)
+	}
+	if got, err := Float64("UNSET_F64_KEY", 2.5); err != nil || got != 2.5 {
+		t.Errorf("Float64 unset = (%v, %v), want (2.5, nil)", got, err)
+	}
+	t.Setenv("TEST_BAD_F64", "SECRET_F64")
+	if _, err := Float64("TEST_BAD_F64", 0); !errors.Is(err, ErrInvalidValue) || strings.Contains(err.Error(), "SECRET_F64") {
+		t.Errorf("Float64 bad value err = %v, want ErrInvalidValue without secret", err)
 	}
 
 	secret := "TOP_SECRET_NOT_AN_INT"
@@ -96,9 +131,14 @@ func TestErrorReturningHelpersAndNoSecretLeak(t *testing.T) {
 	}
 
 	t.Setenv("TEST_SLICE", " a , b , , c ")
-	gotSlice := Strings("TEST_SLICE", ",", nil)
+	gotSlice := Strings("TEST_SLICE", "", nil)
 	if len(gotSlice) != 3 || gotSlice[0] != "a" || gotSlice[1] != "b" || gotSlice[2] != "c" {
-		t.Fatalf("Strings = %#v", gotSlice)
+		t.Fatalf("Strings(default sep) = %#v", gotSlice)
+	}
+	t.Setenv("TEST_SLICE_PIPE", " x | y ")
+	gotPipe := Strings("TEST_SLICE_PIPE", "|", nil)
+	if len(gotPipe) != 2 || gotPipe[0] != "x" || gotPipe[1] != "y" {
+		t.Fatalf("Strings(custom sep) = %#v", gotPipe)
 	}
 
 	fallbackStrings := []string{"default"}

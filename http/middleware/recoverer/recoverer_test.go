@@ -63,3 +63,17 @@ func TestHandlePanics_NilNextFallsBackToNotFound(t *testing.T) {
 		t.Fatalf("HandlePanics(fn)(nil) status = %d, want 404", rec.Code)
 	}
 }
+
+func TestHandlePanics_NormalPassThrough(t *testing.T) {
+	h := HandlePanics(func(http.ResponseWriter, *http.Request, any, []byte) {
+		t.Fatal("PanicHandler must not be called on normal request")
+	})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ok", nil))
+	if rec.Code != http.StatusCreated || rec.Body.String() != "ok" {
+		t.Fatalf("pass-through = (%d, %q), want (201, \"ok\")", rec.Code, rec.Body.String())
+	}
+}

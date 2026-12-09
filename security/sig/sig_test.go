@@ -2,6 +2,7 @@ package sig
 
 import (
 	"bytes"
+	"crypto/sha512"
 	"errors"
 	"strings"
 	"sync"
@@ -51,8 +52,33 @@ func Test_Signer_KnownVectorsAndSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignHex failed: %v", err)
 	}
-	if !s.Verify(msg, mac) || !s.VerifyHex(msg, hexMAC) || s.VerifyHex(msg, "not-hex") {
-		t.Fatal("Verify / VerifyHex failed")
+	if !s.Verify(msg, mac) || !s.VerifyHex(msg, hexMAC) || !s.VerifyHex(msg, strings.ToUpper(hexMAC)) {
+		t.Fatal("Verify / VerifyHex failed for valid signature")
+	}
+	if s.VerifyHex(msg, "not-hex") || s.Verify(msg, nil) || s.Verify([]byte("tampered"), mac) {
+		t.Fatal("Verify / VerifyHex accepted invalid signature or tampered message")
+	}
+	wrongSig := bytes.Clone(mac)
+	wrongSig[0] ^= 0xff
+	if s.Verify(msg, wrongSig) || s.VerifyHex(msg, strings.Repeat("00", len(mac))) {
+		t.Fatal("Verify / VerifyHex accepted wrong signature")
+	}
+	otherSigner, err := NewSHA256([]byte("different-key"))
+	if err != nil {
+		t.Fatalf("NewSHA256(different-key): %v", err)
+	}
+	if otherSigner.Verify(msg, mac) {
+		t.Fatal("Verify accepted signature from different key")
+	}
+
+	// Custom hash factory (SHA-512).
+	s512, err := New(sha512.New, []byte("sha512-key"))
+	if err != nil {
+		t.Fatalf("New(sha512.New): %v", err)
+	}
+	mac512, err := s512.Sign(msg)
+	if err != nil || len(mac512) != sha512.Size || !s512.Verify(msg, mac512) {
+		t.Fatalf("SHA-512 Sign/Verify failed: len=%d err=%v", len(mac512), err)
 	}
 
 	if _, nilReaderErr := s.SignReader(nil); !errors.Is(nilReaderErr, ErrNilReader) {

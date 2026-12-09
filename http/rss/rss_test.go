@@ -5,14 +5,9 @@ import (
 	"strings"
 	"testing"
 	"time"
-)
 
-func areEqual[T comparable](t *testing.T, expected, actual T) {
-	t.Helper()
-	if expected != actual {
-		t.Errorf("Expected: %v, Actual: %v", expected, actual)
-	}
-}
+	"github.com/dustedcodes/go-pkg/testing/assert"
+)
 
 func Test_ToXML_WithEmptyFeed(t *testing.T) {
 	feed := NewFeed(nil)
@@ -24,7 +19,7 @@ func Test_ToXML_WithEmptyFeed(t *testing.T) {
 
 	expected := `<rss version="2.0"></rss>`
 
-	areEqual(t, expected, string(bytes))
+	assert.Equal(t, expected, string(bytes))
 }
 
 func Test_ToXML_WithEmptyFeedAndHeader(t *testing.T) {
@@ -38,7 +33,7 @@ func Test_ToXML_WithEmptyFeedAndHeader(t *testing.T) {
 	expected := `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"></rss>`
 
-	areEqual(t, expected, string(bytes))
+	assert.Equal(t, expected, string(bytes))
 }
 
 func Test_ToXML_WithEmptyChannel(t *testing.T) {
@@ -51,7 +46,7 @@ func Test_ToXML_WithEmptyChannel(t *testing.T) {
 
 	expected := `<rss version="2.0"><channel><title></title><link></link><description></description></channel></rss>`
 
-	areEqual(t, expected, string(bytes))
+	assert.Equal(t, expected, string(bytes))
 }
 
 func Test_ToXML_WithTwoItemsAndCategories(t *testing.T) {
@@ -97,7 +92,7 @@ func Test_ToXML_WithTwoItemsAndCategories(t *testing.T) {
   </channel>
 </rss>`
 
-	areEqual(t, expected, string(bytes))
+	assert.Equal(t, expected, string(bytes))
 }
 
 func Test_RSS_DefaultsContactAndZeroTime(t *testing.T) {
@@ -141,5 +136,53 @@ func Test_NilReceiversDoNotPanic(t *testing.T) {
 	var img *Image
 	if img.SetWidth(10).SetHeight(10).SetDescription("d") != nil {
 		t.Error("fluent methods on nil *Image must return nil")
+	}
+}
+
+func Test_RSSBuildersAndMetadata(t *testing.T) {
+	ts := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	ch := NewChannel("Podcast", "https://example.org", "Shows").
+		SetCopyright("2026 Example").
+		SetWebMaster("ops@example.org", "").
+		SetPubDate(ts).
+		SetLastBuildDate(ts).
+		SetGenerator("go-pkg").
+		SetDocs("https://www.rssboard.org/rss-specification").
+		SetTTL(60).
+		SetImage(NewImage("https://example.org/logo.png", "Logo", "https://example.org").
+			SetWidth(144).SetHeight(144).SetDescription("Channel logo")).
+		AddItem(
+			NewItem("", "Episode 1").
+				SetTitle("Ep 1").
+				SetLink("https://example.org/ep1").
+				SetAuthor("host@example.org", "Host").
+				SetComments("https://example.org/ep1#comments").
+				SetGUID("ep-1", false).
+				SetPubDate(ts).
+				AddCategory("tech", ""),
+		)
+
+	data, err := NewFeed(ch).ToXML(XMLOptions{OmitHeader: true})
+	assert.NoError(t, err)
+	xmlStr := string(data)
+	for _, want := range []string{
+		`<copyright>2026 Example</copyright>`,
+		`<webMaster>ops@example.org</webMaster>`,
+		`<pubDate>Fri, 01 May 2026 12:00:00 +0000</pubDate>`,
+		`<lastBuildDate>Fri, 01 May 2026 12:00:00 +0000</lastBuildDate>`,
+		`<generator>go-pkg</generator>`,
+		`<docs>https://www.rssboard.org/rss-specification</docs>`,
+		`<ttl>60</ttl>`,
+		`<width>144</width><height>144</height><description>Channel logo</description>`,
+		`<title>Ep 1</title>`,
+		`<link>https://example.org/ep1</link>`,
+		`<author>host@example.org (Host)</author>`,
+		`<comments>https://example.org/ep1#comments</comments>`,
+		`<guid isPermaLink="false">ep-1</guid>`,
+		`<category>tech</category>`,
+	} {
+		if !strings.Contains(xmlStr, want) {
+			t.Errorf("RSS XML missing %q:\n%s", want, xmlStr)
+		}
 	}
 }

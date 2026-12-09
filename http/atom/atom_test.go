@@ -5,14 +5,9 @@ import (
 	"strings"
 	"testing"
 	"time"
-)
 
-func areEqual[T comparable](t *testing.T, expected, actual T) {
-	t.Helper()
-	if expected != actual {
-		t.Errorf("Expected: %v, Actual: %v", expected, actual)
-	}
-}
+	"github.com/dustedcodes/go-pkg/testing/assert"
+)
 
 func Test_AtomFeed(t *testing.T) {
 	pubTime, _ := time.Parse(time.RFC3339, "2022-10-27T22:07:58+01:00")
@@ -74,7 +69,7 @@ func Test_AtomFeed(t *testing.T) {
   </entry>
 </feed>`
 
-	areEqual(t, expected, string(bytes))
+	assert.Equal(t, expected, string(bytes))
 }
 
 func Test_AtomFeed_ZeroDefaults(t *testing.T) {
@@ -139,5 +134,60 @@ func Test_NilReceiversDoNotPanic(t *testing.T) {
 	var s *Source
 	if s.SetTitle("t").SetUpdated(time.Now()) != nil {
 		t.Error("fluent methods on nil *Source must return nil")
+	}
+}
+
+func Test_AtomBuildersAndMetadata(t *testing.T) {
+	ts := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	feed := NewFeed("https://example.org/feed", NewText("Feed"), ts).
+		SetSubtitle(NewText("Sub")).
+		SetIcon("https://example.org/icon.png").
+		SetLogo("https://example.org/logo.png").
+		AddLink(
+			NewLink("https://example.org/feed.atom").
+				SetRel(RelSelf).
+				SetType(ContentType).
+				SetHrefLang("en").
+				SetTitle("Atom Feed").
+				SetLength(1024),
+		).
+		AddCategory(NewCategory("go").SetScheme("https://example.org/tags").SetLabel("Go")).
+		AddContributor(NewPerson("Jane")).
+		AddEntry(
+			NewEntry("https://example.org/1", NewText("Post 1"), ts).
+				SetAuthor(NewPerson("Alice")).
+				SetPublished(ts).
+				SetSummary(NewText("Excerpt")).
+				SetRights(NewText("CC-BY")).
+				AddLink(NewLink("https://example.org/1").SetRel(RelAlternate)).
+				AddCategory(NewCategory("news")).
+				AddContributor(NewPerson("Bob")).
+				SetSource(NewSource("https://origin.example.org").SetTitle("Origin").SetUpdated(ts)),
+		)
+
+	// Clearing Source.Updated with zero time works cleanly.
+	assert.Equal(t, "", NewSource("s").SetUpdated(ts).SetUpdated(time.Time{}).Updated)
+
+	data, err := feed.ToXML(XMLOptions{})
+	assert.NoError(t, err)
+	xmlStr := string(data)
+	for _, want := range []string{
+		`<?xml version="1.0" encoding="UTF-8"?>`,
+		`<subtitle type="text">Sub</subtitle>`,
+		`<icon>https://example.org/icon.png</icon>`,
+		`<logo>https://example.org/logo.png</logo>`,
+		`rel="self"`,
+		`hreflang="en"`,
+		`length="1024"`,
+		`scheme="https://example.org/tags"`,
+		`label="Go"`,
+		`<contributor><name>Jane</name></contributor>`,
+		`<published>2026-05-01T12:00:00Z</published>`,
+		`<summary type="text">Excerpt</summary>`,
+		`<source><id>https://origin.example.org</id><title>Origin</title><updated>2026-05-01T12:00:00Z</updated></source>`,
+	} {
+		if !strings.Contains(xmlStr, want) {
+			t.Errorf("Atom XML missing %q:\n%s", want, xmlStr)
+		}
 	}
 }
