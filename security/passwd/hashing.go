@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/dustedcodes/go-pkg/encoding/base62"
 	"github.com/dustedcodes/go-pkg/security/compare"
@@ -148,8 +149,23 @@ func createPBKDF2Func(strategy string) (hashFunc, error) {
 	return computeHash, nil
 }
 
+// defaultHashFunc parses defaultStrategy once and caches the result, so NewHasher, zero-value
+// Hashers, the package-level Hash, and verification of default-strategy hashes do not re-parse
+// the strategy string on every call.
+var defaultHashFunc = sync.OnceValues(func() (hashFunc, error) {
+	return parseHashingStrategy(defaultStrategy)
+})
+
 // createPasswordHashingStrategy returns the hashing function for the given strategy.
 func createPasswordHashingStrategy(strategy string) (hashFunc, error) {
+	if strategy == defaultStrategy {
+		return defaultHashFunc()
+	}
+	return parseHashingStrategy(strategy)
+}
+
+// parseHashingStrategy parses strategy into its hashing function.
+func parseHashingStrategy(strategy string) (hashFunc, error) {
 	errInvalidStrategy := errors.New("invalid strategy, cannot create password hashing function")
 	if strategy == "" {
 		return nil, errInvalidStrategy
@@ -361,8 +377,13 @@ func (h *Hasher) Hash(password string) (string, error) {
 
 // NewHasher creates a new Hasher instance using the default Argon2id hashing strategy.
 func NewHasher() *Hasher {
-	// computeHash is left nil; computePasswordHash derives it from the strategy on use.
-	return newHasher(rng.Bytes, nil, defaultStrategy)
+	// defaultStrategy is a valid constant, so the cached hashFunc is always available; if it
+	// were not, computePasswordHash would report the error on first use.
+	computeHash, err := defaultHashFunc()
+	if err != nil {
+		computeHash = nil
+	}
+	return newHasher(rng.Bytes, computeHash, defaultStrategy)
 }
 
 // NewHasherWithParams creates a Hasher configured with validated Argon2id parameters.

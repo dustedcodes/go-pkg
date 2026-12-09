@@ -372,3 +372,16 @@ func FuzzVerify(f *testing.F) {
 		}
 	})
 }
+
+func Test_DefaultStrategyIsParsedOnce(t *testing.T) {
+	if NewHasher().computeHash == nil {
+		t.Fatal("NewHasher() should carry the cached default hash function")
+	}
+	first, err := createPasswordHashingStrategy(defaultStrategy)
+	assert.NoError(t, err)
+	second, err := createPasswordHashingStrategy(defaultStrategy)
+	assert.NoError(t, err)
+	if fmt.Sprintf("%p", first) != fmt.Sprintf("%p", second) {
+		t.Error("default strategy hash function should be cached and reused")
+	}
+}
