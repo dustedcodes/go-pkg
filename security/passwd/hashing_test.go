@@ -373,6 +373,33 @@ func FuzzVerify(f *testing.F) {
 	})
 }
 
+func Test_PasswordLengthCap(t *testing.T) {
+	// Cheap parameters keep the boundary test fast; the cap is independent of the strategy.
+	h, err := NewHasherWithParams(Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 16})
+	assert.NoError(t, err)
+
+	atLimit := strings.Repeat("a", MaxPasswordBytes)
+	stored, err := h.Hash(atLimit)
+	assert.NoError(t, err)
+	_, err = NewVerifier().Verify(atLimit, stored)
+	assert.NoError(t, err)
+
+	tooLong := atLimit + "a"
+	_, err = h.Hash(tooLong)
+	assert.ErrorIs(t, err, ErrPasswordTooLong)
+	_, err = Hash(tooLong)
+	assert.ErrorIs(t, err, ErrPasswordTooLong)
+	needsUpgrade, err := NewVerifier().Verify(tooLong, stored)
+	assert.ErrorIs(t, err, ErrPasswordTooLong)
+	assert.False(t, needsUpgrade)
+
+	// Every password accepted by DefaultPolicy must also be accepted by Hash.
+	maxRunes := strings.Repeat("€", MaxPasswordBytes/4-4) + "Aa1!"
+	assert.NoError(t, DefaultPolicy()(maxRunes))
+	assert.True(t, len(maxRunes) <= MaxPasswordBytes)
+	assert.ErrorIs(t, DefaultPolicy()(maxRunes+"x"), ErrTooLong)
+}
+
 func Test_DefaultStrategyIsParsedOnce(t *testing.T) {
 	if NewHasher().computeHash == nil {
 		t.Fatal("NewHasher() should carry the cached default hash function")

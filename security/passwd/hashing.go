@@ -47,6 +47,11 @@ func (h *passwordHash) String() string {
 		h.base64Hash)
 }
 
+// MaxPasswordBytes is the maximum password length in bytes accepted by Hash and Verify.
+// It bounds the work done on untrusted input before any key derivation runs; 4096 bytes
+// comfortably fits MaxLengthCheck(1024) used by DefaultPolicy, even for 4-byte runes.
+const MaxPasswordBytes = 4096
+
 const (
 	// defaultStrategy is the current default hashing strategy: Argon2id with 64 MiB memory, 3 iterations, 2 threads, 32-byte key.
 	defaultStrategy = "argon2id/65536/3/2/32"
@@ -274,6 +279,9 @@ var (
 	// ErrEmptyPassword is returned by Hash / (*Hasher).Hash and Verify / (*Verifier).Verify
 	// when the provided password is empty.
 	ErrEmptyPassword = errors.New("passwd: password must not be empty")
+	// ErrPasswordTooLong is returned by Hash / (*Hasher).Hash and Verify / (*Verifier).Verify
+	// when the provided password exceeds MaxPasswordBytes.
+	ErrPasswordTooLong = errors.New("passwd: password exceeds maximum length")
 	// ErrUninitialized is returned when a nil *Hasher or *Verifier is used.
 	ErrUninitialized = errors.New("passwd: nil Hasher or Verifier")
 	// ErrInvalidParams is returned by Argon2Params.Validate, NewHasherWithParams, and
@@ -329,6 +337,9 @@ func (h *Hasher) computePasswordHash(password string) (*passwordHash, error) {
 	}
 	if password == "" {
 		return nil, ErrEmptyPassword
+	}
+	if len(password) > MaxPasswordBytes {
+		return nil, ErrPasswordTooLong
 	}
 	generateSalt := h.generateSalt
 	if generateSalt == nil {
@@ -429,6 +440,9 @@ func (v *Verifier) verifyPassword(password string, hash *passwordHash) (needsUpg
 	}
 	if password == "" {
 		return false, ErrEmptyPassword
+	}
+	if len(password) > MaxPasswordBytes {
+		return false, ErrPasswordTooLong
 	}
 	if hash == nil {
 		return false, ErrInvalidHash

@@ -174,13 +174,16 @@ func Policy(checks ...CheckFunc) PolicyFunc {
 
 var defaultPolicy = Policy(
 	MinLengthCheck(8),
+	MaxLengthCheck(MaxPasswordBytes/utf8.UTFMax),
 	UppercaseCheck(1),
 	LowercaseCheck(1),
 	DigitCheck(1),
 	SpecialCharCheck(1),
 )
 
-// DefaultPolicy returns the default password policy (8+ runes, upper, lower, digit, special).
+// DefaultPolicy returns the default password policy: 8 to 1024 runes (MaxPasswordBytes/4, so
+// every compliant password is accepted by Hash), at least one uppercase letter, lowercase
+// letter, digit, and special character.
 func DefaultPolicy() PolicyFunc {
 	return defaultPolicy
 }

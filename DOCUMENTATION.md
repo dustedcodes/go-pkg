@@ -1046,11 +1046,11 @@ if !compare.NonEmptyStrings(r.Header.Get("X-API-Key"), expectedKey) {
 | `NewHasher()`, `NewHasherWithParams(Argon2Params)` → `(*Hasher).Hash` | Custom cost |
 | `NewVerifier()`, `NewVerifierWithParams(Argon2Params)` → `(*Verifier).Verify` | `needsUpgrade` measured against those params |
 | `DefaultArgon2Params()`, `Argon2Params.Validate()`, `.String()` | Parameter helpers |
-| `DefaultPolicy()` | 8+ runes, at least one upper, lower, digit and special character |
+| `DefaultPolicy()` | 8 to 1024 runes, at least one upper, lower, digit and special character |
 | `Policy(...) PolicyFunc`, `MinLengthCheck`, `MaxLengthCheck`, `UppercaseCheck`, `LowercaseCheck`, `DigitCheck`, `SpecialCharCheck` (each a `CheckFunc`) | Building blocks; any `func(string) error` is a valid custom check |
 | `Violations(err) []error` | The individual violations inside a policy error |
 
-Sentinels: `ErrEmptyPassword`, `ErrUninitialized`, `ErrInvalidParams` (from `Argon2Params.Validate`, `NewHasherWithParams` and `NewVerifierWithParams`), `ErrHash` (generating the salt or deriving the key failed), `ErrMismatch` and `ErrInvalidHash` (from `Verify`), and the policy sentinels listed above.
+Sentinels: `ErrEmptyPassword`, `ErrPasswordTooLong` (password longer than `MaxPasswordBytes`, 4096 bytes, in `Hash` or `Verify`), `ErrUninitialized`, `ErrInvalidParams` (from `Argon2Params.Validate`, `NewHasherWithParams` and `NewVerifierWithParams`), `ErrHash` (generating the salt or deriving the key failed), `ErrMismatch` and `ErrInvalidHash` (from `Verify`), and the policy sentinels listed above.
 
 ```go
 import "github.com/dustedcodes/go-pkg/security/passwd"
@@ -1086,7 +1086,7 @@ if needsUpgrade {
 **Be aware**
 
 - **Each hash costs 64 MiB of RAM and noticeable CPU time.** Rate-limit login and registration endpoints, and set container memory limits with concurrent logins in mind.
-- Always add `MaxLengthCheck` on public endpoints. `DefaultPolicy()` doesn't include one.
+- `Hash` and `Verify` reject passwords longer than `MaxPasswordBytes` (4096 bytes) with `ErrPasswordTooLong` before any hashing, so oversized input can't burn CPU. `DefaultPolicy()` caps length at 1024 runes, which always fits; add your own `MaxLengthCheck` (e.g. 128) to custom policies on public endpoints for friendlier error messages.
 - `Hash("")` returns `ErrEmptyPassword`, and `Verify` always rejects empty passwords.
 - **Treat every non-nil `Verify` error as a failed login** and return the same response for all of them. Distinguishing `ErrMismatch` from `ErrInvalidHash` is for your logs, not for the user.
 - **Always handle `needsUpgrade`.** It's how legacy PBKDF2 hashes and old Argon2 parameters get migrated transparently, without forcing password resets.
