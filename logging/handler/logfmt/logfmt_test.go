@@ -495,3 +495,77 @@ func TestColorModePreservesUserAttrsAndCleanSpacingAndLevelColors(t *testing.T) 
 		t.Errorf("empty groups suppressed trace extraction: %q", buf.String())
 	}
 }
+
+type panicOnceWriter struct {
+	panicked bool
+	buf      bytes.Buffer
+}
+
+func (w *panicOnceWriter) Write(p []byte) (int, error) {
+	if !w.panicked {
+		w.panicked = true
+		panic("writer boom")
+	}
+	return w.buf.Write(p)
+}
+
+func TestColorModeMutexUnlocksOnPanic(t *testing.T) {
+	t.Run("Writer panic does not deadlock subsequent logs", func(t *testing.T) {
+		pw := &panicOnceWriter{}
+		logger := NewLogger(Options{Writer: pw, Color: true})
+
+		func() {
+			defer func() { _ = recover() }()
+			logger.Info("first")
+		}()
+
+		logger.Info("second")
+		if !strings.Contains(pw.buf.String(), "second") {
+			t.Errorf("expected second log after recovered panic, got %q", pw.buf.String())
+		}
+	})
+
+	t.Run("ReplaceAttr panic in WithAttrs and grouped trace replay does not deadlock", func(t *testing.T) {
+		var buf bytes.Buffer
+		shouldPanic := true
+		h := NewHandler(Options{
+			Writer: &buf,
+			Color:  true,
+			ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+				if shouldPanic && a.Key == "boom" {
+					panic("replace boom")
+				}
+				return a
+			},
+		})
+
+		// Panic inside WithAttrs lock.
+		func() {
+			defer func() { _ = recover() }()
+			_ = h.WithAttrs([]slog.Attr{slog.String("boom", "1")})
+		}()
+
+		// Panic inside grouped trace replay lock.
+		shouldPanic = false
+		grouped := h.WithGroup("g").WithAttrs([]slog.Attr{slog.String("boom", "2")})
+		traceID, _ := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+		spanID, _ := trace.SpanIDFromHex("00f067aa0ba902b7")
+		ctx := trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+			TraceID:    traceID,
+			SpanID:     spanID,
+			TraceFlags: trace.FlagsSampled,
+		}))
+		shouldPanic = true
+		func() {
+			defer func() { _ = recover() }()
+			slog.New(grouped).InfoContext(ctx, "trigger")
+		}()
+
+		// Subsequent call must succeed without deadlocking.
+		shouldPanic = false
+		slog.New(grouped).InfoContext(ctx, "recovered")
+		if !strings.Contains(buf.String(), "recovered") {
+			t.Errorf("expected log after recovered panic, got %q", buf.String())
+		}
+	})
+}

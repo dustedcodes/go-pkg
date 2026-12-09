@@ -186,14 +186,7 @@ func (h *Handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		ops = append(ops, handlerOp{attrs: slices.Clone(attrs)})
 	}
 
-	var nextInner slog.Handler
-	if h.color && h.mu != nil {
-		h.mu.Lock()
-		nextInner = h.inner.WithAttrs(attrs)
-		h.mu.Unlock()
-	} else {
-		nextInner = h.inner.WithAttrs(attrs)
-	}
+	nextInner := h.withInnerAttrs(attrs)
 
 	return &Handler{
 		inner:        nextInner,
@@ -277,20 +270,7 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 				if !h.hasSpanID {
 					traceAttrs = append(traceAttrs, slog.String("span_id", sc.SpanID().String()))
 				}
-				if h.color && h.mu != nil {
-					h.mu.Lock()
-				}
-				target = h.base.WithAttrs(traceAttrs)
-				for _, op := range h.ops {
-					if op.group != "" {
-						target = target.WithGroup(op.group)
-					} else if len(op.attrs) > 0 {
-						target = target.WithAttrs(op.attrs)
-					}
-				}
-				if h.color && h.mu != nil {
-					h.mu.Unlock()
-				}
+				target = h.replayGroupedWithTrace(traceAttrs)
 			}
 		}
 	}
@@ -380,13 +360,41 @@ func (h *Handler) handleColor(ctx context.Context, target slog.Handler, r slog.R
 	}
 	line := strings.Join(parts, " ") + "\n"
 
-	h.mu.Lock()
-	_, err = io.WriteString(h.writer, line)
-	h.mu.Unlock()
-	if err != nil {
+	if err := h.writeColorLine(line); err != nil {
 		return fmt.Errorf("%w: %w", ErrWrite, err)
 	}
 	return nil
+}
+
+func (h *Handler) withInnerAttrs(attrs []slog.Attr) slog.Handler {
+	if h.color && h.mu != nil {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+	}
+	return h.inner.WithAttrs(attrs)
+}
+
+func (h *Handler) replayGroupedWithTrace(traceAttrs []slog.Attr) slog.Handler {
+	if h.color && h.mu != nil {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+	}
+	target := h.base.WithAttrs(traceAttrs)
+	for _, op := range h.ops {
+		if op.group != "" {
+			target = target.WithGroup(op.group)
+		} else if len(op.attrs) > 0 {
+			target = target.WithAttrs(op.attrs)
+		}
+	}
+	return target
+}
+
+func (h *Handler) writeColorLine(line string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, err := io.WriteString(h.writer, line)
+	return err
 }
 
 func (h *Handler) formatColorAttrs(ctx context.Context, target slog.Handler, r slog.Record) (string, error) {
