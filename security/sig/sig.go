@@ -24,6 +24,9 @@ var (
 	ErrNilReader = errors.New("sig: reader must not be nil")
 	// ErrRead indicates that reading the message from the io.Reader passed to SignReader failed.
 	ErrRead = errors.New("sig: failed reading message")
+	// ErrInvalidHasher indicates that a HashFactory panicked or did not return a fresh,
+	// distinct hash.Hash on each call, which crypto/hmac requires.
+	ErrInvalidHasher = errors.New("sig: hash factory must return a new hash.Hash on each call")
 	// ErrUninitialized indicates that a nil or zero-value Signer was used without calling New/NewSHA256.
 	ErrUninitialized = errors.New("sig: signer is not initialized")
 )
@@ -37,9 +40,14 @@ type Signer struct {
 
 // New constructs a Signer for the given hash factory and non-empty HMAC key.
 // The key slice is cloned so later mutations by the caller do not affect the Signer.
+// Returns ErrNilHasher if hasher is nil or returns nil, ErrInvalidHasher if hasher panics
+// or returns the same hash.Hash instance more than once, and ErrEmptyKey if key is empty.
 func New(hasher HashFactory, key []byte) (*Signer, error) {
-	if hasher == nil || hasher() == nil {
+	if hasher == nil {
 		return nil, ErrNilHasher
+	}
+	if err := probeHasher(hasher); err != nil {
+		return nil, err
 	}
 	if len(key) == 0 {
 		return nil, ErrEmptyKey
@@ -53,6 +61,22 @@ func New(hasher HashFactory, key []byte) (*Signer, error) {
 // NewSHA256 constructs an HMAC-SHA256 Signer for the given non-empty key.
 func NewSHA256(key []byte) (*Signer, error) {
 	return New(sha256.New, key)
+}
+
+// probeHasher verifies that hasher returns a non-nil hash.Hash and is accepted by hmac.New.
+// crypto/hmac panics at signing time if the factory returns the same instance twice (or the
+// factory itself panics), so the factory is probed once here to surface misuse as an error.
+func probeHasher(hasher HashFactory) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = ErrInvalidHasher
+		}
+	}()
+	if hasher() == nil {
+		return ErrNilHasher
+	}
+	_ = hmac.New(hasher, []byte{0})
+	return nil
 }
 
 func (s *Signer) isReady() bool {

@@ -1,6 +1,7 @@
 package sig
 
 import (
+	"crypto/sha256"
 	"errors"
 	"hash"
 	"testing"
@@ -27,5 +28,30 @@ func TestNewRejectsFactoryReturningNilHash(t *testing.T) {
 	_, err := New(func() hash.Hash { return nil }, []byte("key"))
 	if !errors.Is(err, ErrNilHasher) {
 		t.Errorf("New(nil-returning factory) error = %v, want ErrNilHasher", err)
+	}
+}
+
+func TestNewRejectsInvalidHashFactory(t *testing.T) {
+	shared := sha256.New()
+	for name, factory := range map[string]HashFactory{
+		"same instance": func() hash.Hash { return shared },
+		"panics":        func() hash.Hash { panic("boom") },
+		"panics on second call": func() func() hash.Hash {
+			calls := 0
+			return func() hash.Hash {
+				calls++
+				if calls > 1 {
+					panic("boom")
+				}
+				return sha256.New()
+			}
+		}(),
+	} {
+		if _, err := New(factory, []byte("key")); !errors.Is(err, ErrInvalidHasher) {
+			t.Errorf("%s: New() error = %v, want ErrInvalidHasher", name, err)
+		}
+	}
+	if _, err := New(sha256.New, []byte("key")); err != nil {
+		t.Errorf("New(sha256.New) error = %v, want nil", err)
 	}
 }

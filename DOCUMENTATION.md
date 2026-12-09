@@ -1143,7 +1143,7 @@ idx, err := rng.Int(len(choices))
 
 **Purpose:** Sign and verify messages with HMAC, e.g. webhook signatures, signed cookies or Encrypt-then-MAC.
 
-**How it works:** `New(hashFactory, key)` / `NewSHA256(key)` (`HashFactory` is `func() hash.Hash`, so `sha256.New`, `sha512.New` etc. can be passed directly) check the key (non-empty) and hash factory (non-nil) **once at startup** and clone the key. A `*Signer` is safe for concurrent use. Verification uses `hmac.Equal` (constant time). On a nil or zero-value `Signer`, signing returns `ErrUninitialized` and verifying returns `false`; neither panics.
+**How it works:** `New(hashFactory, key)` / `NewSHA256(key)` (`HashFactory` is `func() hash.Hash`, so `sha256.New`, `sha512.New` etc. can be passed directly) check the key (non-empty) and hash factory **once at startup** and clone the key. The factory is probed through `hmac.New`, so one that returns nil, panics, or returns the same `hash.Hash` instance twice is rejected up front instead of panicking on the first `Sign`. A `*Signer` is safe for concurrent use. Verification uses `hmac.Equal` (constant time). On a nil or zero-value `Signer`, signing returns `ErrUninitialized` and verifying returns `false`; neither panics.
 
 | | |
 |---|---|
@@ -1151,7 +1151,7 @@ idx, err := rng.Int(len(choices))
 | `SignReader(r) ([]byte, error)` | Stream a large body into the MAC |
 | `Verify(msg, sig) bool`, `VerifyHex(msg, hexSig) bool` | Constant-time check |
 
-Sentinels: `ErrEmptyKey`, `ErrNilHasher`, `ErrNilReader`, `ErrRead` (reading in `SignReader` failed), `ErrUninitialized`.
+Sentinels: `ErrEmptyKey`, `ErrNilHasher` (nil factory or one returning nil), `ErrInvalidHasher` (factory panics or reuses one instance), `ErrNilReader`, `ErrRead` (reading in `SignReader` failed), `ErrUninitialized`.
 
 ```go
 import "github.com/dustedcodes/go-pkg/security/sig"
