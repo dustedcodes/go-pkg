@@ -3,6 +3,7 @@ package logfmt
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -19,7 +20,7 @@ func TestParseLevel(t *testing.T) {
 		name    string
 		input   string
 		want    slog.Level
-		wantErr bool
+		wantErr error
 	}{
 		{name: "debug lower", input: "debug", want: slog.LevelDebug},
 		{name: "debug upper", input: "DEBUG", want: slog.LevelDebug},
@@ -34,18 +35,24 @@ func TestParseLevel(t *testing.T) {
 		{name: "slog offset minus", input: "ERROR-1", want: slog.Level(7)},
 		{name: "integer negative", input: "-4", want: slog.LevelDebug},
 		{name: "integer positive", input: "10", want: slog.Level(10)},
-		{name: "empty", input: "", wantErr: true},
-		{name: "whitespace only", input: "   ", wantErr: true},
-		{name: "invalid", input: "VERBOSE", wantErr: true},
+		{name: "empty", input: "", wantErr: ErrEmptyLevel},
+		{name: "whitespace only", input: "   ", wantErr: ErrEmptyLevel},
+		{name: "invalid", input: "SECRET_VERBOSE", wantErr: ErrInvalidLevel},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := ParseLevel(tt.input)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("ParseLevel(%q) error = %v, wantErr %v", tt.input, err, tt.wantErr)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("ParseLevel(%q) error = %v, want %v", tt.input, err, tt.wantErr)
 			}
-			if !tt.wantErr && got != tt.want {
+			if tt.wantErr != nil {
+				if trimmed := strings.TrimSpace(tt.input); trimmed != "" && strings.Contains(err.Error(), trimmed) {
+					t.Errorf("ParseLevel(%q) echoed raw input in error: %v", tt.input, err)
+				}
+				return
+			}
+			if got != tt.want {
 				t.Errorf("ParseLevel(%q) = %v, want %v", tt.input, got, tt.want)
 			}
 		})
@@ -431,11 +438,20 @@ func TestColorModeEscapesControlCharacters(t *testing.T) {
 		t.Errorf("expected escaped control characters in %q", out)
 	}
 
-	// C1 control character (U+009B / 8-bit CSI) must also be escaped.
+	// C1 control character (U+009B / 8-bit CSI) and raw non-UTF-8 byte 0x9b must both be escaped.
 	buf.Reset()
 	logger.Info("c1\u009b31mred")
 	if strings.Contains(buf.String(), "\u009b") {
 		t.Errorf("C1 control character was not escaped: %q", buf.String())
+	}
+	buf.Reset()
+	logger.Info("raw\x9b31mred")
+	if strings.Contains(buf.String(), "\x9b") || !strings.Contains(buf.String(), `\x9b`) {
+		t.Errorf("raw non-UTF-8 0x9b byte was not escaped: %q", buf.String())
+	}
+	// Valid UTF-8 (including U+FFFD) passes through unquoted.
+	if got := sanitizeColorText("café \ufffd"); got != "café \ufffd" {
+		t.Errorf("valid UTF-8 was unexpectedly quoted: %q", got)
 	}
 }
 

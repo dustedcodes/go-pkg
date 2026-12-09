@@ -2,7 +2,6 @@ package logfmt
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -48,7 +47,7 @@ func ParseLevel(value string) (slog.Level, error) {
 		return slog.Level(i), nil
 	}
 
-	return slog.LevelInfo, fmt.Errorf("%w %q", ErrInvalidLevel, value)
+	return slog.LevelInfo, ErrInvalidLevel
 }
 
 // ParseLevelOrDefault parses value using ParseLevel, returning fallback if value
