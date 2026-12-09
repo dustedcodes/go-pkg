@@ -3,6 +3,7 @@ package atom
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -423,12 +424,15 @@ func (f *Feed) toXML(indent bool) ([]byte, error) {
 	return xml.Marshal(&feedCopy)
 }
 
+// ErrEncode is returned by ToXML when the Atom feed cannot be encoded as XML.
+var ErrEncode = errors.New("atom: failed encoding XML")
+
 // ToXML returns the XML representation of the Atom feed.
 // If f.XMLNS is empty, it defaults to "http://www.w3.org/2005/Atom" without mutating f.
 func (f *Feed) ToXML(opts XMLOptions) ([]byte, error) {
 	data, err := f.toXML(opts.Indent)
 	if err != nil {
-		return nil, fmt.Errorf("error XML encoding Atom feed: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrEncode, err)
 	}
 	if !opts.OmitHeader {
 		return append([]byte(xml.Header), data...), nil

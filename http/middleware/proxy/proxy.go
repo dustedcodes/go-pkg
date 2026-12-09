@@ -4,6 +4,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -14,6 +15,11 @@ import (
 )
 
 const https = "https"
+
+// ErrInvalidPrefix is returned by ParseTrustedProxies when an entry is empty or is not a
+// valid IP address or CIDR prefix. The error identifies the entry's position but does not
+// echo its raw value.
+var ErrInvalidPrefix = errors.New("proxy: invalid trusted proxy entry")
 
 type peerAddrContextKey struct{}
 
@@ -51,12 +57,13 @@ func withOriginalPeerAddr(r *http.Request) *http.Request {
 // ParseTrustedProxies parses a list of CIDR prefixes (e.g., "10.0.0.0/8", "fd00::/8")
 // and/or bare IP addresses (e.g., "127.0.0.1", "::1") into normalized netip.Prefix values.
 // Bare IPv4 addresses become /32 prefixes and bare IPv6 addresses become /128 prefixes.
+// Invalid or empty entries return an error wrapping ErrInvalidPrefix.
 func ParseTrustedProxies(entries ...string) ([]netip.Prefix, error) {
 	prefixes := make([]netip.Prefix, 0, len(entries))
-	for _, raw := range entries {
+	for i, raw := range entries {
 		p, err := netutil.ParsePrefix(raw)
 		if err != nil {
-			return nil, fmt.Errorf("proxy: %w", err)
+			return nil, fmt.Errorf("%w at index %d: %w", ErrInvalidPrefix, i, err)
 		}
 		prefixes = append(prefixes, p)
 	}

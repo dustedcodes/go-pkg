@@ -15,6 +15,19 @@ import (
 	"strings"
 )
 
+var (
+	// ErrNilReader indicates that a nil io.Reader was passed to Parse.
+	ErrNilReader = errors.New("dotenv: reader must not be nil")
+	// ErrRead indicates that the .env file or input could not be read. Load and LoadOptional
+	// also wrap the underlying *fs.PathError, so errors.Is(err, os.ErrNotExist) keeps working.
+	ErrRead = errors.New("dotenv: failed to read input")
+	// ErrParse indicates that a line is malformed (missing '=', empty key, or NUL byte).
+	// The error identifies the source and line number but never echoes the line content.
+	ErrParse = errors.New("dotenv: cannot parse input")
+	// ErrSetEnv indicates that setting a parsed variable in the process environment failed.
+	ErrSetEnv = errors.New("dotenv: failed to set environment variable")
+)
+
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 type envEntry struct {
@@ -42,15 +55,15 @@ func parseEnv(data []byte, source string) ([]envEntry, error) {
 
 		key, val, ok := strings.Cut(line, "=")
 		if !ok {
-			return nil, fmt.Errorf("cannot parse .env %s at line %d: missing '='", source, lineNum)
+			return nil, fmt.Errorf("%w %s at line %d: missing '='", ErrParse, source, lineNum)
 		}
 
 		key = strings.TrimSpace(key)
 		if key == "" {
-			return nil, fmt.Errorf("cannot parse .env %s at line %d: empty key", source, lineNum)
+			return nil, fmt.Errorf("%w %s at line %d: empty key", ErrParse, source, lineNum)
 		}
 		if strings.IndexByte(key, 0) >= 0 {
-			return nil, fmt.Errorf("cannot parse .env %s at line %d: key contains NUL byte", source, lineNum)
+			return nil, fmt.Errorf("%w %s at line %d: key contains NUL byte", ErrParse, source, lineNum)
 		}
 
 		val = strings.TrimSpace(val)
@@ -58,7 +71,7 @@ func parseEnv(data []byte, source string) ([]envEntry, error) {
 			val = val[1 : len(val)-1]
 		}
 		if strings.IndexByte(val, 0) >= 0 {
-			return nil, fmt.Errorf("cannot parse .env %s at line %d: value contains NUL byte", source, lineNum)
+			return nil, fmt.Errorf("%w %s at line %d: value contains NUL byte", ErrParse, source, lineNum)
 		}
 
 		// Later definitions of the same key within the same file override earlier ones.
@@ -77,11 +90,11 @@ func parseEnv(data []byte, source string) ([]envEntry, error) {
 // See the package documentation for supported .env syntax rules.
 func Parse(r io.Reader) (map[string]string, error) {
 	if r == nil {
-		return nil, errors.New("dotenv: reader must not be nil")
+		return nil, ErrNilReader
 	}
 	data, err := io.ReadAll(r)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read .env input: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrRead, err)
 	}
 	entries, err := parseEnv(data, "input")
 	if err != nil {
@@ -119,7 +132,7 @@ func load(filePath string, optional bool) error {
 		if errors.Is(err, os.ErrNotExist) && optional {
 			return nil
 		}
-		return fmt.Errorf("failed to read file %s: %w", filePath, err)
+		return fmt.Errorf("%w %s: %w", ErrRead, filePath, err)
 	}
 
 	entries, err := parseEnv(data, filePath)
@@ -133,7 +146,7 @@ func load(filePath string, optional bool) error {
 			continue
 		}
 		if err := os.Setenv(entry.key, entry.val); err != nil {
-			return fmt.Errorf("failed to set env var %s: %w", entry.key, err)
+			return fmt.Errorf("%w %s: %w", ErrSetEnv, entry.key, err)
 		}
 	}
 

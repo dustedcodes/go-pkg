@@ -23,6 +23,16 @@ import (
 	"github.com/tdewolff/minify/v2/js"
 )
 
+var (
+	// ErrInvalidDirPath indicates that the dirPath passed to New is empty, does not exist,
+	// or is not a directory.
+	ErrInvalidDirPath = errors.New("assets: invalid dirPath")
+	// ErrNilFS indicates that a nil fs.FS was passed to NewFS.
+	ErrNilFS = errors.New("assets: fsys must not be nil")
+	// ErrBuild indicates that walking, reading, or minifying the asset sources failed.
+	ErrBuild = errors.New("assets: failed building assets")
+)
+
 type staticFile struct {
 	relPath     string
 	contentType string
@@ -71,19 +81,20 @@ type Middleware struct {
 }
 
 // New initializes a disk-backed asset middleware using structured Options.
-// dirPath must be a non-empty path to an existing directory.
+// dirPath must be a non-empty path to an existing directory. Returned errors wrap
+// ErrInvalidDirPath or ErrBuild.
 func New(dirPath string, opts Options) (*Middleware, error) {
 	trimmed := strings.TrimSpace(dirPath)
 	if trimmed == "" {
-		return nil, errors.New("assets: dirPath must not be empty")
+		return nil, fmt.Errorf("%w: must not be empty", ErrInvalidDirPath)
 	}
 	cleaned := filepath.Clean(trimmed)
 	info, err := os.Stat(cleaned)
 	if err != nil {
-		return nil, fmt.Errorf("assets: invalid dirPath %q: %w", cleaned, err)
+		return nil, fmt.Errorf("%w %q: %w", ErrInvalidDirPath, cleaned, err)
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("assets: dirPath %q is not a directory", cleaned)
+		return nil, fmt.Errorf("%w %q: not a directory", ErrInvalidDirPath, cleaned)
 	}
 
 	m := &Middleware{
@@ -97,15 +108,16 @@ func New(dirPath string, opts Options) (*Middleware, error) {
 		logger:         opts.Logger,
 	}
 	if err := m.initAssets(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrBuild, err)
 	}
 	return m, nil
 }
 
 // NewFS initializes an fs.FS-backed asset middleware (such as embed.FS) using structured Options.
+// Returned errors wrap ErrNilFS or ErrBuild.
 func NewFS(fsys fs.FS, opts Options) (*Middleware, error) {
 	if fsys == nil {
-		return nil, errors.New("assets: fsys must not be nil")
+		return nil, ErrNilFS
 	}
 	m := &Middleware{
 		css:            &Bundle{},
@@ -118,7 +130,7 @@ func NewFS(fsys fs.FS, opts Options) (*Middleware, error) {
 		logger:         opts.Logger,
 	}
 	if err := m.initAssets(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrBuild, err)
 	}
 	return m, nil
 }
@@ -143,8 +155,11 @@ func normalizeExtraMIMETypes(extra map[string]string) map[string]string {
 }
 
 // CSSPath returns the current virtual URL path of the bundled CSS asset (or "" if none).
-// Safe for concurrent use in DevMode.
+// Safe for concurrent use in DevMode. Returns "" when m is nil.
 func (m *Middleware) CSSPath() string {
+	if m == nil {
+		return ""
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.css == nil {
@@ -154,8 +169,11 @@ func (m *Middleware) CSSPath() string {
 }
 
 // JSPath returns the current virtual URL path of the bundled JS asset (or "" if none).
-// Safe for concurrent use in DevMode.
+// Safe for concurrent use in DevMode. Returns "" when m is nil.
 func (m *Middleware) JSPath() string {
+	if m == nil {
+		return ""
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.js == nil {
@@ -164,8 +182,11 @@ func (m *Middleware) JSPath() string {
 	return m.js.Path
 }
 
-// CSSBundle returns a race-free copy of the current CSS bundle.
+// CSSBundle returns a race-free copy of the current CSS bundle (or an empty Bundle when m is nil).
 func (m *Middleware) CSSBundle() Bundle {
+	if m == nil {
+		return Bundle{}
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.css == nil {
@@ -178,8 +199,11 @@ func (m *Middleware) CSSBundle() Bundle {
 	}
 }
 
-// JSBundle returns a race-free copy of the current JS bundle.
+// JSBundle returns a race-free copy of the current JS bundle (or an empty Bundle when m is nil).
 func (m *Middleware) JSBundle() Bundle {
+	if m == nil {
+		return Bundle{}
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.js == nil {
@@ -193,8 +217,15 @@ func (m *Middleware) JSBundle() Bundle {
 }
 
 // Handler returns an HTTP middleware that serves bundled CSS/JS and indexed static assets,
-// passing unmatched requests to next.
+// passing unmatched requests to next. When m is nil, every request is passed to next.
+// If next is nil, http.NotFoundHandler() is used.
 func (m *Middleware) Handler(next http.Handler) http.Handler {
+	if next == nil {
+		next = http.NotFoundHandler()
+	}
+	if m == nil {
+		return next
+	}
 	return http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
 			// During development hot reload assets safely under a write lock.

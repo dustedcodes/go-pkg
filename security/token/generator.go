@@ -32,6 +32,18 @@ var (
 	ErrLegacyDisabled = errors.New("token: legacy v1 tokens are not enabled")
 	// ErrUninitialized indicates that a nil or zero-value Generator or Validator was used without calling a constructor.
 	ErrUninitialized = errors.New("token: generator or validator is not initialized")
+	// ErrInvalidKeyID indicates that a key ID is empty or contains characters outside [A-Za-z0-9_-].
+	ErrInvalidKeyID = errors.New("token: invalid key ID")
+	// ErrInvalidKey indicates that an encryption or signing key is invalid (e.g., an AES key
+	// that is not 16, 24, or 32 bytes long). It also wraps the underlying aescrypt or sig error.
+	ErrInvalidKey = errors.New("token: invalid key")
+	// ErrNoKeys indicates that NewValidator was called with an empty key ring.
+	ErrNoKeys = errors.New("token: key ring must not be empty")
+	// ErrInvalidLegacyKeys indicates that more than one LegacyKeys value was passed to
+	// NewValidator or that the legacy encryption or signing key is invalid.
+	ErrInvalidLegacyKeys = errors.New("token: invalid legacy keys")
+	// ErrGenerate indicates that encrypting a new token failed (e.g., the random source failed).
+	ErrGenerate = errors.New("token: failed generating token")
 )
 
 func validKeyID(keyID string) bool {
@@ -61,14 +73,14 @@ type Generator struct {
 
 // NewGenerator creates a v2 AES-GCM (AEAD) token generator bound to keyID for key rotation.
 // keyID must be non-empty and contain only URL-safe characters [A-Za-z0-9_-];
-// encryptionKey must be 16, 24, or 32 bytes.
+// encryptionKey must be 16, 24, or 32 bytes. Returned errors wrap ErrInvalidKeyID or ErrInvalidKey.
 func NewGenerator(keyID string, encryptionKey []byte) (*Generator, error) {
 	if !validKeyID(keyID) {
-		return nil, errors.New("keyID must be non-empty and contain only [A-Za-z0-9_-]")
+		return nil, fmt.Errorf("%w: must be non-empty and contain only [A-Za-z0-9_-]", ErrInvalidKeyID)
 	}
 	gcmCipher, err := aescrypt.NewGCM(encryptionKey)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrInvalidKey, err)
 	}
 	return &Generator{
 		now:    time.Now,
@@ -101,7 +113,7 @@ func (g *Generator) Generate(kind string, data []byte, ttl time.Duration) (strin
 	plainText := fmt.Sprintf("%s.%s", encodedData, expiry.Format(time.RFC3339Nano))
 	ciphertext, err := g.cipher.Encrypt([]byte(plainText), v2AAD(g.keyID, kind))
 	if err != nil {
-		return "", fmt.Errorf("could not generate v2 token: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrGenerate, err)
 	}
 	return fmt.Sprintf(
 		"%s.%s.%s",

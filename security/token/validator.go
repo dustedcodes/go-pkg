@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/subtle"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -49,20 +48,21 @@ type Validator struct {
 // NewValidator creates a v2 AES-GCM token validator backed by a key ring keyed by key ID
 // for zero-downtime key rotation. Key IDs must be non-empty and contain only [A-Za-z0-9_-].
 // At most one LegacyKeys configuration may optionally be passed to continue accepting v1
-// tokens during a migration window.
+// tokens during a migration window. Returned errors wrap ErrNoKeys, ErrInvalidKeyID,
+// ErrInvalidKey, or ErrInvalidLegacyKeys.
 func NewValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, error) {
 	if len(keys) == 0 {
-		return nil, errors.New("keys map cannot be empty")
+		return nil, ErrNoKeys
 	}
 
 	ciphers := make(map[string]*aescrypt.GCM, len(keys))
 	for kid, key := range keys {
 		if !validKeyID(kid) {
-			return nil, fmt.Errorf("invalid key ID %q: must be non-empty and contain only [A-Za-z0-9_-]", kid)
+			return nil, fmt.Errorf("%w %q: must be non-empty and contain only [A-Za-z0-9_-]", ErrInvalidKeyID, kid)
 		}
 		c, err := aescrypt.NewGCM(key)
 		if err != nil {
-			return nil, fmt.Errorf("key %q: %w", kid, err)
+			return nil, fmt.Errorf("%w %q: %w", ErrInvalidKey, kid, err)
 		}
 		ciphers[kid] = c
 	}
@@ -73,16 +73,16 @@ func NewValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, err
 	}
 
 	if len(legacy) > 1 {
-		return nil, errors.New("at most one LegacyKeys configuration may be provided")
+		return nil, fmt.Errorf("%w: at most one LegacyKeys configuration may be provided", ErrInvalidLegacyKeys)
 	}
 	if len(legacy) == 1 {
 		lk := legacy[0]
 		if n := len(lk.EncryptionKey); n != 16 && n != 24 && n != 32 {
-			return nil, errors.New("legacy encryption key must be 16, 24, or 32 bytes long")
+			return nil, fmt.Errorf("%w: encryption key must be 16, 24, or 32 bytes long", ErrInvalidLegacyKeys)
 		}
 		signer, err := sig.NewSHA256(lk.SigningKey)
 		if err != nil {
-			return nil, fmt.Errorf("legacy signing key: %w", err)
+			return nil, fmt.Errorf("%w: signing key: %w", ErrInvalidLegacyKeys, err)
 		}
 		v.encryptionKey = bytes.Clone(lk.EncryptionKey)
 		v.legacySigner = signer

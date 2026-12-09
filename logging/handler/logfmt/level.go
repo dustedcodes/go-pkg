@@ -13,6 +13,11 @@ var (
 	ErrEmptyLevel = errors.New("logfmt: empty log level")
 	// ErrInvalidLevel is returned when ParseLevel cannot parse the given log level string.
 	ErrInvalidLevel = errors.New("logfmt: invalid log level")
+	// ErrUninitialized is returned by (*Handler).Handle when a nil or zero-value Handler
+	// is used without calling NewHandler.
+	ErrUninitialized = errors.New("logfmt: handler is not initialized")
+	// ErrWrite is returned by (*Handler).Handle when formatting or writing a record fails.
+	ErrWrite = errors.New("logfmt: failed writing record")
 )
 
 // ParseLevel parses a log level string into a slog.Level.

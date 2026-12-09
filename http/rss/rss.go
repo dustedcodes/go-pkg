@@ -3,6 +3,7 @@ package rss
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -373,12 +374,15 @@ func (f *Feed) toXML(indent bool) ([]byte, error) {
 	return xml.Marshal(&feedCopy)
 }
 
+// ErrEncode is returned by ToXML when the RSS feed cannot be encoded as XML.
+var ErrEncode = errors.New("rss: failed encoding XML")
+
 // ToXML returns the XML representation of the RSS feed.
 // If f.Version is empty, it defaults to "2.0" without mutating f.
 func (f *Feed) ToXML(opts XMLOptions) ([]byte, error) {
 	data, err := f.toXML(opts.Indent)
 	if err != nil {
-		return nil, fmt.Errorf("error XML encoding RSS feed: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrEncode, err)
 	}
 	if !opts.OmitHeader {
 		return append([]byte(xml.Header), data...), nil

@@ -38,7 +38,7 @@ go get github.com/dustedcodes/go-pkg
 A few rules hold across the whole library. Knowing them up front explains most of the API choices you will see below.
 
 1. **Fail closed.** Empty allowlists deny everything (`firewall.AllowPrefixes`, `firewall.AllowHosts`). Empty trusted-proxy lists mean forwarding headers are ignored. Unknown token key IDs, expired tokens and bad signatures are rejected.
-2. **Errors, not panics.** Constructors and decoders return errors (`token.NewGenerator`, `htmlview.New`, `base62.Decode`, `redirect.ForceHTTPSFromTrusted`). Methods on nil or zero-value receivers return an `ErrUninitialized` sentinel (or `false`) instead of panicking.
+2. **Errors, not panics.** Constructors and decoders return errors (`token.NewGenerator`, `htmlview.New`, `base62.Decode`, `redirect.ForceHTTPSFromTrusted`). Methods on nil or zero-value receivers return an `ErrUninitialized` sentinel, `false` or an empty value, or (for middleware) pass the request through, instead of panicking.
 3. **No secrets in errors or logs.** Parse errors identify *which* key or line failed but never echo the raw value. The HTTP logger omits query strings and request headers by default and never logs credentials.
 4. **Defensive copies.** Keys, allowlists and maps passed into constructors are cloned. Mutating your slice afterwards will not change the middleware's behaviour, and the library never writes into your backing arrays.
 5. **Sentinel errors.** Every package that can fail exports sentinel errors. Use `errors.Is` to branch on them.
@@ -73,6 +73,8 @@ Supported syntax:
 | `Load(filePath string) error` | Loads the file. Returns an error if it doesn't exist. |
 | `LoadOptional(filePath string) error` | Like `Load`, but returns `nil` if the file doesn't exist. |
 | `Parse(r io.Reader) (map[string]string, error)` | Parses without touching the environment. |
+
+Sentinels: `ErrNilReader`, `ErrRead` (also wraps the underlying `*fs.PathError`, so `errors.Is(err, os.ErrNotExist)` still works), `ErrParse`, `ErrSetEnv`.
 
 **Usage**
 
@@ -263,6 +265,7 @@ case errors.Is(err, base62.ErrOverflow):
 
 **Key types:** `Feed`, `Entry`, `Text` (`NewText` for plain text, `NewHTML` for escaped HTML), `Person`, `Link`, `Category`, `Generator`, `Source`, `XMLOptions`.
 **Constants:** `ContentType` (`application/atom+xml; charset=utf-8`), `RelAlternate`, `RelSelf`, `RelEnclosure`, `RelRelated`, `RelVia`.
+**Sentinels:** `ErrEncode` (returned by `ToXML` if XML encoding fails).
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/atom"
@@ -305,6 +308,7 @@ w.Write(body)
 
 **Key types:** `Feed`, `Channel`, `Item`, `Image`, `GUID`, `Enclosure`, `Category`, `XMLOptions`.
 **Constants:** `ContentType` (`application/rss+xml; charset=utf-8`), `TimeFormat`.
+**Sentinels:** `ErrEncode` (returned by `ToXML` if XML encoding fails).
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/rss"
@@ -340,6 +344,7 @@ body, err := rss.NewFeed(ch).ToXML(rss.XMLOptions{Indent: true})
 
 **API:** `NewURLSet()`, `(*URLSet).AddURL`, `(*URLSet).ToXML(XMLOptions)`, `NewURL(loc)`, `(*URL).SetLastMod(time.Time)`, `(*URL).SetChangeFreq(string)`, `(*URL).SetPriority(float64)`.
 **Constants:** `ContentType`, `ChangeFreqAlways` … `ChangeFreqNever`.
+**Sentinels:** `ErrEncode` (returned by `ToXML` if XML encoding fails).
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/sitemap"
@@ -382,6 +387,10 @@ w.Write(body)
 | `(*Writer).WriteView(w, status, key, model) error` | Render and write an HTTP response |
 | `ErrTemplateNotFound` | Unknown view key |
 | `ErrWriteResponse` | Rendering succeeded but writing to the client failed |
+| `ErrEmptyLayoutName`, `ErrEmptyTemplateFiles`, `ErrLayoutNotDefined` | Invalid `Options` passed to `New` |
+| `ErrParseTemplate` | A view's template files couldn't be parsed (in `New`, or on each render with `HotReload`) |
+| `ErrExecuteTemplate` | Executing the template with the model failed |
+| `ErrUninitialized` | `Render`/`WriteView` called on a nil `*Writer`; nothing is written |
 
 **Usage**
 
@@ -469,6 +478,8 @@ func (app *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 | `SHA256(r) (string, error)` | Streams the content into a lowercase-hex SHA-256 digest |
 | `HMACSHA256(r, key) (string, error)` | Streams into a lowercase-hex HMAC-SHA256 (non-empty `key` required) |
 
+Sentinels: `ErrNilReader`, `ErrEmptyKey`, `ErrSeek`, `ErrRead` (the last two also wrap the underlying I/O error).
+
 ```go
 import "github.com/dustedcodes/go-pkg/http/webfile"
 
@@ -540,6 +551,10 @@ http.ListenAndServe(":8080", stack(mux))
 | `CSSBundle()`, `JSBundle()` | Copies of `Bundle{Path, Contents, ETag}` |
 
 `Options`: `CacheControl` (sent when not in dev mode), `DevMode`, `Logger`, `ExtraMIMETypes`.
+
+Sentinels: `ErrInvalidDirPath` (empty, missing or not a directory), `ErrNilFS`, `ErrBuild` (walking, reading or minifying the sources failed; wraps the cause).
+
+A nil `*Middleware` doesn't panic: the accessors return empty values and `Handler` passes every request to `next`.
 
 **Usage**
 
@@ -702,6 +717,8 @@ handler := chain.Compose(
 | `PeerAddr(r)`, `PeerAddrFromContext(ctx)` | The original TCP peer before any rewrite |
 | `ClientIPFromXFF(values, trusted) string` | The right-to-left XFF algorithm on its own |
 
+Sentinel: `ErrInvalidPrefix`, returned by `ParseTrustedProxies` for an empty or invalid entry. The error gives the entry's index but never its raw value.
+
 **Usage**
 
 ```go
@@ -805,7 +822,9 @@ handler := chain.Compose(forceHTTPS, canonical, redirect.TrailingSlash)(mux)
 - **Trace correlation:** If the context passed to `InfoContext`/`ErrorContext`/… has an OpenTelemetry span, `trace_id` and `span_id` are added automatically at the top level, even inside `WithGroup`, and never duplicated. Turn this off with `DisableTrace`.
 - `ServiceName`/`ServiceVersion` add static `service.name`/`service.version` attributes.
 - `Color: true` switches to compact, ANSI-coloured output. Control characters in values are escaped so log lines can't be forged.
-- `ParseLevel` accepts `DEBUG`, `INFO`, `WARN`/`WARNING`, `ERROR`, offsets like `INFO+2`, and integers, all case-insensitive. Sentinels: `ErrEmptyLevel`, `ErrInvalidLevel`.
+- `ParseLevel` accepts `DEBUG`, `INFO`, `WARN`/`WARNING`, `ERROR`, offsets like `INFO+2`, and integers, all case-insensitive.
+- A nil or zero-value `Handler` (e.g. `&logfmt.Handler{}` instead of `NewHandler`) doesn't panic and doesn't log anything: `Enabled` returns `false`, `Handle` returns `ErrUninitialized`, and `WithAttrs`/`WithGroup` return the handler unchanged.
+- Sentinels: `ErrEmptyLevel`, `ErrInvalidLevel`, `ErrUninitialized`, `ErrWrite` (formatting or writing a record failed; wraps the writer's error).
 
 ```go
 import "github.com/dustedcodes/go-pkg/logging/handler/logfmt"
@@ -939,7 +958,7 @@ func (s *Service) PlaceOrder(ctx context.Context, userID string) error {
 | `EncryptCBC(key, plain)`, `DecryptCBC(key, ct)` | Unauthenticated: you must add a MAC |
 | `BlockSize` | 16 |
 
-Sentinels: `ErrInvalidKeyLength`, `ErrCiphertextTooShort`, `ErrInvalidBlockAlignment`, `ErrDecryptionFailed`, `ErrUninitialized`.
+Sentinels: `ErrInvalidKeyLength`, `ErrCiphertextTooShort`, `ErrInvalidBlockAlignment`, `ErrDecryptionFailed` (also returned for invalid CBC padding), `ErrUninitialized`, `ErrCipher` (internal failure setting up the cipher, generating a nonce or IV, or padding).
 
 ```go
 import (
@@ -1016,7 +1035,7 @@ if !compare.NonEmptyStrings(r.Header.Get("X-API-Key"), expectedKey) {
 | `DefaultPolicy()` | 8+ runes, at least one upper, lower, digit and special character |
 | `Policy(...)`, `MinLengthCheck`, `MaxLengthCheck`, `UppercaseCheck`, `LowercaseCheck`, `DigitCheck`, `SpecialCharCheck` | Building blocks |
 
-Sentinels: `ErrEmptyPassword`, `ErrUninitialized`.
+Sentinels: `ErrEmptyPassword`, `ErrUninitialized`, `ErrInvalidParams` (from `Argon2Params.Validate`, `NewHasherWithParams` and `NewVerifierWithParams`), `ErrHash` (generating the salt failed).
 
 ```go
 import "github.com/dustedcodes/go-pkg/security/passwd"
@@ -1084,6 +1103,8 @@ plain, err := pkcs7.Unpad(padded, 16)       // "hello"
 | `Base64URL(n)` | `n` random bytes as unpadded URL-safe base64 |
 | `Int(max)` | Uniform integer in `[0, max)` (error if `max <= 0`), with no modulo bias |
 
+Sentinels: `ErrInvalidLength`, `ErrInvalidMax`, `ErrRandom` (the OS random source failed).
+
 ```go
 import "github.com/dustedcodes/go-pkg/security/rng"
 
@@ -1108,7 +1129,7 @@ idx, err := rng.Int(len(choices))
 | `SignReader(r) ([]byte, error)` | Stream a large body into the MAC |
 | `Verify(msg, sig) bool`, `VerifyHex(msg, hexSig) bool` | Constant-time check |
 
-Sentinels: `ErrEmptyKey`, `ErrNilHasher`, `ErrNilReader`, `ErrUninitialized`.
+Sentinels: `ErrEmptyKey`, `ErrNilHasher`, `ErrNilReader`, `ErrRead` (reading in `SignReader` failed), `ErrUninitialized`.
 
 ```go
 import "github.com/dustedcodes/go-pkg/security/sig"
@@ -1160,7 +1181,10 @@ s512, err := sig.New(sha512.New, key)
 | `NewValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, error)` | At most one `LegacyKeys` |
 | `(*Validator).Validate(kind, tok) (*Validated, error)` | Returns `Data`, `ValidUntil`, `KeyID`, `Version`, `IsLegacy` |
 
-Sentinels: `ErrExpired`, `ErrInvalid`, `ErrUnknownKeyID`, `ErrInvalidKind`, `ErrInvalidTTL`, `ErrLegacyDisabled`, `ErrUninitialized`.
+Sentinels:
+- **Validation:** `ErrExpired`, `ErrInvalid`, `ErrUnknownKeyID`, `ErrInvalidKind`, `ErrLegacyDisabled`, `ErrUninitialized`.
+- **Generation:** `ErrInvalidKind`, `ErrInvalidTTL`, `ErrGenerate`, `ErrUninitialized`.
+- **Construction:** `ErrInvalidKeyID`, `ErrInvalidKey` (also wraps the `aescrypt` error), `ErrNoKeys`, `ErrInvalidLegacyKeys`.
 
 ```go
 import "github.com/dustedcodes/go-pkg/security/token"

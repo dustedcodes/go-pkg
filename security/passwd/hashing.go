@@ -232,19 +232,20 @@ func DefaultArgon2Params() Argon2Params {
 	}
 }
 
-// Validate reports an error if any parameter is outside the safe Argon2id bounds.
+// Validate reports an error wrapping ErrInvalidParams if any parameter is outside the safe
+// Argon2id bounds.
 func (p Argon2Params) Validate() error {
 	if p.MemoryKiB < minArgon2MemKiB || p.MemoryKiB > maxArgon2MemKiB {
-		return fmt.Errorf("passwd: MemoryKiB must be in [%d, %d], got %d", minArgon2MemKiB, maxArgon2MemKiB, p.MemoryKiB)
+		return fmt.Errorf("%w: MemoryKiB must be in [%d, %d], got %d", ErrInvalidParams, minArgon2MemKiB, maxArgon2MemKiB, p.MemoryKiB)
 	}
 	if p.Time < minArgon2Time || p.Time > maxArgon2Time {
-		return fmt.Errorf("passwd: Time must be in [%d, %d], got %d", minArgon2Time, maxArgon2Time, p.Time)
+		return fmt.Errorf("%w: Time must be in [%d, %d], got %d", ErrInvalidParams, minArgon2Time, maxArgon2Time, p.Time)
 	}
 	if p.Threads < minArgon2Threads || p.Threads > maxArgon2Threads {
-		return fmt.Errorf("passwd: Threads must be in [%d, %d], got %d", minArgon2Threads, maxArgon2Threads, p.Threads)
+		return fmt.Errorf("%w: Threads must be in [%d, %d], got %d", ErrInvalidParams, minArgon2Threads, maxArgon2Threads, p.Threads)
 	}
 	if p.KeyLen < minArgon2KeyLen || p.KeyLen > maxHashLen {
-		return fmt.Errorf("passwd: KeyLen must be in [%d, %d], got %d", minArgon2KeyLen, maxHashLen, p.KeyLen)
+		return fmt.Errorf("%w: KeyLen must be in [%d, %d], got %d", ErrInvalidParams, minArgon2KeyLen, maxHashLen, p.KeyLen)
 	}
 	return nil
 }
@@ -260,6 +261,11 @@ var (
 	ErrEmptyPassword = errors.New("passwd: password must not be empty")
 	// ErrUninitialized is returned when a nil *Hasher is used.
 	ErrUninitialized = errors.New("passwd: hasher is nil")
+	// ErrInvalidParams is returned by Argon2Params.Validate, NewHasherWithParams, and
+	// NewVerifierWithParams when a parameter is outside the safe Argon2id bounds.
+	ErrInvalidParams = errors.New("passwd: invalid Argon2id parameters")
+	// ErrHash is returned by Hash / (*Hasher).Hash when generating the random salt fails.
+	ErrHash = errors.New("passwd: failed hashing password")
 )
 
 // Hash generates a salted password hash using the default Argon2id strategy.
@@ -320,13 +326,13 @@ func (h *Hasher) computePasswordHash(password string) (*passwordHash, error) {
 		var err error
 		computeHash, err = createPasswordHashingStrategy(strategy)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create a hash function: %w", err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidParams, err)
 		}
 	}
 
 	salt, err := generateSalt(32)
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate salt: %w", err)
+		return nil, fmt.Errorf("%w (generating salt): %w", ErrHash, err)
 	}
 	hash := computeHash([]byte(password), salt)
 
@@ -365,7 +371,7 @@ func NewHasherWithParams(params Argon2Params) (*Hasher, error) {
 	strategy := params.String()
 	computeHash, err := createPasswordHashingStrategy(strategy)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrInvalidParams, err)
 	}
 	return &Hasher{
 		generateSalt: rng.Bytes,

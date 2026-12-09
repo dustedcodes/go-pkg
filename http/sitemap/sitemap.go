@@ -3,6 +3,7 @@ package sitemap
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -113,12 +114,15 @@ func (u *URLSet) toXML(indent bool) ([]byte, error) {
 	return xml.Marshal(&setCopy)
 }
 
+// ErrEncode is returned by ToXML when the sitemap cannot be encoded as XML.
+var ErrEncode = errors.New("sitemap: failed encoding XML")
+
 // ToXML returns the XML representation of the sitemap.
 // If u.XMLNS is empty, it defaults to "http://www.sitemaps.org/schemas/sitemap/0.9" without mutating u.
 func (u *URLSet) ToXML(opts XMLOptions) ([]byte, error) {
 	data, err := u.toXML(opts.Indent)
 	if err != nil {
-		return nil, fmt.Errorf("error XML encoding Sitemap: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrEncode, err)
 	}
 	if !opts.OmitHeader {
 		return append([]byte(xml.Header), data...), nil

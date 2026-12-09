@@ -149,20 +149,30 @@ func NewHandler(opts *Options) *Handler {
 	}
 }
 
+// isReady reports whether h was initialized by NewHandler.
+func (h *Handler) isReady() bool {
+	return h != nil && h.inner != nil
+}
+
 // NewLogger creates a *slog.Logger backed by NewHandler(opts).
 func NewLogger(opts *Options) *slog.Logger {
 	return slog.New(NewHandler(opts))
 }
 
 // Enabled reports whether the handler handles records at the given level.
+// It returns false when h is nil or was not created with NewHandler.
 func (h *Handler) Enabled(ctx context.Context, level slog.Level) bool {
+	if !h.isReady() {
+		return false
+	}
 	return h.inner.Enabled(ctx, level)
 }
 
 // WithAttrs returns a new Handler whose attributes consist of both the receiver's
-// attributes and attrs.
+// attributes and attrs. It returns the receiver unchanged when h is nil or was not
+// created with NewHandler.
 func (h *Handler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	if len(attrs) == 0 {
+	if len(attrs) == 0 || !h.isReady() {
 		return h
 	}
 	hasTraceID := h.hasTraceID
@@ -209,9 +219,10 @@ func (h *Handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 // WithGroup returns a new Handler with the given group appended to the receiver's
 // existing groups. If name is empty, it returns the receiver unchanged.
 // Automatic OpenTelemetry trace_id and span_id extraction continues to emit at the
-// top level even when one or more groups are active.
+// top level even when one or more groups are active. It returns the receiver unchanged
+// when h is nil or was not created with NewHandler.
 func (h *Handler) WithGroup(name string) slog.Handler {
-	if name == "" {
+	if name == "" || !h.isReady() {
 		return h
 	}
 	base := h.base
@@ -239,8 +250,12 @@ func (h *Handler) WithGroup(name string) slog.Handler {
 	}
 }
 
-// Handle formats and writes a single slog.Record.
+// Handle formats and writes a single slog.Record. It returns ErrUninitialized when h is
+// nil or was not created with NewHandler.
 func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
+	if !h.isReady() {
+		return ErrUninitialized
+	}
 	target := h.inner
 
 	if !h.disableTrace && ctx != nil {
@@ -289,7 +304,7 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 	}
 
 	if err := target.Handle(ctx, r); err != nil {
-		return fmt.Errorf("logfmt: handling record: %w", err)
+		return fmt.Errorf("%w: %w", ErrWrite, err)
 	}
 	return nil
 }
@@ -373,7 +388,7 @@ func (h *Handler) handleColor(ctx context.Context, target slog.Handler, r slog.R
 	_, err = io.WriteString(h.writer, line)
 	h.mu.Unlock()
 	if err != nil {
-		return fmt.Errorf("logfmt: writing record: %w", err)
+		return fmt.Errorf("%w: %w", ErrWrite, err)
 	}
 	return nil
 }
@@ -400,7 +415,7 @@ func (h *Handler) formatColorAttrs(ctx context.Context, target slog.Handler, r s
 	}()
 
 	if err := target.Handle(ctx, r); err != nil {
-		return "", fmt.Errorf("logfmt: formatting attributes: %w", err)
+		return "", fmt.Errorf("%w (formatting attributes): %w", ErrWrite, err)
 	}
 	return strings.TrimSpace(h.buf.String()), nil
 }

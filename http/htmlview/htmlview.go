@@ -20,6 +20,18 @@ var (
 	// but writing the rendered HTML body to the http.ResponseWriter failed.
 	// Callers should NOT write an HTTP error response when errors.Is(err, ErrWriteResponse).
 	ErrWriteResponse = errors.New("htmlview: failed writing rendered response")
+	// ErrEmptyLayoutName indicates that Options.LayoutName was empty.
+	ErrEmptyLayoutName = errors.New("htmlview: LayoutName must not be empty")
+	// ErrEmptyTemplateFiles indicates that a view key was configured with no template files.
+	ErrEmptyTemplateFiles = errors.New("htmlview: template file list must not be empty")
+	// ErrParseTemplate indicates that the template files for a view could not be parsed.
+	ErrParseTemplate = errors.New("htmlview: failed parsing template")
+	// ErrLayoutNotDefined indicates that a view's templates do not define Options.LayoutName.
+	ErrLayoutNotDefined = errors.New("htmlview: template does not define layout")
+	// ErrExecuteTemplate indicates that executing a parsed template with the model failed.
+	ErrExecuteTemplate = errors.New("htmlview: failed executing template")
+	// ErrUninitialized indicates that a nil Writer was used without calling New.
+	ErrUninitialized = errors.New("htmlview: writer is not initialized")
 )
 
 // Options configures a Writer created with New.
@@ -50,7 +62,7 @@ type Writer struct {
 
 func (wr *Writer) parseTemplate(files []string) (*template.Template, error) {
 	if len(files) == 0 {
-		return nil, errors.New("htmlview: template file list must not be empty")
+		return nil, ErrEmptyTemplateFiles
 	}
 	baseName := filepath.Base(files[0])
 	t := template.New(baseName)
@@ -64,8 +76,13 @@ func (wr *Writer) parseTemplate(files []string) (*template.Template, error) {
 }
 
 // Render executes the template registered under key with model into memory and returns
-// the rendered HTML bytes without writing to any http.ResponseWriter.
+// the rendered HTML bytes without writing to any http.ResponseWriter. Returned errors wrap
+// ErrUninitialized (nil receiver), ErrTemplateNotFound, ErrParseTemplate (HotReload only),
+// or ErrExecuteTemplate.
 func (wr *Writer) Render(key string, model any) ([]byte, error) {
+	if wr == nil {
+		return nil, ErrUninitialized
+	}
 	var t *template.Template
 	var err error
 
@@ -77,7 +94,7 @@ func (wr *Writer) Render(key string, model any) ([]byte, error) {
 		}
 		t, err = wr.parseTemplate(files)
 		if err != nil {
-			return nil, fmt.Errorf("error parsing template with key %q: %w", key, err)
+			return nil, fmt.Errorf("%w %q: %w", ErrParseTemplate, key, err)
 		}
 	} else {
 		var ok bool
@@ -89,7 +106,7 @@ func (wr *Writer) Render(key string, model any) ([]byte, error) {
 
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, wr.layoutName, model); err != nil {
-		return nil, fmt.Errorf("error executing template with key %q: %w", key, err)
+		return nil, fmt.Errorf("%w %q: %w", ErrExecuteTemplate, key, err)
 	}
 	return buf.Bytes(), nil
 }
@@ -100,7 +117,8 @@ func (wr *Writer) Render(key string, model any) ([]byte, error) {
 //
 // If rendering fails, nothing is written to w and callers may safely write an error response.
 // If writing to w fails after headers are committed (excluding http.ErrBodyNotAllowed for
-// HEAD/204/304 responses), the returned error wraps ErrWriteResponse.
+// HEAD/204/304 responses), the returned error wraps ErrWriteResponse. A nil receiver
+// returns ErrUninitialized without writing to w.
 func (wr *Writer) WriteView(
 	w http.ResponseWriter,
 	statusCode int,
@@ -131,10 +149,11 @@ func cloneTemplateFiles(templateFiles map[string][]string) map[string][]string {
 }
 
 // New creates a new Writer from opts, validating LayoutName and pre-parsing all configured
-// templates. It returns an error instead of panicking on invalid templates or layouts.
+// templates. It returns an error instead of panicking on invalid templates or layouts,
+// wrapping ErrEmptyLayoutName, ErrEmptyTemplateFiles, ErrParseTemplate, or ErrLayoutNotDefined.
 func New(opts Options) (*Writer, error) {
 	if opts.LayoutName == "" {
-		return nil, errors.New("htmlview: LayoutName must not be empty")
+		return nil, ErrEmptyLayoutName
 	}
 
 	wr := &Writer{
@@ -149,10 +168,13 @@ func New(opts Options) (*Writer, error) {
 	for key, files := range wr.templateFiles {
 		t, err := wr.parseTemplate(files)
 		if err != nil {
-			return nil, fmt.Errorf("htmlview: failed parsing template %q: %w", key, err)
+			if errors.Is(err, ErrEmptyTemplateFiles) {
+				return nil, fmt.Errorf("%w (key %q)", ErrEmptyTemplateFiles, key)
+			}
+			return nil, fmt.Errorf("%w %q: %w", ErrParseTemplate, key, err)
 		}
 		if t.Lookup(wr.layoutName) == nil {
-			return nil, fmt.Errorf("htmlview: template %q does not define layout %q", key, wr.layoutName)
+			return nil, fmt.Errorf("%w: template %q does not define %q", ErrLayoutNotDefined, key, wr.layoutName)
 		}
 		wr.templates[key] = t
 	}

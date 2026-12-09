@@ -29,6 +29,9 @@ var (
 	ErrDecryptionFailed = errors.New("aescrypt: failed to decrypt and authenticate ciphertext")
 	// ErrUninitialized indicates that a nil or zero-value GCM cipher was used without calling NewGCM.
 	ErrUninitialized = errors.New("aescrypt: GCM cipher is not initialized")
+	// ErrCipher indicates an internal failure while setting up the cipher, generating a
+	// nonce or IV, or padding the plaintext.
+	ErrCipher = errors.New("aescrypt: cipher operation failed")
 )
 
 func validateKeyLength(key []byte) error {
@@ -51,11 +54,11 @@ func NewGCM(key []byte) (*GCM, error) {
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return nil, fmt.Errorf("error when creating new cipher: %w", err)
+		return nil, fmt.Errorf("%w (creating AES cipher): %w", ErrCipher, err)
 	}
 	aead, err := cipher.NewGCM(block)
 	if err != nil {
-		return nil, fmt.Errorf("error when creating GCM cipher: %w", err)
+		return nil, fmt.Errorf("%w (creating GCM): %w", ErrCipher, err)
 	}
 	return &GCM{aead: aead}, nil
 }
@@ -68,7 +71,7 @@ func (g *GCM) Encrypt(plain, additionalData []byte) ([]byte, error) {
 	}
 	nonce, err := rng.Bytes(g.aead.NonceSize())
 	if err != nil {
-		return nil, fmt.Errorf("error generating GCM nonce: %w", err)
+		return nil, fmt.Errorf("%w (generating GCM nonce): %w", ErrCipher, err)
 	}
 	return g.aead.Seal(nonce, nonce, plain, additionalData), nil
 }
@@ -100,19 +103,19 @@ func EncryptCBC(key, plain []byte) ([]byte, error) {
 
 	paddedPlain, err := pkcs7.Pad(plain, aes.BlockSize)
 	if err != nil {
-		return nil, fmt.Errorf("error when padding message with PKCS7: %w", err)
+		return nil, fmt.Errorf("%w (PKCS#7 padding): %w", ErrCipher, err)
 	}
 	encryptedLen := len(paddedPlain)
 
 	ivLen := aes.BlockSize
 	iv, err := rng.Bytes(ivLen)
 	if err != nil {
-		return nil, fmt.Errorf("error generating CBC IV: %w", err)
+		return nil, fmt.Errorf("%w (generating CBC IV): %w", ErrCipher, err)
 	}
 
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return nil, fmt.Errorf("error when creating new cipher: %w", err)
+		return nil, fmt.Errorf("%w (creating AES cipher): %w", ErrCipher, err)
 	}
 
 	mode := cipher.NewCBCEncrypter(block, iv)
@@ -147,7 +150,7 @@ func DecryptCBC(key, ciphertext []byte) ([]byte, error) {
 
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return nil, fmt.Errorf("error when creating new cipher: %w", err)
+		return nil, fmt.Errorf("%w (creating AES cipher): %w", ErrCipher, err)
 	}
 
 	mode := cipher.NewCBCDecrypter(block, iv)
@@ -156,7 +159,7 @@ func DecryptCBC(key, ciphertext []byte) ([]byte, error) {
 
 	plain, err := pkcs7.Unpad(paddedPlain, aes.BlockSize)
 	if err != nil {
-		return nil, fmt.Errorf("error when un-padding message with PKCS7: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrDecryptionFailed, err)
 	}
 
 	return plain, nil

@@ -22,6 +22,8 @@ var (
 	ErrNilHasher = errors.New("sig: hash factory must not be nil")
 	// ErrNilReader indicates that a nil io.Reader was passed to SignReader.
 	ErrNilReader = errors.New("sig: reader must not be nil")
+	// ErrRead indicates that reading the message from the io.Reader passed to SignReader failed.
+	ErrRead = errors.New("sig: failed reading message")
 	// ErrUninitialized indicates that a nil or zero-value Signer was used without calling New/NewSHA256.
 	ErrUninitialized = errors.New("sig: signer is not initialized")
 )
@@ -93,7 +95,7 @@ func (s *Signer) SignReader(r io.Reader) ([]byte, error) {
 	}
 	mac := hmac.New(s.hasher, s.key)
 	if _, err := io.Copy(mac, r); err != nil {
-		return nil, fmt.Errorf("sig: failed reading message: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrRead, err)
 	}
 	return mac.Sum(nil), nil
 }
