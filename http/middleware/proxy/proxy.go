@@ -130,16 +130,27 @@ func IsTrustedRequest(r *http.Request, trustedProxies []netip.Prefix) bool {
 	return isTrustedAddr(PeerAddr(r).Addr(), trustedProxies)
 }
 
-func lastHeaderToken(values []string) string {
-	var last string
+// headerTokens combines all values of a comma-separated list header (such as
+// X-Forwarded-For or X-Forwarded-Proto) into trimmed, non-empty tokens in order, so that
+// multiple header lines are treated as one list and cannot be used to spoof entries.
+func headerTokens(values []string) []string {
+	var tokens []string
 	for _, headerVal := range values {
 		for part := range strings.SplitSeq(headerVal, ",") {
 			if trimmed := strings.TrimSpace(part); trimmed != "" {
-				last = trimmed
+				tokens = append(tokens, trimmed)
 			}
 		}
 	}
-	return last
+	return tokens
+}
+
+// lastHeaderToken returns the last non-empty token across values, or "" if there is none.
+func lastHeaderToken(values []string) string {
+	if tokens := headerTokens(values); len(tokens) > 0 {
+		return tokens[len(tokens)-1]
+	}
+	return ""
 }
 
 // IsHTTPS reports whether r arrived over HTTPS — either directly via TLS or (for HTTP
@@ -172,14 +183,7 @@ func IsHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
 // trustedProxies, the leftmost entry is used. It returns the zero netip.Addr (IsValid
 // false) when there are no entries or the selected entry is not a valid IP address.
 func ClientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) netip.Addr {
-	var ips []string
-	for _, headerVal := range xffValues {
-		for part := range strings.SplitSeq(headerVal, ",") {
-			if ip := strings.TrimSpace(part); ip != "" {
-				ips = append(ips, ip)
-			}
-		}
-	}
+	ips := headerTokens(xffValues)
 	if len(ips) == 0 {
 		return netip.Addr{}
 	}
@@ -326,20 +330,7 @@ func ForwardedHeadersFromTrusted(
 				}
 
 				// Combine all X-Forwarded-For header values to prevent multi-header spoofing.
-				xffValues := r.Header.Values("X-Forwarded-For")
-				if len(xffValues) == 0 {
-					next.ServeHTTP(w, r)
-					return
-				}
-
-				var ips []string
-				for _, headerVal := range xffValues {
-					for part := range strings.SplitSeq(headerVal, ",") {
-						if ip := strings.TrimSpace(part); ip != "" {
-							ips = append(ips, ip)
-						}
-					}
-				}
+				ips := headerTokens(r.Header.Values("X-Forwarded-For"))
 				if len(ips) == 0 {
 					next.ServeHTTP(w, r)
 					return
