@@ -66,7 +66,7 @@ func TestForceHTTPS_AndHosts(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	httpsMW, err := ForceHTTPSFromTrusted(true, nil, "example.com")
+	httpsMW, err := ForceHTTPSFromTrusted(nil, "example.com")
 	if err != nil {
 		t.Fatalf("ForceHTTPSFromTrusted failed: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestForceHTTPS_AndHosts(t *testing.T) {
 	}
 
 	// HostsFromTrusted redirect does not mutate r.Host and redirects cleanly.
-	hostsFactory, err := HostsFromTrusted(true, nil, map[string]string{"www.example.com": "example.com"})
+	hostsFactory, err := HostsFromTrusted(nil, map[string]string{"www.example.com": "example.com"})
 	if err != nil {
 		t.Fatalf("HostsFromTrusted failed: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestForceHTTPSFromTrusted_BlocksSpoofedForwardedProto(t *testing.T) {
 	})
 
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
-	httpsMW, err := ForceHTTPSFromTrusted(true, trusted, "example.com")
+	httpsMW, err := ForceHTTPSFromTrusted(trusted, "example.com")
 	if err != nil {
 		t.Fatalf("ForceHTTPSFromTrusted failed: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestForceHTTPSFromTrusted_BlocksSpoofedForwardedProto(t *testing.T) {
 	}
 
 	// HostsFromTrusted ignores spoofed X-Forwarded-Proto from untrusted peer.
-	hostsFactory, err := HostsFromTrusted(true, trusted, map[string]string{"www.example.com": "example.com"})
+	hostsFactory, err := HostsFromTrusted(trusted, map[string]string{"www.example.com": "example.com"})
 	if err != nil {
 		t.Fatalf("HostsFromTrusted failed: %v", err)
 	}
@@ -155,18 +155,15 @@ func TestRedirect_CaseInsensitiveMapCloneAndProxyComposition(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 
 	// Enabled with no usable hosts returns ErrNoAllowedHosts; disabled returns pass-through.
-	if _, err := ForceHTTPSFromTrusted(true, trusted); !errors.Is(err, ErrNoAllowedHosts) {
+	if _, err := ForceHTTPSFromTrusted(trusted); !errors.Is(err, ErrNoAllowedHosts) {
 		t.Fatalf("zero hosts err = %v, want ErrNoAllowedHosts", err)
 	}
-	if _, err := ForceHTTPSFromTrusted(true, trusted, "", "   "); !errors.Is(err, ErrNoAllowedHosts) {
+	if _, err := ForceHTTPSFromTrusted(trusted, "", "   "); !errors.Is(err, ErrNoAllowedHosts) {
 		t.Fatalf("blank hosts err = %v, want ErrNoAllowedHosts", err)
-	}
-	if disabledMW, err := ForceHTTPSFromTrusted(false, trusted); err != nil || disabledMW == nil {
-		t.Fatalf("disabled ForceHTTPSFromTrusted nonNil=%t err=%v", disabledMW != nil, err)
 	}
 
 	// Case-insensitive ForceHTTPSFromTrusted.
-	httpsFactory, err := ForceHTTPSFromTrusted(true, trusted, "example.com")
+	httpsFactory, err := ForceHTTPSFromTrusted(trusted, "example.com")
 	if err != nil {
 		t.Fatalf("ForceHTTPSFromTrusted failed: %v", err)
 	}
@@ -193,7 +190,7 @@ func TestRedirect_CaseInsensitiveMapCloneAndProxyComposition(t *testing.T) {
 
 	// HostsFromTrusted clones caller map and matches case-insensitively while preserving https after proxy middleware.
 	hostMap := map[string]string{"WWW.Example.com": "example.com"}
-	hostsFactory, err := HostsFromTrusted(true, trusted, hostMap)
+	hostsFactory, err := HostsFromTrusted(trusted, hostMap)
 	if err != nil {
 		t.Fatalf("HostsFromTrusted failed: %v", err)
 	}
@@ -213,12 +210,8 @@ func TestRedirect_CaseInsensitiveMapCloneAndProxyComposition(t *testing.T) {
 }
 
 func TestHostsFromTrusted_Validation(t *testing.T) {
-	// Disabled returns pass-through and nil error even with empty map.
-	if mw, err := HostsFromTrusted(false, nil, nil); err != nil || mw == nil {
-		t.Fatalf("disabled HostsFromTrusted nonNil=%t err=%v", mw != nil, err)
-	}
-	// Empty map when enabled -> ErrNoAllowedHosts.
-	if _, err := HostsFromTrusted(true, nil, nil); !errors.Is(err, ErrNoAllowedHosts) {
+	// Empty map -> ErrNoAllowedHosts.
+	if _, err := HostsFromTrusted(nil, nil); !errors.Is(err, ErrNoAllowedHosts) {
 		t.Fatalf("empty map err = %v, want ErrNoAllowedHosts", err)
 	}
 	// Invalid destinations (scheme, path, whitespace, empty) -> ErrInvalidHost.
@@ -229,19 +222,19 @@ func TestHostsFromTrusted_Validation(t *testing.T) {
 		{"www.example.com": ""},
 		{"": "example.com"},
 	} {
-		if _, err := HostsFromTrusted(true, nil, bad); !errors.Is(err, ErrInvalidHost) {
+		if _, err := HostsFromTrusted(nil, bad); !errors.Is(err, ErrInvalidHost) {
 			t.Errorf("bad map %v err = %v, want ErrInvalidHost", bad, err)
 		}
 	}
 	// Self-redirect and multi-hop cycles -> ErrCycle.
-	if _, err := HostsFromTrusted(true, nil, map[string]string{"example.com": "EXAMPLE.COM"}); !errors.Is(err, ErrCycle) {
+	if _, err := HostsFromTrusted(nil, map[string]string{"example.com": "EXAMPLE.COM"}); !errors.Is(err, ErrCycle) {
 		t.Errorf("self-redirect err = %v, want ErrCycle", err)
 	}
-	if _, err := HostsFromTrusted(true, nil, map[string]string{"a.example.com": "b.example.com", "b.example.com": "a.example.com"}); !errors.Is(err, ErrCycle) {
+	if _, err := HostsFromTrusted(nil, map[string]string{"a.example.com": "b.example.com", "b.example.com": "a.example.com"}); !errors.Is(err, ErrCycle) {
 		t.Errorf("cycle err = %v, want ErrCycle", err)
 	}
 	// ForceHTTPSFromTrusted rejects invalid host with scheme/path.
-	if _, err := ForceHTTPSFromTrusted(true, nil, "https://example.com"); !errors.Is(err, ErrInvalidHost) {
+	if _, err := ForceHTTPSFromTrusted(nil, "https://example.com"); !errors.Is(err, ErrInvalidHost) {
 		t.Errorf("ForceHTTPS invalid host err = %v, want ErrInvalidHost", err)
 	}
 }

@@ -2,6 +2,7 @@ package httplogger
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"log/slog"
 	"net/http"
@@ -188,7 +189,7 @@ func TestRequestScopedLoggingAndLevels(t *testing.T) {
 			var buf bytes.Buffer
 			// Zero-value defaults (only BaseHandler set): logging enabled, query & headers omitted.
 			mw := Middleware(Options{
-				BaseHandler:          logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+				BaseHandler:          logfmt.NewHandler(logfmt.Options{Writer: &buf}),
 				WriteRequestIDHeader: true,
 			})
 
@@ -197,7 +198,7 @@ func TestRequestScopedLoggingAndLevels(t *testing.T) {
 				if slogctx.FromContext(r.Context()) == slog.Default() {
 					t.Error("expected request-scoped logger in context")
 				}
-				gotReqID = RequestIDFromContext(r.Context())
+				gotReqID, _ = RequestIDFromContext(r.Context())
 				w.WriteHeader(tt.statusCode)
 				_, _ = w.Write([]byte(tt.body))
 			}))
@@ -241,7 +242,7 @@ func TestRequestScopedLoggingAndLevels(t *testing.T) {
 func TestRequestScopedSkipAndDisableRequestLogging(t *testing.T) {
 	var buf bytes.Buffer
 	mw := Middleware(Options{
-		BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+		BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
 		Skip: func(r *http.Request) bool {
 			return r.URL.Path == "/ping"
 		},
@@ -249,7 +250,7 @@ func TestRequestScopedSkipAndDisableRequestLogging(t *testing.T) {
 
 	var reqID string
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reqID = RequestIDFromContext(r.Context())
+		reqID, _ = RequestIDFromContext(r.Context())
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -263,11 +264,11 @@ func TestRequestScopedSkipAndDisableRequestLogging(t *testing.T) {
 
 	// DisableRequestLogging suppresses logs for all paths.
 	mwDisabled := Middleware(Options{
-		BaseHandler:           logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+		BaseHandler:           logfmt.NewHandler(logfmt.Options{Writer: &buf}),
 		DisableRequestLogging: true,
 	})
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reqID = RequestIDFromContext(r.Context())
+		reqID, _ = RequestIDFromContext(r.Context())
 		w.WriteHeader(http.StatusOK)
 	})
 	mwDisabled(inner).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/orders", nil))
@@ -279,7 +280,7 @@ func TestRequestScopedSkipAndDisableRequestLogging(t *testing.T) {
 func TestRequestScopedIncludeQueryAndSanitizeRequestID(t *testing.T) {
 	var buf bytes.Buffer
 	mw := Middleware(Options{
-		BaseHandler:  logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+		BaseHandler:  logfmt.NewHandler(logfmt.Options{Writer: &buf}),
 		IncludeQuery: true,
 	})
 
@@ -330,7 +331,7 @@ func TestRequestScopedTraceCorrelationWithLogfmt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var buf bytes.Buffer
 			mw := Middleware(Options{
-				BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+				BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
 				AddTrace:    addTrace,
 			})
 
@@ -362,7 +363,7 @@ func TestRequestScopedTraceCorrelationWithLogfmt(t *testing.T) {
 func TestResponseRecorder1xxDuplicateAndUnwrap(t *testing.T) {
 	var buf bytes.Buffer
 	mw := Middleware(Options{
-		BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+		BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
 	})
 
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -390,7 +391,7 @@ func TestResponseRecorder1xxDuplicateAndUnwrap(t *testing.T) {
 func TestRequestScopedConcurrent(t *testing.T) {
 	var buf bytes.Buffer
 	mw := Middleware(Options{
-		BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+		BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
 	})
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -491,7 +492,7 @@ func TestRequestScopedTrustedProxiesFailClosedAndProxyComposition(t *testing.T) 
 	t.Run("Empty TrustedProxies fails closed", func(t *testing.T) {
 		var buf bytes.Buffer
 		mw := Middleware(Options{
-			BaseHandler: logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+			BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
 		})
 		handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
@@ -527,7 +528,7 @@ func TestRequestScopedTrustedProxiesFailClosedAndProxyComposition(t *testing.T) 
 	t.Run("Trusted proxy forwarding headers resist leftmost spoofing and compose after proxy middleware", func(t *testing.T) {
 		var buf bytes.Buffer
 		logMW := Middleware(Options{
-			BaseHandler:    logfmt.NewHandler(&logfmt.Options{Writer: &buf}),
+			BaseHandler:    logfmt.NewHandler(logfmt.Options{Writer: &buf}),
 			TrustedProxies: trusted,
 		})
 		handler := proxy.ForwardedHeadersFromTrusted(trusted, 1)(logMW(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -557,4 +558,22 @@ func TestRequestScopedTrustedProxiesFailClosedAndProxyComposition(t *testing.T) 
 			t.Errorf("spoofed leftmost IP leaked into logs: %q", out)
 		}
 	})
+}
+
+func TestRequestIDFromContextMissing(t *testing.T) {
+	if id, ok := RequestIDFromContext(context.Background()); ok || id != "" {
+		t.Errorf("RequestIDFromContext(empty) = (%q, %v), want (\"\", false)", id, ok)
+	}
+	//nolint:staticcheck // nil context is the case under test.
+	if id, ok := RequestIDFromContext(nil); ok || id != "" {
+		t.Errorf("RequestIDFromContext(nil) = (%q, %v), want (\"\", false)", id, ok)
+	}
+
+	var gotOK bool
+	Middleware(Options{BaseHandler: slog.DiscardHandler})(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, gotOK = RequestIDFromContext(r.Context())
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	if !gotOK {
+		t.Error("RequestIDFromContext inside Middleware must report true")
+	}
 }

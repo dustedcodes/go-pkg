@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dustedcodes/go-pkg/http/middleware/chain"
+
 	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
 	"github.com/dustedcodes/go-pkg/logging/slogctx"
 	"go.opentelemetry.io/otel/trace"
@@ -87,15 +89,13 @@ func DefaultOptions() Options {
 }
 
 // RequestIDFromContext returns the sanitized or generated request ID attached to ctx
-// by Middleware, or "" if none is present.
-func RequestIDFromContext(ctx context.Context) string {
+// by Middleware. The boolean is false (and the ID "") if none is present.
+func RequestIDFromContext(ctx context.Context) (string, bool) {
 	if ctx == nil {
-		return ""
+		return "", false
 	}
-	if id, ok := ctx.Value(requestIDContextKey{}).(string); ok {
-		return id
-	}
-	return ""
+	id, ok := ctx.Value(requestIDContextKey{}).(string)
+	return id, ok && id != ""
 }
 
 // responseRecorder wraps an http.ResponseWriter to capture the status code and
@@ -213,7 +213,7 @@ func buildExcludeMap(excludeHeaders []string) map[string]struct{} {
 // Middleware returns an HTTP middleware that creates a request-scoped slog.Logger
 // (with request.id), stores it and the request ID in the request context, and logs
 // completed HTTP requests with status code, response size, and duration unless disabled.
-func Middleware(opts Options) func(http.Handler) http.Handler {
+func Middleware(opts Options) chain.Middleware {
 	includeMap := buildHeaderSet(opts.IncludeHeaders)
 	excludeMap := buildExcludeMap(opts.ExcludeHeaders)
 	trustedProxies := slices.Clone(opts.TrustedProxies)
@@ -358,8 +358,7 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 	// Log according to OpenTelemetry HTTP Server Semantic Conventions:
 	// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server
 
-	peerAddr := proxy.PeerAddr(r)
-	trustForwardHeaders := opts.trustAllProxies || proxy.IsTrustedPeer(peerAddr, opts.trustedProxies)
+	trustForwardHeaders := opts.trustAllProxies || proxy.IsTrustedRequest(r, opts.trustedProxies)
 
 	// Handle Forwarded header (RFC 7239) when forwarding headers are trusted.
 	var forwarded []ForwardedElement
@@ -422,10 +421,11 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 
 	if clientAddress == "" {
 		if trustForwardHeaders {
-			clientAddress, clientPort = firstHostPort(
-				proxy.ClientIPFromXFF(r.Header.Values("X-Forwarded-For"), opts.trustedProxies),
-				r.RemoteAddr,
-			)
+			var xffClient string
+			if addr := proxy.ClientIPFromXFF(r.Header.Values("X-Forwarded-For"), opts.trustedProxies); addr.IsValid() {
+				xffClient = addr.String()
+			}
+			clientAddress, clientPort = firstHostPort(xffClient, r.RemoteAddr)
 		} else {
 			clientAddress, clientPort = splitHostPort(r.RemoteAddr)
 		}
@@ -474,11 +474,10 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 		requestAttrs = append(requestAttrs, slog.String("url.query", urlQuery))
 	}
 
-	peer, peerPort := splitHostPort(peerAddr)
-	if peer != "" {
-		requestAttrs = append(requestAttrs, slog.String("network.peer.address", peer))
-		if peerPort != -1 {
-			requestAttrs = append(requestAttrs, slog.Int("network.peer.port", peerPort))
+	if peer := proxy.PeerAddr(r); peer.Addr().IsValid() {
+		requestAttrs = append(requestAttrs, slog.String("network.peer.address", peer.Addr().String()))
+		if peer.Port() != 0 {
+			requestAttrs = append(requestAttrs, slog.Int("network.peer.port", int(peer.Port())))
 		}
 	}
 

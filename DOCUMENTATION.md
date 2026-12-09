@@ -307,6 +307,7 @@ w.Write(body)
 **How it works:** Same struct + fluent builder approach as `atom`. Dates use `TimeFormat` (RFC 1123Z) **in the location of the `time.Time` you pass**, so call `.UTC()` if you want UTC output.
 
 **Key types:** `Feed`, `Channel`, `Item`, `Image`, `GUID`, `Enclosure`, `Category`, `XMLOptions`.
+**Constructors:** `NewFeed`, `NewChannel`, `NewImage`, `NewItem(title, description)`. RSS 2.0 requires an item to have a title or a description; pass `""` for the one you don't need.
 **Constants:** `ContentType` (`application/rss+xml; charset=utf-8`), `TimeFormat`.
 **Sentinels:** `ErrEncode` (returned by `ToXML` if XML encoding fails).
 
@@ -502,7 +503,12 @@ digest, err := webfile.SHA256(file) // e.g. use as content-addressed storage key
 
 ## http/middleware
 
-Every middleware in this tree uses the standard `func(http.Handler) http.Handler` shape and works with `net/http`, `http.ServeMux` and any router that accepts standard middleware.
+Every middleware in this tree uses the standard `func(http.Handler) http.Handler` shape, which `chain.Middleware` names, and works with `net/http`, `http.ServeMux` and any router that accepts standard middleware. Two conventions apply throughout:
+
+- **Middleware without configuration is the middleware itself** (`healthz.LivenessProbe`, `redirect.TrailingSlash`): pass it directly to `chain.Compose`.
+- **Configurable middleware is built by a constructor that returns `chain.Middleware`** (`headers.Security(...)`, `proxy.ForwardedHeadersFromTrusted(...)`, …). Constructors that validate configuration return `(chain.Middleware, error)`.
+- **Options structs are passed by value**, and their zero value means safe defaults.
+- To switch a middleware off (e.g. in development), leave it out of the chain. `chain.Compose` skips `nil` entries, so a conditionally-built `var mw chain.Middleware` can be passed as is.
 
 ### `http/middleware/chain`
 
@@ -633,13 +639,13 @@ root := firewall.AllowHosts([]string{"example.com", "www.example.com"}, nil)(mux
 
 **How it works:** Headers are set **before** calling the next handler, so individual routes can still override or remove them.
 
-- `Security(hstsMaxAge int)` sets the safe baseline: `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and `Referrer-Policy: strict-origin-when-cross-origin`. It also sets `Strict-Transport-Security: max-age=N`, but only if `hstsMaxAge > 0`, and without `includeSubDomains`.
+- `Security(hstsMaxAge time.Duration)` sets the safe baseline: `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and `Referrer-Policy: strict-origin-when-cross-origin`. It also sets `Strict-Transport-Security: max-age=N` (the duration truncated to whole seconds), but only if `hstsMaxAge` is at least one second, and without `includeSubDomains`.
 - `SecurityWithOptions(SecurityOptions)` gives full control. `nosniff` is always set; every other header is set only if its field is non-empty.
 - `DefaultSecurityOptions()` returns the same baseline as `Security(0)`, ready for you to extend.
 
 `SecurityOptions` fields: `HSTSMaxAge`, `HSTSIncludeSubDomains`, `HSTSPreload`, `FrameOptions`, `ReferrerPolicy`, `ContentSecurityPolicy`, `ContentSecurityPolicyReportOnly`, `PermissionsPolicy`, `CrossOriginOpenerPolicy`, `CrossOriginResourcePolicy`.
 
-The package also exports constants for every standard value: `HSTSFiveMinutes`/`HSTSOneDay`/`HSTSOneWeek`/`HSTSOneYear`/`HSTSTwoYears` (in seconds), `FrameOptions*`, `ReferrerPolicy*`, `COOP*`, `CORP*`.
+The package also exports constants for every standard value: `HSTSFiveMinutes`/`HSTSOneDay`/`HSTSOneWeek`/`HSTSOneYear`/`HSTSTwoYears` (`time.Duration` values; any other duration such as `90 * 24 * time.Hour` works too), `FrameOptions*`, `ReferrerPolicy*`, `COOP*`, `CORP*`.
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/middleware/headers"
@@ -713,9 +719,10 @@ handler := chain.Compose(
 | `ForwardedHeadersFromTrusted(trusted, proxyCount)` | Middleware: fills `r.URL.Scheme`/`r.URL.Host` and applies `X-Forwarded-Proto`/`X-Forwarded-For` |
 | `IsHTTPS(r, trusted) bool` | TLS, or the **last** `X-Forwarded-Proto` token is `https` from a trusted peer |
 | `IsTrustedRequest(r, trusted) bool` | Original peer is trusted (`false` for nil `r` or an empty list) |
-| `IsTrustedPeer(remoteAddr, trusted) bool` | Same check for a raw address string |
-| `PeerAddr(r)`, `PeerAddrFromContext(ctx)` | The original TCP peer before any rewrite |
-| `ClientIPFromXFF(values, trusted) string` | The right-to-left XFF algorithm on its own |
+| `IsTrustedPeer(remoteAddr, trusted) bool` | Same check for a raw address string (bare IP, `ip:port` or `[ipv6]:port`) |
+| `PeerAddr(r) netip.AddrPort` | The original TCP peer before any rewrite. Port `0` means `RemoteAddr` had none; `.Addr().IsValid()` is `false` for nil `r` or a non-IP `RemoteAddr` (e.g. a Unix socket) |
+| `PeerAddrFromContext(ctx) (netip.AddrPort, bool)` | The original peer stored by the middleware; `false` if no rewrite happened |
+| `ClientIPFromXFF(values, trusted) netip.Addr` | The right-to-left XFF algorithm on its own. Returns an invalid `netip.Addr` if there are no entries or the selected entry isn't an IP |
 
 Sentinel: `ErrInvalidPrefix`, returned by `ParseTrustedProxies` for an empty or invalid entry. The error gives the entry's index but never its raw value.
 
@@ -773,8 +780,8 @@ rec := recoverer.HandlePanics(func(w http.ResponseWriter, r *http.Request, v any
 
 | Function | Behaviour |
 |---|---|
-| `ForceHTTPSFromTrusted(enable, trusted, hosts...)` | Redirects HTTP → HTTPS for the listed hosts (case-insensitive) |
-| `HostsFromTrusted(enable, trusted, map[string]string)` | Redirects source host → canonical host, e.g. `www.example.com` → `example.com` |
+| `ForceHTTPSFromTrusted(trusted, hosts...) (chain.Middleware, error)` | Redirects HTTP → HTTPS for the listed hosts (case-insensitive) |
+| `HostsFromTrusted(trusted, map[string]string) (chain.Middleware, error)` | Redirects source host → canonical host, e.g. `www.example.com` → `example.com` |
 | `TrailingSlash` | `/about/` → `/about` (relative redirect) |
 
 **How it works**
@@ -783,20 +790,24 @@ rec := recoverer.HandlePanics(func(w http.ResponseWriter, r *http.Request, v any
 - The status code is `301`/`308`: `GET` and `HEAD` get a permanent redirect, and other methods get `308` so the method and body are kept.
 - HTTPS detection goes through `proxy.IsHTTPS`, so `X-Forwarded-Proto` only counts when it comes from a trusted proxy.
 - `TrailingSlash` issues a **relative** redirect and collapses leading `//`, so `//evil.com/` can't become a protocol-relative open redirect.
-- Configuration is checked at startup. You get `ErrNoAllowedHosts` (enabled but no hosts), `ErrInvalidHost` (host contains a scheme, path, whitespace, …) or `ErrCycle` (`a → b → a` or `a → a`). The host map is cloned.
+- Configuration is checked at startup. You get `ErrNoAllowedHosts` (no hosts), `ErrInvalidHost` (host contains a scheme, path, whitespace, …) or `ErrCycle` (`a → b → a` or `a → a`). The host map is cloned.
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/middleware/redirect"
 
-forceHTTPS, err := redirect.ForceHTTPSFromTrusted(isProd, trusted, "example.com", "www.example.com")
-if err != nil {
-	log.Fatal(err)
-}
-canonical, err := redirect.HostsFromTrusted(isProd, trusted, map[string]string{
-	"www.example.com": "example.com",
-})
-if err != nil {
-	log.Fatal(err)
+var forceHTTPS, canonical chain.Middleware // nil (skipped by Compose) outside production
+if isProd {
+	var err error
+	forceHTTPS, err = redirect.ForceHTTPSFromTrusted(trusted, "example.com", "www.example.com")
+	if err != nil {
+		log.Fatal(err)
+	}
+	canonical, err = redirect.HostsFromTrusted(trusted, map[string]string{
+		"www.example.com": "example.com",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
 }
 
 handler := chain.Compose(forceHTTPS, canonical, redirect.TrailingSlash)(mux)
@@ -804,7 +815,7 @@ handler := chain.Compose(forceHTTPS, canonical, redirect.TrailingSlash)(mux)
 
 **Be aware**
 
-- With `enable == false` you get a pass-through middleware and a `nil` error, even with no hosts. This makes it easy to switch off in development.
+- There is no on/off flag. To disable the redirects in development, don't construct them; `chain.Compose` skips the resulting `nil` middleware.
 - `ForceHTTPSFromTrusted` only redirects hosts you listed. Requests for other hosts pass through unchanged, so pair it with `firewall.AllowHosts` if you want to reject them.
 - Without a correct trusted-proxy list, a service behind a TLS-terminating proxy will see every request as HTTP and **redirect forever**.
 
@@ -829,7 +840,7 @@ handler := chain.Compose(forceHTTPS, canonical, redirect.TrailingSlash)(mux)
 ```go
 import "github.com/dustedcodes/go-pkg/logging/handler/logfmt"
 
-logger := logfmt.NewLogger(&logfmt.Options{
+logger := logfmt.NewLogger(logfmt.Options{
 	Level:          logfmt.ParseLevelOrDefault(os.Getenv("LOG_LEVEL"), slog.LevelInfo),
 	ServiceName:    "orders-api",
 	ServiceVersion: version,
@@ -845,7 +856,7 @@ slog.InfoContext(ctx, "order placed", "order.id", id)
 
 - Always use the `...Context(ctx, ...)` logging methods (or `slogctx`) and pass the request context. Without the context, there's no trace correlation.
 - Leave `Color` off in production; collectors expect plain logfmt.
-- `NewHandler(nil)` is valid and gives the production defaults.
+- `Options` is passed by value; `NewHandler(logfmt.Options{})` gives the production defaults.
 
 ---
 
@@ -855,7 +866,7 @@ slog.InfoContext(ctx, "order placed", "order.id", id)
 
 **How it works**
 
-1. **Request ID:** It reads `X-Request-ID` and keeps it only if it's printable, whitespace-free ASCII of at most 128 characters; otherwise it generates a UUID. The ID is stored in the context (`RequestIDFromContext`) and optionally echoed back (`WriteRequestIDHeader`).
+1. **Request ID:** It reads `X-Request-ID` and keeps it only if it's printable, whitespace-free ASCII of at most 128 characters; otherwise it generates a UUID. The ID is stored in the context (`RequestIDFromContext(ctx) (string, bool)`) and optionally echoed back (`WriteRequestIDHeader`).
 2. **Request logger:** It creates a logger from `BaseHandler` (or the default handler) with `request.id` attached, and stores it in the context, readable via `slogctx`.
 3. **Completed-request log:** When the handler returns, it logs `"HTTP request completed"` with `http.request.method`, `url.path`, `url.scheme`, `server.address`/`port`, `client.address`/`port`, `network.peer.*`, `network.protocol.*`, `user_agent.original`, `http.request.body.size`, `http.response.status_code`, `http.response.body.size` and `http.server.request.duration`. The level is `ERROR` for 5xx, `WARN` for 4xx and `INFO` otherwise.
 4. **Client address:** Taken from RFC 7239 `Forwarded` / `X-Forwarded-*` headers only when the peer is in `TrustedProxies`, reading right to left. The `Forwarded` parser is strict: a header with malformed quoting is ignored entirely.
@@ -883,7 +894,7 @@ import (
 )
 
 opts := httplogger.DefaultOptions()
-opts.BaseHandler = logfmt.NewHandler(&logfmt.Options{ServiceName: "orders-api"})
+opts.BaseHandler = logfmt.NewHandler(logfmt.Options{ServiceName: "orders-api"})
 opts.TrustedProxies = trusted
 opts.IncludeHeaders = []string{"X-Tenant-ID"}
 opts.WriteRequestIDHeader = true
@@ -891,8 +902,9 @@ opts.Skip = func(r *http.Request) bool { return r.URL.Path == "/ping" }
 
 handler := httplogger.Middleware(opts)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	slogctx.Info(r.Context(), "loading order") // carries request.id automatically
-	id := httplogger.RequestIDFromContext(r.Context())
-	_ = id
+	if id, ok := httplogger.RequestIDFromContext(r.Context()); ok {
+		w.Header().Set("X-Debug-Request-ID", id)
+	}
 }))
 ```
 
@@ -1021,21 +1033,23 @@ if !compare.NonEmptyStrings(r.Header.Get("X-API-Key"), expectedKey) {
 
   Because the parameters live inside the hash, you can raise costs later without invalidating existing hashes.
 - **Verification:** Parses the stored string, re-derives the hash with *its* parameters and compares in constant time. The parameters read from a stored hash are bounds-checked (Argon2 memory 1 MiB–1 GiB, time/threads 1–64, key length 16–256; PBKDF2 iterations at most 10 million), so a tampered row in your database can't make the server allocate gigabytes or spin for minutes.
-- **`needsUpgrade`:** `Verify` returns `(ok, needsUpgrade)`. `needsUpgrade` is `true` if the password was correct but the stored hash uses different parameters or an older algorithm (e.g. legacy PBKDF2). That's your cue to re-hash.
-- **Policy:** `Policy(checks...)` combines `CheckFunc` rules. Lengths are counted in **runes**, not bytes.
+- **Result:** `Verify` returns `(needsUpgrade bool, err error)`, following the `bcrypt.CompareHashAndPassword` idiom: a `nil` error means the password matched, anything else is a failed login. The error tells you why: `ErrMismatch` (wrong password), `ErrInvalidHash` (stored hash is malformed or uses an unsupported/out-of-bounds strategy), `ErrEmptyPassword`, `ErrHash` (key derivation failed, e.g. PBKDF2 in FIPS mode) or `ErrUninitialized` (nil `*Verifier`). Errors never contain the password or the stored hash.
+- **`needsUpgrade`:** `true` only when the password matched but the stored hash uses different parameters or an older algorithm (e.g. legacy PBKDF2). That's your cue to re-hash.
+- **Policy:** A `CheckFunc` is `func(password string) error`, returning `nil` when the rule is satisfied. `Policy(checks...)` runs every check and returns `nil` or all violations joined with `errors.Join`. Each built-in violation wraps a sentinel (`ErrTooShort`, `ErrTooLong`, `ErrTooFewUppercase`, `ErrTooFewLowercase`, `ErrTooFewDigits`, `ErrTooFewSpecialChars`) for `errors.Is`, and its `Error()` text is a message fit to show the user. `Violations(err)` splits the result back into the individual violations. Lengths are counted in **runes**, not bytes.
 
 **API**
 
 | | |
 |---|---|
-| `Hash(pw) (string, error)`, `Verify(pw, hash) (ok, needsUpgrade bool)` | Package-level defaults |
+| `Hash(pw) (string, error)`, `Verify(pw, hash) (needsUpgrade bool, err error)` | Package-level defaults |
 | `NewHasher()`, `NewHasherWithParams(Argon2Params)` → `(*Hasher).Hash` | Custom cost |
 | `NewVerifier()`, `NewVerifierWithParams(Argon2Params)` → `(*Verifier).Verify` | `needsUpgrade` measured against those params |
 | `DefaultArgon2Params()`, `Argon2Params.Validate()`, `.String()` | Parameter helpers |
 | `DefaultPolicy()` | 8+ runes, at least one upper, lower, digit and special character |
-| `Policy(...)`, `MinLengthCheck`, `MaxLengthCheck`, `UppercaseCheck`, `LowercaseCheck`, `DigitCheck`, `SpecialCharCheck` | Building blocks |
+| `Policy(...) PolicyFunc`, `MinLengthCheck`, `MaxLengthCheck`, `UppercaseCheck`, `LowercaseCheck`, `DigitCheck`, `SpecialCharCheck` (each a `CheckFunc`) | Building blocks; any `func(string) error` is a valid custom check |
+| `Violations(err) []error` | The individual violations inside a policy error |
 
-Sentinels: `ErrEmptyPassword`, `ErrUninitialized`, `ErrInvalidParams` (from `Argon2Params.Validate`, `NewHasherWithParams` and `NewVerifierWithParams`), `ErrHash` (generating the salt failed).
+Sentinels: `ErrEmptyPassword`, `ErrUninitialized`, `ErrInvalidParams` (from `Argon2Params.Validate`, `NewHasherWithParams` and `NewVerifierWithParams`), `ErrHash` (generating the salt or deriving the key failed), `ErrMismatch` and `ErrInvalidHash` (from `Verify`), and the policy sentinels listed above.
 
 ```go
 import "github.com/dustedcodes/go-pkg/security/passwd"
@@ -1045,15 +1059,21 @@ policy := passwd.Policy(
 	passwd.MinLengthCheck(12),
 	passwd.MaxLengthCheck(128), // bounds hashing cost on public endpoints
 )
-if ok, violations := policy(pw); !ok {
-	return fmt.Errorf("weak password: %s", strings.Join(violations, "; "))
+if err := policy(pw); err != nil {
+	for _, v := range passwd.Violations(err) {
+		form.AddError("password", v.Error()) // user-facing message
+	}
+	return err
 }
 hash, err := passwd.Hash(pw)
 
 // Login
-ok, needsUpgrade := passwd.Verify(pw, user.PasswordHash)
-if !ok {
-	return ErrInvalidCredentials
+needsUpgrade, err := passwd.Verify(pw, user.PasswordHash)
+if err != nil {
+	if errors.Is(err, passwd.ErrInvalidHash) {
+		slog.ErrorContext(ctx, "corrupt password hash", "user.id", user.ID)
+	}
+	return ErrInvalidCredentials // same response for every failure
 }
 if needsUpgrade {
 	if newHash, err := passwd.Hash(pw); err == nil {
@@ -1067,6 +1087,7 @@ if needsUpgrade {
 - **Each hash costs 64 MiB of RAM and noticeable CPU time.** Rate-limit login and registration endpoints, and set container memory limits with concurrent logins in mind.
 - Always add `MaxLengthCheck` on public endpoints. `DefaultPolicy()` doesn't include one.
 - `Hash("")` returns `ErrEmptyPassword`, and `Verify` always rejects empty passwords.
+- **Treat every non-nil `Verify` error as a failed login** and return the same response for all of them. Distinguishing `ErrMismatch` from `ErrInvalidHash` is for your logs, not for the user.
 - **Always handle `needsUpgrade`.** It's how legacy PBKDF2 hashes and old Argon2 parameters get migrated transparently, without forcing password resets.
 - If you use `NewHasherWithParams`, verify with `NewVerifierWithParams` using the same params. Otherwise `needsUpgrade` will flag every hash.
 
@@ -1121,7 +1142,7 @@ idx, err := rng.Int(len(choices))
 
 **Purpose:** Sign and verify messages with HMAC, e.g. webhook signatures, signed cookies or Encrypt-then-MAC.
 
-**How it works:** `New(hashFactory, key)` / `NewSHA256(key)` check the key (non-empty) and hash factory (non-nil) **once at startup** and clone the key. A `*Signer` is safe for concurrent use. Verification uses `hmac.Equal` (constant time). On a nil or zero-value `Signer`, signing returns `ErrUninitialized` and verifying returns `false`; neither panics.
+**How it works:** `New(hashFactory, key)` / `NewSHA256(key)` (`HashFactory` is `func() hash.Hash`, so `sha256.New`, `sha512.New` etc. can be passed directly) check the key (non-empty) and hash factory (non-nil) **once at startup** and clone the key. A `*Signer` is safe for concurrent use. Verification uses `hmac.Equal` (constant time). On a nil or zero-value `Signer`, signing returns `ErrUninitialized` and verifying returns `false`; neither panics.
 
 | | |
 |---|---|
@@ -1311,7 +1332,7 @@ func run() error {
 	}
 	hosts := env.Strings("PUBLIC_HOSTS", ",", []string{"localhost"})
 
-	logHandler := logfmt.NewHandler(&logfmt.Options{
+	logHandler := logfmt.NewHandler(logfmt.Options{
 		Level:       logfmt.ParseLevelOrDefault(os.Getenv("LOG_LEVEL"), slog.LevelInfo),
 		ServiceName: "my-service",
 		Color:       !isProd,
@@ -1329,9 +1350,11 @@ func run() error {
 		return err
 	}
 
-	forceHTTPS, err := redirect.ForceHTTPSFromTrusted(isProd, trusted, hosts...)
-	if err != nil {
-		return err
+	var forceHTTPS chain.Middleware // nil outside production; Compose skips it
+	if isProd {
+		if forceHTTPS, err = redirect.ForceHTTPSFromTrusted(trusted, hosts...); err != nil {
+			return err
+		}
 	}
 
 	logOpts := httplogger.DefaultOptions()
@@ -1374,7 +1397,7 @@ func run() error {
 - [ ] HSTS starts short and is increased gradually; `includeSubDomains` only once every subdomain serves HTTPS.
 - [ ] `assets.Options.DevMode` and `htmlview.Options.HotReload` are `false`.
 - [ ] Login and registration endpoints are rate-limited (Argon2id costs 64 MiB per hash) and use `passwd.MaxLengthCheck`.
-- [ ] `needsUpgrade` from `passwd.Verify` is acted on.
+- [ ] Only a `nil` error from `passwd.Verify` counts as a successful login, and `needsUpgrade` is acted on.
 - [ ] Token, encryption and HMAC keys come from a secret store, are 32 bytes from `rng.Bytes`, and you have a rotation plan (token key IDs).
 - [ ] `httplogger` `IncludeQuery` / `IncludeHeaders` don't expose secrets or personal data.
 - [ ] `logfmt` `Color` is off in production.

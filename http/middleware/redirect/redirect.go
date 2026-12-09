@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dustedcodes/go-pkg/http/middleware/chain"
+
 	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
 )
 
@@ -18,8 +20,8 @@ const (
 )
 
 var (
-	// ErrNoAllowedHosts is returned when an enabled redirect middleware has no usable hosts.
-	ErrNoAllowedHosts = errors.New("redirect: at least one non-empty host is required when enabled")
+	// ErrNoAllowedHosts is returned when a redirect middleware has no usable hosts.
+	ErrNoAllowedHosts = errors.New("redirect: at least one non-empty host is required")
 	// ErrInvalidHost is returned when a configured host or redirect destination is invalid.
 	ErrInvalidHost = errors.New("redirect: invalid host")
 	// ErrCycle is returned when a host redirect map contains a self-redirect or cycle.
@@ -85,20 +87,17 @@ func safeFullURL(
 // (case-insensitive), honoring X-Forwarded-Proto ONLY when the immediate peer is within
 // trustedProxies.
 //
-// When enable is false, a pass-through middleware and nil error are returned (even if hosts is empty).
-// When enable is true, ErrNoAllowedHosts is returned if no non-empty host remains after trimming,
-// and ErrInvalidHost is returned if any host contains a scheme, path, whitespace, or invalid character.
+// ErrNoAllowedHosts is returned if no non-empty host remains after trimming, and
+// ErrInvalidHost is returned if any host contains a scheme, path, whitespace, or invalid
+// character. To disable the redirect (e.g. in local development), leave the middleware
+// out of the chain instead of constructing it.
 //
 // This middleware composes safely with proxy.ForwardedHeadersFromTrusted in either order
 // by delegating peer-trust and HTTPS detection to proxy.IsHTTPS.
 func ForceHTTPSFromTrusted(
-	enable bool,
 	trustedProxies []netip.Prefix,
 	hosts ...string,
-) (func(http.Handler) http.Handler, error) {
-	if !enable {
-		return func(next http.Handler) http.Handler { return next }, nil
-	}
+) (chain.Middleware, error) {
 	trusted := slices.Clone(trustedProxies)
 	allowHosts := make(map[string]string, len(hosts))
 	for _, h := range hosts {
@@ -161,21 +160,17 @@ func TrailingSlash(next http.Handler) http.Handler {
 // destination hosts (case-insensitive, e.g. "www.example.com" -> "example.com"), honoring
 // X-Forwarded-Proto ONLY when the immediate peer is within trustedProxies.
 //
-// When enable is false, a pass-through middleware and nil error are returned.
-// When enable is true, returns ErrNoAllowedHosts if hosts is empty, ErrInvalidHost if any source
-// or destination host is invalid (empty, contains a scheme, path, or whitespace), or ErrCycle if
-// hosts contains a self-redirect or multi-hop redirect cycle.
+// Returns ErrNoAllowedHosts if hosts is empty, ErrInvalidHost if any source or destination
+// host is invalid (empty, contains a scheme, path, or whitespace), or ErrCycle if hosts
+// contains a self-redirect or multi-hop redirect cycle. To disable the redirect, leave the
+// middleware out of the chain instead of constructing it.
 //
 // The hosts map is cloned on construction so subsequent caller mutations cannot race.
 // This middleware composes safely with proxy.ForwardedHeadersFromTrusted in either order.
 func HostsFromTrusted(
-	enable bool,
 	trustedProxies []netip.Prefix,
 	hosts map[string]string,
-) (func(http.Handler) http.Handler, error) {
-	if !enable {
-		return func(next http.Handler) http.Handler { return next }, nil
-	}
+) (chain.Middleware, error) {
 	if len(hosts) == 0 {
 		return nil, ErrNoAllowedHosts
 	}

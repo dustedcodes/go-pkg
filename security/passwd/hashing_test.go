@@ -100,12 +100,16 @@ func Test_DefaultArgon2id_RoundTrip(t *testing.T) {
 		t.Fatalf("expected argon2id default strategy, got %q", stored)
 	}
 
-	ok, needsUpgrade := verifier.Verify("CorrectHorseBatteryStaple!99", stored)
-	areEqual(t, true, ok)
+	needsUpgrade, err := verifier.Verify("CorrectHorseBatteryStaple!99", stored)
+	if err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
 	areEqual(t, false, needsUpgrade)
 
-	ok, needsUpgrade = verifier.Verify("wrong-password", stored)
-	areEqual(t, false, ok)
+	needsUpgrade, err = verifier.Verify("wrong-password", stored)
+	if !errors.Is(err, ErrMismatch) {
+		t.Errorf("Verify wrong password err = %v, want ErrMismatch", err)
+	}
 	areEqual(t, false, needsUpgrade)
 }
 
@@ -125,10 +129,7 @@ func Test_ComputePasswordHash_WithPBKDF2_ReturnsCorrectHash(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	hasher := newHasher(
-		generateSaltMock,
-		func(string) (hashFunc, error) { return computeHash, nil },
-		strategy)
+	hasher := newHasher(generateSaltMock, computeHash, strategy)
 	actual, err := hasher.Hash("Just4Now!2019")
 	if err != nil {
 		t.Fatalf("Hash failed: %v", err)
@@ -153,10 +154,7 @@ func Test_ComputePasswordHash_WithPBKDF2and5Iterations_ReturnsCorrectHash(t *tes
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	hasher := newHasher(
-		generateSaltMock,
-		func(string) (hashFunc, error) { return computeHash, nil },
-		strategy)
+	hasher := newHasher(generateSaltMock, computeHash, strategy)
 	actual, err := hasher.Hash("Just4Now!2019")
 	if err != nil {
 		t.Fatalf("Hash failed: %v", err)
@@ -180,10 +178,7 @@ func Test_ComputePasswordHash_WithPBKDF2andSmallHashLengthAndLowIterations_Retur
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	hasher := newHasher(
-		generateSaltMock,
-		func(string) (hashFunc, error) { return computeHash, nil },
-		strategy)
+	hasher := newHasher(generateSaltMock, computeHash, strategy)
 	actual, err := hasher.Hash("Just4Now!2019")
 	if err != nil {
 		t.Fatalf("Hash failed: %v", err)
@@ -197,9 +192,10 @@ func Test_ValidatePassword_WithLegacyPBKDF2_ValidatesAndRequestsUpgrade(t *testi
 	pwdHash := "pbkdf2/hmacsha256/12/G8.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.jLyCcDQoSCRAZGQ6epILRXydRYeg6kT+6GsGTuJQe9+iqkxl9cnLrMPtBig4ZuwmEhjP/uye0s0YIw6sS/xcJg=="
 
 	verifier := NewVerifier()
-	actual, requiresUpgrade := verifier.Verify(password, pwdHash)
-
-	areEqual(t, true, actual)
+	requiresUpgrade, err := verifier.Verify(password, pwdHash)
+	if err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
 	areEqual(t, true, requiresUpgrade)
 }
 
@@ -208,9 +204,10 @@ func Test_ValidatePassword_WithWrongPassword_ReturnsFalse(t *testing.T) {
 	pwdHash := "pbkdf2/hmacsha256/1S/RS.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.jLyCcDQoSCRAZGQ6epILRXydRYeg6kT+6GsGTuJQe9+iqkxl9cnLrMPtBig4ZuwmEhjP/uye0s0YIw6sS/xcJg=="
 
 	verifier := NewVerifier()
-	actual, requiresUpgrade := verifier.Verify(password, pwdHash)
-
-	areEqual(t, false, actual)
+	requiresUpgrade, err := verifier.Verify(password, pwdHash)
+	if !errors.Is(err, ErrMismatch) {
+		t.Errorf("Verify err = %v, want ErrMismatch", err)
+	}
 	areEqual(t, false, requiresUpgrade)
 }
 
@@ -219,9 +216,10 @@ func Test_ValidatePassword_WithCorrectPasswordAndOutdatedHash_ReturnsTrueAndTrue
 	pwdHash := "pbkdf2/hmacsha256/A/9.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.4xR4SWrsQI+InQ=="
 
 	verifier := NewVerifier()
-	actual, requiresUpgrade := verifier.Verify(password, pwdHash)
-
-	areEqual(t, true, actual)
+	requiresUpgrade, err := verifier.Verify(password, pwdHash)
+	if err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
 	areEqual(t, true, requiresUpgrade)
 }
 
@@ -234,16 +232,18 @@ func Test_ZeroValueNilReceiverAndHashVerifyHelpers(t *testing.T) {
 		t.Fatalf("nil Hasher.Hash err = %v, want ErrUninitialized", err)
 	}
 	var nilVerifier *Verifier
-	if ok, up := nilVerifier.Verify("secret", "hash"); ok || up {
-		t.Fatal("nil Verifier.Verify must return (false, false)")
+	if up, err := nilVerifier.Verify("secret", "hash"); up || !errors.Is(err, ErrUninitialized) {
+		t.Fatalf("nil Verifier.Verify = (%v, %v), want (false, ErrUninitialized)", up, err)
 	}
 
 	h, err := Hash("CorrectHorseBatteryStaple!")
 	if err != nil {
 		t.Fatalf("Hash failed: %v", err)
 	}
-	ok, needsUpgrade := Verify("CorrectHorseBatteryStaple!", h)
-	areEqual(t, true, ok)
+	needsUpgrade, err := Verify("CorrectHorseBatteryStaple!", h)
+	if err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
 	areEqual(t, false, needsUpgrade)
 
 	// Zero-value Hasher and Verifier must work without panicking.
@@ -253,8 +253,10 @@ func Test_ZeroValueNilReceiverAndHashVerifyHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("zero Hasher.Hash failed: %v", err)
 	}
-	ok2, upgrade2 := zv.Verify("ZeroValuePass!1", h2)
-	areEqual(t, true, ok2)
+	upgrade2, err := zv.Verify("ZeroValuePass!1", h2)
+	if err != nil {
+		t.Fatalf("zero Verifier.Verify failed: %v", err)
+	}
 	areEqual(t, false, upgrade2)
 }
 
@@ -295,12 +297,16 @@ func Test_StrictBase64EmptySaltAndCustomArgon2Params(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fastHasher.Hash failed: %v", err)
 	}
-	ok, needsUpgrade := fastVerifier.Verify("CustomParams!1", stored)
-	areEqual(t, true, ok)
+	needsUpgrade, err := fastVerifier.Verify("CustomParams!1", stored)
+	if err != nil {
+		t.Fatalf("fastVerifier.Verify failed: %v", err)
+	}
 	areEqual(t, false, needsUpgrade)
 
 	// Default validator sees fastParams as outdated -> needsUpgrade=true.
-	okDef, upgradeDef := Verify("CustomParams!1", stored)
-	areEqual(t, true, okDef)
+	upgradeDef, err := Verify("CustomParams!1", stored)
+	if err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
 	areEqual(t, true, upgradeDef)
 }

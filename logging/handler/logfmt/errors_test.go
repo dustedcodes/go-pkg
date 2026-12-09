@@ -44,7 +44,7 @@ func TestHandleWrapsErrWrite(t *testing.T) {
 
 	for name, color := range map[string]bool{"plain": false, "color": true} {
 		t.Run(name, func(t *testing.T) {
-			h := NewHandler(&Options{Writer: failingWriter{}, Color: color})
+			h := NewHandler(Options{Writer: failingWriter{}, Color: color})
 			err := h.Handle(ctx, rec)
 			if !errors.Is(err, ErrWrite) {
 				t.Errorf("Handle() error = %v, want ErrWrite", err)

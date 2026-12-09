@@ -13,7 +13,7 @@ import (
 )
 
 // HashFactory creates a new hash.Hash.
-type HashFactory = func() hash.Hash
+type HashFactory func() hash.Hash
 
 var (
 	// ErrEmptyKey indicates that an HMAC signing key is empty.

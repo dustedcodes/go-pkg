@@ -61,10 +61,10 @@ func Test_ToXML_WithTwoItemsAndCategories(t *testing.T) {
 			AddCategory("red", "https://example.org/red").
 			AddCategory("blue", "https://example.org/blue").
 			AddItem(
-				NewItemWithTitle("article A").
+				NewItem("article A", "").
 					SetGUID("https://example.org/article-a", true).
 					SetDescription("bla blah")).AddItem(
-			NewItemWithTitle("article B").
+			NewItem("article B", "").
 				SetGUID("https://example.org/article-b", true).
 				SetDescription("yada yada")))
 

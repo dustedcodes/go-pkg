@@ -41,7 +41,7 @@ Utilities and middleware built on top of `net/http`:
 - `http/htmlview` — Buffered HTML template view rendering helpers with optional dev hot reload (`New` with `template.FuncMap` & error returns, `Render`, `WriteView`).
 - `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`), SHA-256 cache buster, `ETag`/conditional requests, race-free `CSSPath`/`JSPath`/`CSSBundle`/`JSBundle` accessors, and static file server confined with `os.OpenRoot`/`os.OpenInRoot` (`New`, `NewFS`, `(*Middleware).Handler`, `Options.ExtraMIMETypes`).
 - `http/middleware/firewall` — Request size limiting (`LimitRequestSize`), fail-closed CIDR allowlisting (`AllowPrefixes`), and fail-closed `Host` allowlisting (`AllowHosts`).
-- `http/middleware/headers` — Security headers middleware (`Security`, `DefaultSecurityOptions`, `SecurityWithOptions`, and header/HSTS duration constants, including CSP, CSP-Report-Only, Permissions-Policy, COOP, and CORP).
+- `http/middleware/headers` — Security headers middleware (`Security`, `DefaultSecurityOptions`, `SecurityWithOptions`, and header/HSTS `time.Duration` constants, including CSP, CSP-Report-Only, Permissions-Policy, COOP, and CORP).
 - `http/middleware/healthz` — Liveness & readiness probe middleware (`LivenessProbe`, `Probe`) with `Cache-Control: no-store`.
 - `http/middleware/chain` — Middleware chain composition (`Compose`, `Middleware` type alias).
 - `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`RealIPFromTrusted`, `ForwardedHeadersFromTrusted`, `ParseTrustedProxies`, `PeerAddr`, `IsTrustedPeer`, `IsTrustedRequest`, `IsHTTPS`, `ClientIPFromXFF`).
@@ -72,7 +72,7 @@ import (
 )
 
 func main() {
-	logger := logfmt.NewLogger(&logfmt.Options{
+	logger := logfmt.NewLogger(logfmt.Options{
 		Level:          logfmt.ParseLevelOrDefault(os.Getenv("LOG_LEVEL"), slog.LevelInfo),
 		ServiceName:    "my-service",
 		ServiceVersion: "1.0.0",
@@ -149,7 +149,7 @@ Cryptographic and authentication helpers:
 - `security/aescrypt` — AES-GCM authenticated encryption (`NewGCM`, `EncryptGCM`/`DecryptGCM`, recommended) and explicit AES-CBC helpers (`EncryptCBC`/`DecryptCBC`).
 - `security/compare` — Constant-time byte comparison (`crypto/subtle`).
 - `security/pkcs7` — PKCS#7 padding and constant-time unpadding.
-- `security/passwd` — Password hashing (`Hash`/`Verify`, `Hasher`/`Verifier`; defaults to **Argon2id** with configurable `Argon2Params` and automatic upgrade detection for legacy PBKDF2 hashes) and rune-aware password policy checks (`Policy`, `CheckFunc`).
+- `security/passwd` — Password hashing (`Hash`/`Verify`, `Hasher`/`Verifier`; defaults to **Argon2id** with configurable `Argon2Params`, `ErrMismatch`/`ErrInvalidHash` sentinels, and automatic upgrade detection for legacy PBKDF2 hashes) and rune-aware, error-returning password policy checks (`Policy`, `CheckFunc`, `Violations`).
 - `security/rng` — Cryptographically secure random byte, hex, Base64URL, and uniform integer generation (`Bytes`, `Hex`, `Base64URL`, `Int`).
 - `security/sig` — HMAC signing and constant-time verification via `Signer` (`New`, `NewSHA256`, `Sign`, `SignHex`, `SignReader`, `Verify`, `VerifyHex`).
 - `security/token` — Authenticated, encrypted, expiring tokens (`NewGenerator` / `NewValidator` for versioned `v2` AES-GCM tokens with zero-downtime key rotation and optional legacy `v1` migration via `LegacyKeys`).

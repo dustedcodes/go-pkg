@@ -2,19 +2,22 @@
 package headers
 
 import (
-	"fmt"
 	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/dustedcodes/go-pkg/http/middleware/chain"
 )
 
-// Common Strict-Transport-Security max-age durations in seconds.
+// Common Strict-Transport-Security max-age durations.
 // Start with a short duration (such as HSTSFiveMinutes or HSTSOneDay) when rolling out
 // HSTS to verify HTTPS works reliably before increasing to HSTSOneYear or HSTSTwoYears.
 const (
-	HSTSFiveMinutes = 300
-	HSTSOneDay      = 86400
-	HSTSOneWeek     = 604800
-	HSTSOneYear     = 31536000
-	HSTSTwoYears    = 63072000
+	HSTSFiveMinutes = 5 * time.Minute //nolint:revive // Names the duration value (like HSTSOneDay), not a unit.
+	HSTSOneDay      = 24 * time.Hour
+	HSTSOneWeek     = 7 * HSTSOneDay
+	HSTSOneYear     = 365 * HSTSOneDay
+	HSTSTwoYears    = 2 * HSTSOneYear
 )
 
 // Standard X-Frame-Options directive values.
@@ -52,16 +55,16 @@ const (
 // SecurityOptions configures the HTTP security headers applied by SecurityWithOptions.
 // Start from DefaultSecurityOptions to preserve baseline headers when adding custom policies.
 type SecurityOptions struct {
-	// HSTSMaxAge sets the Strict-Transport-Security max-age in seconds.
-	// Values <= 0 omit the header. Use constants such as HSTSFiveMinutes, HSTSOneDay,
-	// HSTSOneYear, or HSTSTwoYears to avoid unit mistakes.
+	// HSTSMaxAge sets the Strict-Transport-Security max-age. It is truncated to whole
+	// seconds; values below one second omit the header. Use constants such as
+	// HSTSFiveMinutes, HSTSOneDay, HSTSOneYear, or HSTSTwoYears.
 	//
 	// Caution: Browsers refuse to connect if HTTPS breaks before max-age expires.
 	// Start with a short max-age when rolling out HSTS.
-	HSTSMaxAge int
+	HSTSMaxAge time.Duration
 
 	// HSTSIncludeSubDomains appends "; includeSubDomains" to Strict-Transport-Security
-	// when HSTSMaxAge > 0.
+	// when the header is set.
 	//
 	// Caution: Only enable this once every subdomain (including staging and internal hosts)
 	// serves valid HTTPS, or browsers will refuse to connect to those subdomains.
@@ -69,7 +72,7 @@ type SecurityOptions struct {
 
 	// HSTSPreload appends "; preload" to Strict-Transport-Security.
 	// To prevent emitting invalid preload directives, it is only applied when
-	// HSTSIncludeSubDomains is true and HSTSMaxAge >= HSTSOneYear (31536000 seconds).
+	// HSTSIncludeSubDomains is true and HSTSMaxAge >= HSTSOneYear.
 	//
 	// Caution: Submitting a domain to browser HSTS preload lists is effectively permanent
 	// and takes months to undo.
@@ -129,11 +132,11 @@ func DefaultSecurityOptions() SecurityOptions {
 // X-Content-Type-Options: nosniff, X-Frame-Options: SAMEORIGIN, and
 // Referrer-Policy: strict-origin-when-cross-origin.
 //
-// Strict-Transport-Security is only set when hstsMaxAge > 0 (in seconds) and applies
+// Strict-Transport-Security is only set when hstsMaxAge is at least one second and applies
 // only to the current host. To opt into includeSubDomains, preload, or additional
 // headers such as Content-Security-Policy, start from DefaultSecurityOptions and pass
 // the result to SecurityWithOptions.
-func Security(hstsMaxAge int) func(http.Handler) http.Handler {
+func Security(hstsMaxAge time.Duration) chain.Middleware {
 	opts := DefaultSecurityOptions()
 	opts.HSTSMaxAge = hstsMaxAge
 	return SecurityWithOptions(opts)
@@ -143,10 +146,10 @@ func Security(hstsMaxAge int) func(http.Handler) http.Handler {
 // X-Content-Type-Options: nosniff is always set; all other headers are only set when
 // configured on opts. Headers are applied before calling the next handler so downstream
 // handlers may override or remove individual headers per route.
-func SecurityWithOptions(opts SecurityOptions) func(http.Handler) http.Handler {
+func SecurityWithOptions(opts SecurityOptions) chain.Middleware {
 	var hstsValue string
-	if opts.HSTSMaxAge > 0 {
-		hstsValue = fmt.Sprintf("max-age=%d", opts.HSTSMaxAge)
+	if seconds := int64(opts.HSTSMaxAge / time.Second); seconds > 0 {
+		hstsValue = "max-age=" + strconv.FormatInt(seconds, 10)
 		if opts.HSTSIncludeSubDomains {
 			hstsValue += "; includeSubDomains"
 			if opts.HSTSPreload && opts.HSTSMaxAge >= HSTSOneYear {

@@ -65,7 +65,7 @@ func TestParseLevelOrDefault(t *testing.T) {
 }
 
 func TestNewHandlerNilOptionsDefaults(t *testing.T) {
-	h := NewHandler(nil)
+	h := NewHandler(Options{})
 	if h == nil {
 		t.Fatal("expected non-nil handler")
 	}
@@ -79,7 +79,7 @@ func TestNewHandlerNilOptionsDefaults(t *testing.T) {
 
 func TestLogfmtProductionOutput(t *testing.T) {
 	var buf bytes.Buffer
-	h := NewHandler(&Options{
+	h := NewHandler(Options{
 		Writer:         &buf,
 		Level:          slog.LevelDebug,
 		ServiceName:    "orders-api",
@@ -132,7 +132,7 @@ func TestTraceExtractionAndDeduplication(t *testing.T) {
 
 	t.Run("extracts trace_id and span_id automatically", func(t *testing.T) {
 		var buf bytes.Buffer
-		logger := NewLogger(&Options{Writer: &buf})
+		logger := NewLogger(Options{Writer: &buf})
 		logger.InfoContext(ctx, "hello")
 
 		out := buf.String()
@@ -146,7 +146,7 @@ func TestTraceExtractionAndDeduplication(t *testing.T) {
 
 	t.Run("disable trace skips extraction", func(t *testing.T) {
 		var buf bytes.Buffer
-		logger := NewLogger(&Options{Writer: &buf, DisableTrace: true})
+		logger := NewLogger(Options{Writer: &buf, DisableTrace: true})
 		logger.InfoContext(ctx, "hello")
 
 		out := buf.String()
@@ -157,7 +157,7 @@ func TestTraceExtractionAndDeduplication(t *testing.T) {
 
 	t.Run("does not duplicate trace_id attached via WithAttrs", func(t *testing.T) {
 		var buf bytes.Buffer
-		logger := NewLogger(&Options{Writer: &buf}).With(
+		logger := NewLogger(Options{Writer: &buf}).With(
 			slog.String("trace_id", traceID.String()),
 			slog.String("span_id", spanID.String()),
 		)
@@ -174,7 +174,7 @@ func TestTraceExtractionAndDeduplication(t *testing.T) {
 
 	t.Run("does not duplicate trace_id passed directly on record", func(t *testing.T) {
 		var buf bytes.Buffer
-		logger := NewLogger(&Options{Writer: &buf})
+		logger := NewLogger(Options{Writer: &buf})
 		logger.InfoContext(ctx, "hello", slog.String("trace_id", "custom"))
 
 		out := buf.String()
@@ -186,7 +186,7 @@ func TestTraceExtractionAndDeduplication(t *testing.T) {
 
 func TestColorMode(t *testing.T) {
 	var buf bytes.Buffer
-	h := NewHandler(&Options{
+	h := NewHandler(Options{
 		Writer:      &buf,
 		Level:       slog.LevelDebug,
 		ServiceName: "demo",
@@ -212,7 +212,7 @@ func TestColorMode(t *testing.T) {
 
 func TestColorModeReplaceAttrAndZeroTime(t *testing.T) {
 	var buf bytes.Buffer
-	h := NewHandler(&Options{
+	h := NewHandler(Options{
 		Writer: &buf,
 		Color:  true,
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
@@ -246,7 +246,7 @@ func TestConcurrentWrites(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			var buf bytes.Buffer
-			logger := NewLogger(&Options{
+			logger := NewLogger(Options{
 				Writer: &buf,
 				Level:  slog.LevelDebug,
 				Color:  color,
@@ -273,7 +273,7 @@ func TestConcurrentWrites(t *testing.T) {
 
 func TestSlogtestCompliance(t *testing.T) {
 	var buf bytes.Buffer
-	h := NewHandler(&Options{
+	h := NewHandler(Options{
 		Writer: &buf,
 		Level:  slog.LevelDebug,
 	})
@@ -390,7 +390,7 @@ func TestTraceExtractionWithGroup(t *testing.T) {
 	}))
 
 	var buf bytes.Buffer
-	logger := NewLogger(&Options{
+	logger := NewLogger(Options{
 		Writer:      &buf,
 		ServiceName: "orders",
 	}).WithGroup("db").With("table", "users")
@@ -416,7 +416,7 @@ func TestTraceExtractionWithGroup(t *testing.T) {
 
 func TestColorModeEscapesControlCharacters(t *testing.T) {
 	var buf bytes.Buffer
-	logger := NewLogger(&Options{
+	logger := NewLogger(Options{
 		Writer: &buf,
 		Color:  true,
 	})
@@ -442,7 +442,7 @@ func TestColorModeEscapesControlCharacters(t *testing.T) {
 func TestColorModePreservesUserAttrsAndCleanSpacingAndLevelColors(t *testing.T) {
 	// User attrs named "time", "level", "msg" (both via With and per-record) must not be dropped.
 	var buf bytes.Buffer
-	logger := NewLogger(&Options{
+	logger := NewLogger(Options{
 		Writer: &buf,
 		Color:  true,
 	}).With(slog.String("msg", "from-with"))
@@ -456,7 +456,7 @@ func TestColorModePreservesUserAttrsAndCleanSpacingAndLevelColors(t *testing.T) 
 
 	// Dropping msg via ReplaceAttr must not leave double spaces.
 	buf.Reset()
-	dropMsgLogger := NewLogger(&Options{
+	dropMsgLogger := NewLogger(Options{
 		Writer: &buf,
 		Color:  true,
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
@@ -488,7 +488,7 @@ func TestColorModePreservesUserAttrsAndCleanSpacingAndLevelColors(t *testing.T) 
 		TraceFlags: trace.FlagsSampled,
 	}))
 	buf.Reset()
-	traceLogger := NewLogger(&Options{Writer: &buf}).With(slog.Group("trace_id"))
+	traceLogger := NewLogger(Options{Writer: &buf}).With(slog.Group("trace_id"))
 	traceLogger.InfoContext(ctx, "hello", slog.Group("span_id"))
 	if !strings.Contains(buf.String(), "trace_id=4bf92f3577b34da6a3ce929d0e0e4736") ||
 		!strings.Contains(buf.String(), "span_id=00f067aa0ba902b7") {

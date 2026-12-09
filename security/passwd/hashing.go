@@ -20,7 +20,7 @@ import (
 type saltFunc = func(int) ([]byte, error)
 
 // hashFunc computes a hash of a given password and salt.
-type hashFunc = func(password, salt []byte) []byte
+type hashFunc = func(password, salt []byte) ([]byte, error)
 
 // hashFuncFactory creates a hashFunc from a given strategy.
 type hashFuncFactory = func(strategy string) (hashFunc, error)
@@ -103,8 +103,8 @@ func createArgon2idFunc(strategy string) (hashFunc, error) {
 	p := uint8(threads)
 	l := uint32(keyLen)
 
-	return func(password, salt []byte) []byte {
-		return argon2.IDKey(password, salt, t, m, p, l)
+	return func(password, salt []byte) ([]byte, error) {
+		return argon2.IDKey(password, salt, t, m, p, l), nil
 	}, nil
 }
 
@@ -140,12 +140,10 @@ func createPBKDF2Func(strategy string) (hashFunc, error) {
 		return nil, errInvalidStrategy
 	}
 
-	computeHash := func(password, salt []byte) []byte {
-		dk, keyErr := pbkdf2.Key(sha256.New, string(password), salt, iterations, hashLength)
-		if keyErr != nil {
-			panic(fmt.Errorf("failed to derive PBKDF2 key: %w", keyErr))
-		}
-		return dk
+	// pbkdf2.Key can fail (e.g. in FIPS 140-3 mode for short keys or salts),
+	// so the error is returned to the caller instead of panicking.
+	computeHash := func(password, salt []byte) ([]byte, error) {
+		return pbkdf2.Key(sha256.New, string(password), salt, iterations, hashLength)
 	}
 	return computeHash, nil
 }
@@ -259,13 +257,20 @@ func (p Argon2Params) String() string {
 var (
 	// ErrEmptyPassword is returned by Hash / (*Hasher).Hash when the provided password is empty.
 	ErrEmptyPassword = errors.New("passwd: password must not be empty")
-	// ErrUninitialized is returned when a nil *Hasher is used.
-	ErrUninitialized = errors.New("passwd: hasher is nil")
+	// ErrUninitialized is returned when a nil *Hasher or *Verifier is used.
+	ErrUninitialized = errors.New("passwd: nil Hasher or Verifier")
 	// ErrInvalidParams is returned by Argon2Params.Validate, NewHasherWithParams, and
 	// NewVerifierWithParams when a parameter is outside the safe Argon2id bounds.
 	ErrInvalidParams = errors.New("passwd: invalid Argon2id parameters")
-	// ErrHash is returned by Hash / (*Hasher).Hash when generating the random salt fails.
+	// ErrHash is returned by Hash / (*Hasher).Hash and Verify / (*Verifier).Verify when
+	// generating the random salt or deriving the key fails.
 	ErrHash = errors.New("passwd: failed hashing password")
+	// ErrMismatch is returned by Verify / (*Verifier).Verify when the password does not
+	// match the stored hash.
+	ErrMismatch = errors.New("passwd: password does not match")
+	// ErrInvalidHash is returned by Verify / (*Verifier).Verify when the stored hash is
+	// malformed or uses an unsupported or out-of-bounds strategy.
+	ErrInvalidHash = errors.New("passwd: invalid password hash")
 )
 
 // Hash generates a salted password hash using the default Argon2id strategy.
@@ -275,9 +280,9 @@ func Hash(password string) (string, error) {
 	return NewHasher().Hash(password)
 }
 
-// Verify checks whether password matches passwordHash using the default verifier
-// and reports whether the stored hash uses an outdated strategy and should be re-hashed.
-func Verify(password, passwordHash string) (ok, needsUpgrade bool) {
+// Verify checks password against passwordHash using the default verifier.
+// It returns a nil error only if the password matches; see (*Verifier).Verify.
+func Verify(password, passwordHash string) (needsUpgrade bool, err error) {
 	return NewVerifier().Verify(password, passwordHash)
 }
 
@@ -291,14 +296,9 @@ type Hasher struct {
 
 func newHasher(
 	generateSalt saltFunc,
-	computeHashFactory hashFuncFactory,
+	computeHash hashFunc,
 	strategy string,
 ) *Hasher {
-	computeHash, err := computeHashFactory(strategy)
-	if err != nil {
-		panic(fmt.Errorf("failed to create a hash function: %w", err))
-	}
-
 	return &Hasher{
 		generateSalt: generateSalt,
 		computeHash:  computeHash,
@@ -334,7 +334,10 @@ func (h *Hasher) computePasswordHash(password string) (*passwordHash, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w (generating salt): %w", ErrHash, err)
 	}
-	hash := computeHash([]byte(password), salt)
+	hash, err := computeHash([]byte(password), salt)
+	if err != nil {
+		return nil, fmt.Errorf("%w (deriving key): %w", ErrHash, err)
+	}
 
 	return &passwordHash{
 		salt:       salt,
@@ -357,10 +360,8 @@ func (h *Hasher) Hash(password string) (string, error) {
 
 // NewHasher creates a new Hasher instance using the default Argon2id hashing strategy.
 func NewHasher() *Hasher {
-	return newHasher(
-		rng.Bytes,
-		createPasswordHashingStrategy,
-		defaultStrategy)
+	// computeHash is left nil; computePasswordHash derives it from the strategy on use.
+	return newHasher(rng.Bytes, nil, defaultStrategy)
 }
 
 // NewHasherWithParams creates a Hasher configured with validated Argon2id parameters.
@@ -400,9 +401,15 @@ func newVerifier(
 	}
 }
 
-func (v *Verifier) verifyPassword(password string, hash *passwordHash) (ok, needsUpgrade bool) {
-	if v == nil || password == "" || hash == nil {
-		return false, false
+func (v *Verifier) verifyPassword(password string, hash *passwordHash) (needsUpgrade bool, err error) {
+	if v == nil {
+		return false, ErrUninitialized
+	}
+	if password == "" {
+		return false, ErrEmptyPassword
+	}
+	if hash == nil {
+		return false, ErrInvalidHash
 	}
 	computeHashFactory := v.computeHashFactory
 	if computeHashFactory == nil {
@@ -416,24 +423,29 @@ func (v *Verifier) verifyPassword(password string, hash *passwordHash) (ok, need
 	// Get the hashing function.
 	computeHash, err := computeHashFactory(hash.strategy)
 	if err != nil {
-		return false, false
+		return false, ErrInvalidHash
 	}
 
 	// Compute the actual hash.
-	computedHash := computeHash([]byte(password), hash.salt)
+	computedHash, err := computeHash([]byte(password), hash.salt)
+	if err != nil {
+		return false, fmt.Errorf("%w (deriving key): %w", ErrHash, err)
+	}
 
-	// Set return values and finish.
-	ok = compare.NonEmptyBytes(hash.hash, computedHash)
-	needsUpgrade = ok && hash.strategy != targetStrategy
-	return ok, needsUpgrade
+	if !compare.NonEmptyBytes(hash.hash, computedHash) {
+		return false, ErrMismatch
+	}
+	return hash.strategy != targetStrategy, nil
 }
 
-// Verify checks whether password matches passwordHash and reports whether
-// the stored hash uses an outdated strategy and should be re-hashed.
-// Returns (false, false) safely when v is nil.
-func (v *Verifier) Verify(password, passwordHash string) (ok, needsUpgrade bool) {
+// Verify checks password against passwordHash. It returns a nil error only if the
+// password matches, in which case needsUpgrade reports whether the stored hash uses an
+// outdated strategy and should be re-hashed. Otherwise needsUpgrade is false and err
+// wraps ErrMismatch, ErrInvalidHash, ErrEmptyPassword, ErrHash, or ErrUninitialized
+// (when v is nil). Always treat a non-nil error as a failed login.
+func (v *Verifier) Verify(password, passwordHash string) (needsUpgrade bool, err error) {
 	if v == nil {
-		return false, false
+		return false, ErrUninitialized
 	}
 	parseHash := v.parseHash
 	if parseHash == nil {
@@ -441,7 +453,7 @@ func (v *Verifier) Verify(password, passwordHash string) (ok, needsUpgrade bool)
 	}
 	hash, err := parseHash(passwordHash)
 	if err != nil {
-		return false, false
+		return false, ErrInvalidHash
 	}
 	return v.verifyPassword(password, hash)
 }

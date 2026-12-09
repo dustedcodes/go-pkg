@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/dustedcodes/go-pkg/http/middleware/chain"
+
 	"github.com/dustedcodes/go-pkg/internal/netutil"
 )
 
@@ -14,7 +16,7 @@ import (
 // Negative maxSize values are clamped to 0 (rejecting any non-empty body).
 func LimitRequestSize(
 	maxSize int64,
-) func(http.Handler) http.Handler {
+) chain.Middleware {
 	limit := max(maxSize, 0)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
@@ -31,7 +33,7 @@ func LimitRequestSize(
 func AllowPrefixes(
 	allowed []netip.Prefix,
 	onDeny http.Handler,
-) func(http.Handler) http.Handler {
+) chain.Middleware {
 	prefixes := make([]netip.Prefix, 0, len(allowed))
 	for _, p := range allowed {
 		if n := netutil.NormalizePrefix(p); n.IsValid() {
@@ -75,7 +77,7 @@ func AllowPrefixes(
 func AllowHosts(
 	allowedHosts []string,
 	onDeny http.Handler,
-) func(http.Handler) http.Handler {
+) chain.Middleware {
 	allowed := make(map[string]struct{}, len(allowedHosts))
 	for _, host := range allowedHosts {
 		if normalized := strings.ToLower(strings.TrimSpace(host)); normalized != "" {

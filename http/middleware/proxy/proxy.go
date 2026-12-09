@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dustedcodes/go-pkg/http/middleware/chain"
+
 	"github.com/dustedcodes/go-pkg/internal/netutil"
 )
 
@@ -26,32 +28,52 @@ type peerAddrContextKey struct{}
 // PeerAddrFromContext returns the original immediate peer address (r.RemoteAddr) captured
 // before proxy middleware rewrote r.RemoteAddr to the forwarded client IP.
 // Downstream middlewares such as redirect.ForceHTTPSFromTrusted use this to verify proxy
-// trust even when proxy middleware runs earlier in the chain.
-func PeerAddrFromContext(ctx context.Context) (string, bool) {
+// trust even when proxy middleware runs earlier in the chain. The boolean is false when
+// no proxy middleware has rewritten the request.
+func PeerAddrFromContext(ctx context.Context) (netip.AddrPort, bool) {
 	if ctx == nil {
-		return "", false
+		return netip.AddrPort{}, false
 	}
-	addr, ok := ctx.Value(peerAddrContextKey{}).(string)
-	return addr, ok && addr != ""
+	addr, ok := ctx.Value(peerAddrContextKey{}).(netip.AddrPort)
+	return addr, ok && addr.Addr().IsValid()
 }
 
-// PeerAddr returns the original immediate peer address for r, preferring the value
-// preserved in r.Context() before proxy middleware rewrote r.RemoteAddr.
-func PeerAddr(r *http.Request) string {
+// PeerAddr returns the original immediate peer address of r, preferring the value
+// preserved in r.Context() before proxy middleware rewrote r.RemoteAddr. The port is 0
+// when r.RemoteAddr carries none. It returns the zero netip.AddrPort (whose Addr is not
+// valid) when r is nil or its RemoteAddr is not an IP address (e.g. a Unix socket).
+func PeerAddr(r *http.Request) netip.AddrPort {
 	if r == nil {
-		return ""
+		return netip.AddrPort{}
 	}
 	if orig, ok := PeerAddrFromContext(r.Context()); ok {
 		return orig
 	}
-	return r.RemoteAddr
+	return parseAddrPort(r.RemoteAddr)
+}
+
+// parseAddrPort parses "ip:port", "[ipv6]:port", or a bare IP (port 0), unmapping
+// IPv4-in-IPv6 addresses. It returns the zero value for anything else.
+func parseAddrPort(raw string) netip.AddrPort {
+	raw = strings.TrimSpace(raw)
+	if ap, err := netip.ParseAddrPort(raw); err == nil {
+		return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+	}
+	if addr, ok := netutil.ParseAddr(raw); ok {
+		return netip.AddrPortFrom(addr, 0)
+	}
+	return netip.AddrPort{}
 }
 
 func withOriginalPeerAddr(r *http.Request) *http.Request {
-	if _, ok := PeerAddrFromContext(r.Context()); ok || r.RemoteAddr == "" {
+	if _, ok := PeerAddrFromContext(r.Context()); ok {
 		return r
 	}
-	return r.WithContext(context.WithValue(r.Context(), peerAddrContextKey{}, r.RemoteAddr))
+	addr := parseAddrPort(r.RemoteAddr)
+	if !addr.Addr().IsValid() {
+		return r
+	}
+	return r.WithContext(context.WithValue(r.Context(), peerAddrContextKey{}, addr))
 }
 
 // ParseTrustedProxies parses a list of CIDR prefixes (e.g., "10.0.0.0/8", "fd00::/8")
@@ -90,6 +112,16 @@ func IsTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
 	if !ok {
 		return false
 	}
+	return isTrustedAddr(addr, trustedProxies)
+}
+
+// isTrustedAddr reports whether addr falls within any prefix in trustedProxies,
+// failing closed for an invalid addr or empty trustedProxies.
+func isTrustedAddr(addr netip.Addr, trustedProxies []netip.Prefix) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
 	for _, prefix := range trustedProxies {
 		if n := netutil.NormalizePrefix(prefix); n.IsValid() && n.Contains(addr) {
 			return true
@@ -104,7 +136,7 @@ func IsTrustedRequest(r *http.Request, trustedProxies []netip.Prefix) bool {
 	if r == nil {
 		return false
 	}
-	return IsTrustedPeer(PeerAddr(r), trustedProxies)
+	return isTrustedAddr(PeerAddr(r).Addr(), trustedProxies)
 }
 
 func lastHeaderToken(values []string) string {
@@ -137,18 +169,12 @@ func IsHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
 	return strings.EqualFold(lastHeaderToken(r.Header.Values("X-Forwarded-Proto")), https)
 }
 
-func normalizeIPToken(raw string) string {
-	if addr, ok := netutil.ParseAddr(raw); ok {
-		return addr.String()
-	}
-	return raw
-}
-
 // ClientIPFromXFF extracts the client IP from one or more X-Forwarded-For header values
 // by walking right-to-left and skipping entries that fall within trustedProxies.
-// Valid IP entries (including host:port and bracketed IPv6) are returned in canonical IP form.
-// If all entries are within trustedProxies, the leftmost entry is returned; if none exist, "".
-func ClientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) string {
+// Entries may be bare IPs, host:port, or bracketed IPv6. If all entries are within
+// trustedProxies, the leftmost entry is used. It returns the zero netip.Addr (IsValid
+// false) when there are no entries or the selected entry is not a valid IP address.
+func ClientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) netip.Addr {
 	var ips []string
 	for _, headerVal := range xffValues {
 		for part := range strings.SplitSeq(headerVal, ",") {
@@ -158,14 +184,17 @@ func ClientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) string {
 		}
 	}
 	if len(ips) == 0 {
-		return ""
+		return netip.Addr{}
 	}
+	selected := ips[0]
 	for _, ip := range slices.Backward(ips) {
 		if !IsTrustedPeer(ip, trustedProxies) {
-			return normalizeIPToken(ip)
+			selected = ip
+			break
 		}
 	}
-	return normalizeIPToken(ips[0])
+	addr, _ := netutil.ParseAddr(selected)
+	return addr
 }
 
 // RealIPFromTrusted inspects headersToCheck in order and sets r.RemoteAddr to the
@@ -182,7 +211,7 @@ func ClientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) string {
 func RealIPFromTrusted(
 	trustedProxies []netip.Prefix,
 	headersToCheck ...string,
-) func(http.Handler) http.Handler {
+) chain.Middleware {
 	trusted := normalizePrefixes(trustedProxies)
 	headers := slices.Clone(headersToCheck)
 	return func(next http.Handler) http.Handler {
@@ -194,14 +223,10 @@ func RealIPFromTrusted(
 				}
 				for _, headerName := range headers {
 					vals := r.Header.Values(headerName)
-					if len(vals) == 0 {
+					if lastHeaderToken(vals) == "" {
 						continue
 					}
-					val := ClientIPFromXFF(vals, trusted)
-					if val == "" {
-						continue
-					}
-					if addr, ok := netutil.ParseAddr(val); ok {
+					if addr := ClientIPFromXFF(vals, trusted); addr.IsValid() {
 						r = withOriginalPeerAddr(r)
 						r.RemoteAddr = addr.String()
 					}
@@ -228,7 +253,7 @@ func RealIPFromTrusted(
 func ForwardedHeadersFromTrusted(
 	trustedProxies []netip.Prefix,
 	proxyCount int,
-) func(http.Handler) http.Handler {
+) chain.Middleware {
 	trusted := normalizePrefixes(trustedProxies)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(

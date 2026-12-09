@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestSecurity(t *testing.T) {
@@ -31,18 +32,18 @@ func TestSecurity(t *testing.T) {
 		}
 	}
 
-	// hstsMaxAge <= 0 omits HSTS header while keeping other defaults.
-	for _, maxAge := range []int{0, -1} {
+	// hstsMaxAge below one second omits HSTS header while keeping other defaults.
+	for _, maxAge := range []time.Duration{0, -1, -time.Hour, 999 * time.Millisecond} {
 		rec2 := httptest.NewRecorder()
 		Security(maxAge)(ok).ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/", nil))
 		if got := rec2.Header().Get("Strict-Transport-Security"); got != "" {
-			t.Errorf("maxAge=%d: expected empty HSTS, got %q", maxAge, got)
+			t.Errorf("maxAge=%v: expected empty HSTS, got %q", maxAge, got)
 		}
 		if got := rec2.Header().Get("X-Frame-Options"); got != FrameOptionsSameOrigin {
-			t.Errorf("maxAge=%d: X-Frame-Options = %q, want %q", maxAge, got, FrameOptionsSameOrigin)
+			t.Errorf("maxAge=%v: X-Frame-Options = %q, want %q", maxAge, got, FrameOptionsSameOrigin)
 		}
 		if got := rec2.Header().Get("Referrer-Policy"); got != ReferrerPolicyStrictOriginWhenCrossOrigin {
-			t.Errorf("maxAge=%d: Referrer-Policy = %q, want %q", maxAge, got, ReferrerPolicyStrictOriginWhenCrossOrigin)
+			t.Errorf("maxAge=%v: Referrer-Policy = %q, want %q", maxAge, got, ReferrerPolicyStrictOriginWhenCrossOrigin)
 		}
 	}
 }
@@ -205,5 +206,24 @@ func TestDownstreamOverride(t *testing.T) {
 	}
 	if got := rec.Header().Get("Referrer-Policy"); got != ReferrerPolicyNoReferrer {
 		t.Errorf("Referrer-Policy = %q, want %q", got, ReferrerPolicyNoReferrer)
+	}
+}
+
+func TestHSTSMaxAgeFormatsWholeSeconds(t *testing.T) {
+	ok := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	cases := map[time.Duration]string{
+		HSTSFiveMinutes:                       "max-age=300",
+		HSTSOneDay:                            "max-age=86400",
+		HSTSOneWeek:                           "max-age=604800",
+		HSTSOneYear:                           "max-age=31536000",
+		HSTSTwoYears:                          "max-age=63072000",
+		90*time.Second + 500*time.Millisecond: "max-age=90",
+	}
+	for d, want := range cases {
+		rec := httptest.NewRecorder()
+		Security(d)(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if got := rec.Header().Get("Strict-Transport-Security"); got != want {
+			t.Errorf("Security(%v) HSTS = %q, want %q", d, got, want)
+		}
 	}
 }

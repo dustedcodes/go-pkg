@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/dustedcodes/go-pkg/http/middleware/chain"
 )
 
 // LivenessProbe responds with 200 OK ("pong") and Cache-Control: no-store
@@ -19,7 +21,7 @@ func LivenessProbe(next http.Handler) http.Handler {
 // a missing leading "/" is prepended automatically.
 // When check is nil or returns nil, it responds with 200 OK ("pong" on /ping, "ok" otherwise).
 // When check returns a non-nil error, it responds with 503 Service Unavailable.
-func Probe(path string, check func(context.Context) error) func(http.Handler) http.Handler {
+func Probe(path string, check func(context.Context) error) chain.Middleware {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		path = "/ping"

@@ -126,20 +126,6 @@ type Item struct {
 	Categories []Category `xml:"category,omitempty"`
 }
 
-// NewItemWithTitle creates a new RSS item with a title.
-func NewItemWithTitle(title string) *Item {
-	return &Item{
-		Title: title,
-	}
-}
-
-// NewItemWithDescription creates a new RSS item with a description.
-func NewItemWithDescription(description string) *Item {
-	return &Item{
-		Description: description,
-	}
-}
-
 // SetTitle sets the title of the item.
 func (i *Item) SetTitle(title string) *Item {
 	i.Title = title
@@ -158,7 +144,8 @@ func (i *Item) SetLink(link string) *Item {
 	return i
 }
 
-// NewItem creates a new RSS item with both title and description.
+// NewItem creates a new RSS item. RSS 2.0 requires at least one of title or
+// description; pass "" for the one you don't need.
 func NewItem(title, description string) *Item {
 	return &Item{
 		Title:       title,

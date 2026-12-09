@@ -89,13 +89,9 @@ type Handler struct {
 }
 
 // NewHandler creates a new logfmt Handler configured with opts.
-// If opts is nil, production defaults are used: os.Stdout writer, slog.LevelInfo,
+// The zero Options value gives production defaults: os.Stdout writer, slog.LevelInfo,
 // UTC RFC3339Nano timestamps, automatic OpenTelemetry trace correlation, and no ANSI colors.
-func NewHandler(opts *Options) *Handler {
-	if opts == nil {
-		opts = &Options{}
-	}
-
+func NewHandler(opts Options) *Handler {
 	writer := opts.Writer
 	if writer == nil {
 		writer = os.Stdout
@@ -155,7 +151,7 @@ func (h *Handler) isReady() bool {
 }
 
 // NewLogger creates a *slog.Logger backed by NewHandler(opts).
-func NewLogger(opts *Options) *slog.Logger {
+func NewLogger(opts Options) *slog.Logger {
 	return slog.New(NewHandler(opts))
 }
 

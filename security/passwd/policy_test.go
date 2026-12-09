@@ -1,6 +1,9 @@
 package passwd
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func Test_SpecialCharCheck(t *testing.T) {
 	symbols := "!@£$%^&*()_-+={}[]€#:;\"'|\\?/<>,.~`§±"
@@ -9,9 +12,12 @@ func Test_SpecialCharCheck(t *testing.T) {
 
 	for _, r := range symbols {
 		s := string(r)
-		if ok, _ := policy(s); !ok {
-			t.Error("Character was expected to pass special character validation:", s)
+		if err := policy(s); err != nil {
+			t.Error("Character was expected to pass special character validation:", s, err)
 		}
+	}
+	if err := policy("abc"); !errors.Is(err, ErrTooFewSpecialChars) {
+		t.Errorf("SpecialCharCheck(1)(abc) = %v, want ErrTooFewSpecialChars", err)
 	}
 }
 
@@ -25,19 +31,23 @@ func Test_Happy(t *testing.T) {
 		UppercaseCheck(1),
 	)
 
-	ok, _ := policyCheck(password)
-
-	if !ok {
-		t.Error("Password was expected to pass the password policy check:", password)
+	if err := policyCheck(password); err != nil {
+		t.Error("Password was expected to pass the password policy check:", password, err)
+	}
+	if v := Violations(policyCheck(password)); v != nil {
+		t.Errorf("Violations(nil) = %v, want nil", v)
 	}
 }
 
 func Test_Unhappy(t *testing.T) {
-	invalidPasswords := []string{
-		"to0sHo3t",
-		"LongButNoDigits",
-		"longanddigitsbutnouppercase10",
-		"LONGBUTNOLOWERCASE10",
+	cases := []struct {
+		password string
+		want     error
+	}{
+		{"to0sHo3t", ErrTooShort},
+		{"LongButNoDigits", ErrTooFewDigits},
+		{"longanddigitsbutnouppercase10", ErrTooFewUppercase},
+		{"LONGBUTNOLOWERCASE10", ErrTooFewLowercase},
 	}
 
 	policyCheck := Policy(
@@ -47,34 +57,70 @@ func Test_Unhappy(t *testing.T) {
 		UppercaseCheck(1),
 	)
 
-	for _, pw := range invalidPasswords {
-		ok, _ := policyCheck(pw)
-		if ok {
-			t.Error("Password was expected to violate the password policy:", pw)
+	for _, tc := range cases {
+		err := policyCheck(tc.password)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("policy(%q) = %v, want %v", tc.password, err, tc.want)
 		}
+	}
+}
+
+func Test_Violations_ListsEachFailedRuleInOrder(t *testing.T) {
+	err := DefaultPolicy()("abc")
+	got := Violations(err)
+	want := []error{ErrTooShort, ErrTooFewUppercase, ErrTooFewDigits, ErrTooFewSpecialChars}
+	if len(got) != len(want) {
+		t.Fatalf("Violations = %v, want %d entries", got, len(want))
+	}
+	for i := range want {
+		if !errors.Is(got[i], want[i]) {
+			t.Errorf("violation %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+	if got[0].Error() != "Password does not meet the minimum length of 8 characters" {
+		t.Errorf("violation message = %q, want user-facing text", got[0].Error())
+	}
+
+	// A single CheckFunc error is returned as a one-element slice.
+	single := Violations(DigitCheck(2)("a1"))
+	if len(single) != 1 || single[0].Error() != "Password must have at least 2 digits" {
+		t.Errorf("Violations(single) = %v", single)
 	}
 }
 
 func Test_MinLengthCheck_CountsRunesNotBytes(t *testing.T) {
 	check := MinLengthCheck(8)
 	// 3 multi-byte emoji = 12 UTF-8 bytes, but only 3 runes -> must fail minLength 8.
-	if ok, _ := check("🔐🔑🛡"); ok {
-		t.Error("expected 3-rune multi-byte password to fail MinLengthCheck(8)")
+	if err := check("🔐🔑🛡"); !errors.Is(err, ErrTooShort) {
+		t.Errorf("expected 3-rune multi-byte password to fail MinLengthCheck(8), got %v", err)
 	}
-	if ok, _ := check("éééééééé"); !ok {
-		t.Error("expected 8-rune Unicode password to pass MinLengthCheck(8)")
+	if err := check("éééééééé"); err != nil {
+		t.Errorf("expected 8-rune Unicode password to pass MinLengthCheck(8), got %v", err)
 	}
-	if ok, _ := DefaultPolicy()("ValidPass1!"); !ok {
-		t.Error("expected ValidPass1! to satisfy DefaultPolicy()")
+	if err := DefaultPolicy()("ValidPass1!"); err != nil {
+		t.Errorf("expected ValidPass1! to satisfy DefaultPolicy(), got %v", err)
 	}
 }
 
 func Test_MaxLengthCheckAndNilPolicySkip(t *testing.T) {
 	p := Policy(nil, MinLengthCheck(4), MaxLengthCheck(8))
-	if ok, _ := p("12345678"); !ok {
-		t.Error("expected 8-rune password to pass")
+	if err := p("12345678"); err != nil {
+		t.Errorf("expected 8-rune password to pass, got %v", err)
 	}
-	if ok, _ := p("123456789"); ok {
-		t.Error("expected 9-rune password to fail MaxLengthCheck(8)")
+	if err := p("123456789"); !errors.Is(err, ErrTooLong) {
+		t.Errorf("expected 9-rune password to fail MaxLengthCheck(8), got %v", err)
+	}
+}
+
+func Test_Policy_AcceptsCustomCheck(t *testing.T) {
+	errNoPassword := errors.New("must not contain 'password'")
+	custom := func(pw string) error {
+		if pw == "password" {
+			return errNoPassword
+		}
+		return nil
+	}
+	if err := Policy(custom)("password"); !errors.Is(err, errNoPassword) {
+		t.Errorf("custom check err = %v, want errNoPassword", err)
 	}
 }

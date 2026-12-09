@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"runtime/debug"
+
+	"github.com/dustedcodes/go-pkg/http/middleware/chain"
 )
 
 // PanicHandler handles a recovered panic with direct access to the response writer,
@@ -15,7 +17,7 @@ type PanicHandler func(w http.ResponseWriter, r *http.Request, recovered any, st
 // and invokes fn directly with the response writer, request, recovered value, and stack.
 // If fn is nil, HTTP 500 Internal Server Error is written.
 // http.ErrAbortHandler is always re-panicked so net/http can abort the connection cleanly.
-func HandlePanics(fn PanicHandler) func(http.Handler) http.Handler {
+func HandlePanics(fn PanicHandler) chain.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {

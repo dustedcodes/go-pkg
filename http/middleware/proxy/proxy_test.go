@@ -161,7 +161,7 @@ func TestPeerAddrFromContextAndParseTrustedProxies(t *testing.T) {
 		t.Fatal("expected error for invalid CIDR")
 	}
 
-	var gotPeer string
+	var gotPeer netip.AddrPort
 	var gotOK bool
 	var gotRemote string
 	h := ForwardedHeadersFromTrusted(trusted, 1)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -175,8 +175,8 @@ func TestPeerAddrFromContextAndParseTrustedProxies(t *testing.T) {
 	req.Header.Set("X-Forwarded-For", "203.0.113.55")
 	h.ServeHTTP(httptest.NewRecorder(), req)
 
-	if !gotOK || gotPeer != "10.1.2.3:443" {
-		t.Fatalf("PeerAddrFromContext = (%q, %v), want (%q, true)", gotPeer, gotOK, "10.1.2.3:443")
+	if want := netip.MustParseAddrPort("10.1.2.3:443"); !gotOK || gotPeer != want {
+		t.Fatalf("PeerAddrFromContext = (%v, %v), want (%v, true)", gotPeer, gotOK, want)
 	}
 	if gotRemote != "203.0.113.55" {
 		t.Fatalf("RemoteAddr = %q, want 203.0.113.55", gotRemote)
@@ -239,14 +239,20 @@ func TestSharedTrustHelpers(t *testing.T) {
 
 	// ClientIPFromXFF walks right-to-left skipping trusted proxies and normalizes host:port/IPv6.
 	gotIP := ClientIPFromXFF([]string{"1.2.3.4", "203.0.113.42:5555, 10.0.0.2:443"}, trusted)
-	if gotIP != "203.0.113.42" {
-		t.Errorf("ClientIPFromXFF = %q, want 203.0.113.42", gotIP)
+	if gotIP != netip.MustParseAddr("203.0.113.42") {
+		t.Errorf("ClientIPFromXFF = %v, want 203.0.113.42", gotIP)
 	}
-	if gotAllTrusted := ClientIPFromXFF([]string{"10.0.0.1, 10.0.0.2"}, trusted); gotAllTrusted != "10.0.0.1" {
-		t.Errorf("ClientIPFromXFF all trusted = %q, want 10.0.0.1", gotAllTrusted)
+	if got := ClientIPFromXFF([]string{"[2001:db8::1]:8080"}, trusted); got != netip.MustParseAddr("2001:db8::1") {
+		t.Errorf("ClientIPFromXFF bracketed IPv6 = %v, want 2001:db8::1", got)
 	}
-	if gotEmpty := ClientIPFromXFF(nil, trusted); gotEmpty != "" {
-		t.Errorf("ClientIPFromXFF empty = %q, want empty", gotEmpty)
+	if gotAllTrusted := ClientIPFromXFF([]string{"10.0.0.1, 10.0.0.2"}, trusted); gotAllTrusted != netip.MustParseAddr("10.0.0.1") {
+		t.Errorf("ClientIPFromXFF all trusted = %v, want 10.0.0.1", gotAllTrusted)
+	}
+	if gotEmpty := ClientIPFromXFF(nil, trusted); gotEmpty.IsValid() {
+		t.Errorf("ClientIPFromXFF empty = %v, want invalid", gotEmpty)
+	}
+	if gotBad := ClientIPFromXFF([]string{"unknown, 10.0.0.2"}, trusted); gotBad.IsValid() {
+		t.Errorf("ClientIPFromXFF malformed = %v, want invalid", gotBad)
 	}
 
 	// RealIPFromTrusted resists leftmost X-Forwarded-For spoofing across multiple headers.
@@ -280,4 +286,31 @@ func FuzzProxyParsers(f *testing.F) {
 		_ = IsTrustedPeer(remoteAddr, nil)
 		_ = ClientIPFromXFF([]string{xff}, nil)
 	})
+}
+
+func TestPeerAddr(t *testing.T) {
+	if PeerAddr(nil).Addr().IsValid() {
+		t.Error("PeerAddr(nil) must be invalid")
+	}
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	cases := map[string]netip.AddrPort{
+		"192.0.2.7:1234":        netip.MustParseAddrPort("192.0.2.7:1234"),
+		"[2001:db8::1]:443":     netip.MustParseAddrPort("[2001:db8::1]:443"),
+		"[::ffff:192.0.2.9]:80": netip.MustParseAddrPort("192.0.2.9:80"),
+		"192.0.2.8":             netip.MustParseAddrPort("192.0.2.8:0"),
+		"@":                     {},
+		"":                      {},
+	}
+	for remote, want := range cases {
+		r.RemoteAddr = remote
+		if got := PeerAddr(r); got != want {
+			t.Errorf("PeerAddr(%q) = %v, want %v", remote, got, want)
+		}
+	}
+	if _, ok := PeerAddrFromContext(nil); ok { //nolint:staticcheck // nil context is the case under test.
+		t.Error("PeerAddrFromContext(nil) must report false")
+	}
+	if _, ok := PeerAddrFromContext(r.Context()); ok {
+		t.Error("PeerAddrFromContext without proxy middleware must report false")
+	}
 }
