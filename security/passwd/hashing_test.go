@@ -8,8 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/dustedcodes/go-pkg/testing/assert"
 )
 
 func Test_createPasswordHashingStrategy_WithUnknownStrategy_ReturnsError(t *testing.T) {
@@ -67,7 +65,9 @@ func Test_parsePasswordHash_ParsesStringCorrectly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parsePasswordHash returned an unexpected error: %v", err)
 	}
-	assert.Equal(t, strategy, pwdHash.strategy)
+	if pwdHash.strategy != strategy {
+		t.Errorf("strategy = %q, want %q", pwdHash.strategy, strategy)
+	}
 
 	if !bytes.Equal(salt, pwdHash.salt) {
 		t.Errorf("Expected: %x, Actual: %x", salt, pwdHash.salt)
@@ -101,13 +101,17 @@ func Test_DefaultArgon2id_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify failed: %v", err)
 	}
-	assert.Equal(t, false, needsUpgrade)
+	if needsUpgrade {
+		t.Error("Verify needsUpgrade = true, want false")
+	}
 
 	needsUpgrade, err = verifier.Verify("wrong-password", stored)
 	if !errors.Is(err, ErrMismatch) {
 		t.Errorf("Verify wrong password err = %v, want ErrMismatch", err)
 	}
-	assert.Equal(t, false, needsUpgrade)
+	if needsUpgrade {
+		t.Error("Verify wrong password needsUpgrade = true, want false")
+	}
 }
 
 func Test_ValidatePassword_WithLegacyPBKDF2_ReturnsInvalidHash(t *testing.T) {
@@ -116,33 +120,53 @@ func Test_ValidatePassword_WithLegacyPBKDF2_ReturnsInvalidHash(t *testing.T) {
 
 	verifier := NewVerifier()
 	requiresUpgrade, err := verifier.Verify(password, pwdHash)
-	assert.ErrorIs(t, err, ErrInvalidHash)
-	assert.Equal(t, false, requiresUpgrade)
+	if !errors.Is(err, ErrInvalidHash) {
+		t.Errorf("Verify err = %v, want ErrInvalidHash", err)
+	}
+	if requiresUpgrade {
+		t.Error("Verify requiresUpgrade = true, want false")
+	}
 }
 
 func Test_ValidatePassword_WithWrongPassword_ReturnsErrMismatch(t *testing.T) {
 	fastHasher, err := NewHasherWithParams(Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 32})
-	assert.NoError(t, err)
+	if err != nil {
+		t.Fatalf("NewHasherWithParams failed: %v", err)
+	}
 	pwdHash, err := fastHasher.Hash("Just4Now!2019")
-	assert.NoError(t, err)
+	if err != nil {
+		t.Fatalf("Hash failed: %v", err)
+	}
 
 	verifier := NewVerifier()
 	requiresUpgrade, err := verifier.Verify("wrong-PassWord", pwdHash)
-	assert.ErrorIs(t, err, ErrMismatch)
-	assert.Equal(t, false, requiresUpgrade)
+	if !errors.Is(err, ErrMismatch) {
+		t.Errorf("Verify err = %v, want ErrMismatch", err)
+	}
+	if requiresUpgrade {
+		t.Error("Verify requiresUpgrade = true, want false")
+	}
 }
 
 func Test_ValidatePassword_WithCorrectPasswordAndOutdatedParams_RequestsUpgrade(t *testing.T) {
 	password := "Just4Now!2019"
 	oldHasher, err := NewHasherWithParams(Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 32})
-	assert.NoError(t, err)
+	if err != nil {
+		t.Fatalf("NewHasherWithParams failed: %v", err)
+	}
 	pwdHash, err := oldHasher.Hash(password)
-	assert.NoError(t, err)
+	if err != nil {
+		t.Fatalf("Hash failed: %v", err)
+	}
 
 	verifier := NewVerifier()
 	requiresUpgrade, err := verifier.Verify(password, pwdHash)
-	assert.NoError(t, err)
-	assert.Equal(t, true, requiresUpgrade)
+	if err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
+	if !requiresUpgrade {
+		t.Error("Verify requiresUpgrade = false, want true")
+	}
 }
 
 func Test_ZeroValueNilReceiverAndHashVerifyHelpers(t *testing.T) {
@@ -166,7 +190,9 @@ func Test_ZeroValueNilReceiverAndHashVerifyHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify failed: %v", err)
 	}
-	assert.Equal(t, false, needsUpgrade)
+	if needsUpgrade {
+		t.Error("Verify needsUpgrade = true, want false")
+	}
 
 	// Zero-value Hasher and Verifier must work without panicking.
 	var zh Hasher
@@ -179,7 +205,9 @@ func Test_ZeroValueNilReceiverAndHashVerifyHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("zero Verifier.Verify failed: %v", err)
 	}
-	assert.Equal(t, false, upgrade2)
+	if upgrade2 {
+		t.Error("zero Verifier.Verify needsUpgrade = true, want false")
+	}
 }
 
 func Test_StrictBase64EmptySaltAndCustomArgon2Params(t *testing.T) {
@@ -223,14 +251,18 @@ func Test_StrictBase64EmptySaltAndCustomArgon2Params(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fastVerifier.Verify failed: %v", err)
 	}
-	assert.Equal(t, false, needsUpgrade)
+	if needsUpgrade {
+		t.Error("fastVerifier.Verify needsUpgrade = true, want false")
+	}
 
 	// Default validator sees fastParams as outdated -> needsUpgrade=true.
 	upgradeDef, err := Verify("CustomParams!1", stored)
 	if err != nil {
 		t.Fatalf("Verify failed: %v", err)
 	}
-	assert.Equal(t, true, upgradeDef)
+	if !upgradeDef {
+		t.Error("Verify needsUpgrade = false, want true")
+	}
 }
 
 func Test_HasherAndVerifier_Concurrent(t *testing.T) {
@@ -302,28 +334,45 @@ func FuzzVerify(f *testing.F) {
 func Test_PasswordLengthCap(t *testing.T) {
 	// Cheap parameters keep the boundary test fast; the cap is independent of the strategy.
 	h, err := NewHasherWithParams(Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 16})
-	assert.NoError(t, err)
+	if err != nil {
+		t.Fatalf("NewHasherWithParams failed: %v", err)
+	}
 
 	atLimit := strings.Repeat("a", MaxPasswordBytes)
 	stored, err := h.Hash(atLimit)
-	assert.NoError(t, err)
-	_, err = NewVerifier().Verify(atLimit, stored)
-	assert.NoError(t, err)
+	if err != nil {
+		t.Fatalf("Hash at limit failed: %v", err)
+	}
+	if _, verErr := NewVerifier().Verify(atLimit, stored); verErr != nil {
+		t.Fatalf("Verify at limit failed: %v", verErr)
+	}
 
 	tooLong := atLimit + "a"
-	_, err = h.Hash(tooLong)
-	assert.ErrorIs(t, err, ErrPasswordTooLong)
-	_, err = Hash(tooLong)
-	assert.ErrorIs(t, err, ErrPasswordTooLong)
+	if _, hashErr := h.Hash(tooLong); !errors.Is(hashErr, ErrPasswordTooLong) {
+		t.Errorf("h.Hash(tooLong) err = %v, want ErrPasswordTooLong", hashErr)
+	}
+	if _, hashErr := Hash(tooLong); !errors.Is(hashErr, ErrPasswordTooLong) {
+		t.Errorf("Hash(tooLong) err = %v, want ErrPasswordTooLong", hashErr)
+	}
 	needsUpgrade, err := NewVerifier().Verify(tooLong, stored)
-	assert.ErrorIs(t, err, ErrPasswordTooLong)
-	assert.False(t, needsUpgrade)
+	if !errors.Is(err, ErrPasswordTooLong) {
+		t.Errorf("Verify(tooLong) err = %v, want ErrPasswordTooLong", err)
+	}
+	if needsUpgrade {
+		t.Error("Verify(tooLong) needsUpgrade = true, want false")
+	}
 
 	// Every password accepted by DefaultPolicy must also be accepted by Hash.
 	maxRunes := strings.Repeat("€", MaxPasswordBytes/4-4) + "Aa1!"
-	assert.NoError(t, DefaultPolicy()(maxRunes))
-	assert.True(t, len(maxRunes) <= MaxPasswordBytes)
-	assert.ErrorIs(t, DefaultPolicy()(maxRunes+"x"), ErrTooLong)
+	if polErr := DefaultPolicy()(maxRunes); polErr != nil {
+		t.Fatalf("DefaultPolicy(maxRunes) failed: %v", polErr)
+	}
+	if len(maxRunes) > MaxPasswordBytes {
+		t.Errorf("len(maxRunes) = %d, exceeds MaxPasswordBytes %d", len(maxRunes), MaxPasswordBytes)
+	}
+	if polErr := DefaultPolicy()(maxRunes + "x"); !errors.Is(polErr, ErrTooLong) {
+		t.Errorf("DefaultPolicy(maxRunes+x) err = %v, want ErrTooLong", polErr)
+	}
 }
 
 func Test_DefaultStrategyIsParsedOnce(t *testing.T) {
@@ -331,9 +380,13 @@ func Test_DefaultStrategyIsParsedOnce(t *testing.T) {
 		t.Fatal("NewHasher() should carry the cached default hash function")
 	}
 	first, err := createPasswordHashingStrategy(defaultStrategy)
-	assert.NoError(t, err)
+	if err != nil {
+		t.Fatalf("createPasswordHashingStrategy first call failed: %v", err)
+	}
 	second, err := createPasswordHashingStrategy(defaultStrategy)
-	assert.NoError(t, err)
+	if err != nil {
+		t.Fatalf("createPasswordHashingStrategy second call failed: %v", err)
+	}
 	if fmt.Sprintf("%p", first) != fmt.Sprintf("%p", second) {
 		t.Error("default strategy hash function should be cached and reused")
 	}

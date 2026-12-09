@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/dustedcodes/go-pkg/testing/assert"
 )
 
 func Test_ToXML_WithEmptyFeed(t *testing.T) {
@@ -19,7 +17,9 @@ func Test_ToXML_WithEmptyFeed(t *testing.T) {
 
 	expected := `<rss version="2.0"></rss>`
 
-	assert.Equal(t, expected, string(bytes))
+	if string(bytes) != expected {
+		t.Errorf("got:\n%s\nwant:\n%s", string(bytes), expected)
+	}
 }
 
 func Test_ToXML_WithEmptyFeedAndHeader(t *testing.T) {
@@ -33,7 +33,9 @@ func Test_ToXML_WithEmptyFeedAndHeader(t *testing.T) {
 	expected := `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"></rss>`
 
-	assert.Equal(t, expected, string(bytes))
+	if string(bytes) != expected {
+		t.Errorf("got:\n%s\nwant:\n%s", string(bytes), expected)
+	}
 }
 
 func Test_ToXML_WithEmptyChannel(t *testing.T) {
@@ -46,7 +48,9 @@ func Test_ToXML_WithEmptyChannel(t *testing.T) {
 
 	expected := `<rss version="2.0"><channel><title></title><link></link><description></description></channel></rss>`
 
-	assert.Equal(t, expected, string(bytes))
+	if string(bytes) != expected {
+		t.Errorf("got:\n%s\nwant:\n%s", string(bytes), expected)
+	}
 }
 
 func Test_ToXML_WithTwoItemsAndCategories(t *testing.T) {
@@ -92,7 +96,9 @@ func Test_ToXML_WithTwoItemsAndCategories(t *testing.T) {
   </channel>
 </rss>`
 
-	assert.Equal(t, expected, string(bytes))
+	if string(bytes) != expected {
+		t.Errorf("got:\n%s\nwant:\n%s", string(bytes), expected)
+	}
 }
 
 func Test_RSS_DefaultsContactAndZeroTime(t *testing.T) {
@@ -163,7 +169,9 @@ func Test_RSSBuildersAndMetadata(t *testing.T) {
 		)
 
 	data, err := NewFeed(ch).ToXML(XMLOptions{OmitHeader: true})
-	assert.NoError(t, err)
+	if err != nil {
+		t.Fatalf("ToXML failed: %v", err)
+	}
 	xmlStr := string(data)
 	for _, want := range []string{
 		`<copyright>2026 Example</copyright>`,

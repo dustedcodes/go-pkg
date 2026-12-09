@@ -15,20 +15,15 @@ go get github.com/dustedcodes/go-pkg
 - [Design principles that apply everywhere](#design-principles-that-apply-everywhere)
 - [config](#config)
   - [config/dotenv](#configdotenv) · [config/env](#configenv) · [config/parse](#configparse)
-- [container](#container)
-  - [container/mapsort](#containermapsort) · [container/slicesx](#containerslicesx)
-- [encoding](#encoding)
-  - [encoding/base36 and encoding/base62](#encodingbase36-and-encodingbase62)
 - [http](#http)
   - [http/atom](#httpatom) · [http/rss](#httprss) · [http/sitemap](#httpsitemap)
-  - [http/htmlview](#httphtmlview) · [http/route](#httproute) · [http/webfile](#httpwebfile)
+  - [http/htmlview](#httphtmlview) · [http/webfile](#httpwebfile)
 - [http/middleware](#httpmiddleware)
   - [chain](#httpmiddlewarechain) · [assets](#httpmiddlewareassets) · [firewall](#httpmiddlewarefirewall) · [headers](#httpmiddlewareheaders) · [healthz](#httpmiddlewarehealthz) · [proxy](#httpmiddlewareproxy) · [recoverer](#httpmiddlewarerecoverer) · [redirect](#httpmiddlewareredirect)
 - [logging](#logging)
   - [logging/handler/logfmt](#logginghandlerlogfmt) · [logging/middleware/httplogger](#loggingmiddlewarehttplogger) · [logging/slogctx](#loggingslogctx)
 - [security](#security)
   - [aescrypt](#securityaescrypt) · [compare](#securitycompare) · [passwd](#securitypasswd) · [rng](#securityrng) · [sig](#securitysig) · [token](#securitytoken)
-- [testing/assert](#testingassert)
 - [Putting it together: a production HTTP server](#putting-it-together-a-production-http-server)
 
 ---
@@ -38,7 +33,7 @@ go get github.com/dustedcodes/go-pkg
 A few rules hold across the whole library. Knowing them up front explains most of the API choices you will see below.
 
 1. **Fail closed.** Empty allowlists deny everything (`firewall.AllowPrefixes`, `firewall.AllowHosts`). Empty trusted-proxy lists mean forwarding headers are ignored. Unknown token key IDs, expired tokens and bad signatures are rejected.
-2. **Errors, not panics.** Constructors and decoders return errors (`token.NewGenerator`, `htmlview.New`, `base62.Decode`, `redirect.ForceHTTPSFromTrusted`). Methods on nil or zero-value receivers return an `ErrUninitialized` sentinel, `false` or an empty value, or (for middleware) pass the request through, instead of panicking.
+2. **Errors, not panics.** Constructors and decoders return errors (`token.NewGenerator`, `htmlview.New`, `redirect.ForceHTTPSFromTrusted`). Methods on nil or zero-value receivers return an `ErrUninitialized` sentinel, `false` or an empty value, or (for middleware) pass the request through, instead of panicking.
 3. **No secrets in errors or logs.** Parse errors identify *which* key or line failed but never echo the raw value. The HTTP logger omits query strings and request headers by default and never logs credentials.
 4. **Defensive copies.** Keys, allowlists and maps passed into constructors are cloned. Mutating your slice afterwards will not change the middleware's behaviour, and the library never writes into your backing arrays.
 5. **Sentinel errors.** Every package that can fail exports sentinel errors. Use `errors.Is` to branch on them.
@@ -163,95 +158,6 @@ debug := parse.Bool(os.Getenv("DEBUG"), false)
 ```
 
 **Be aware:** Because errors are swallowed, use `config/env` for configuration you want to validate at startup. `parse` suits optional query parameters and similar best-effort input.
-
----
-
-## container
-
-### `container/mapsort`
-
-**Purpose:** Get a map's keys in a deterministic order. Go map iteration is randomized.
-
-| Function | Order |
-|---|---|
-| `Keys(m)` | Keys ascending |
-| `KeysDescending(m)` | Keys descending |
-| `KeysByValue(m, sortKey)` | `sortKey(value)` ascending; ties broken by key ascending |
-| `KeysByValueDescending(m, sortKey)` | `sortKey(value)` descending; ties broken by key ascending |
-
-Keys (and sort keys) must satisfy `cmp.Ordered`.
-
-```go
-import "github.com/dustedcodes/go-pkg/container/mapsort"
-
-scores := map[string]int{"bob": 7, "alice": 9, "carol": 7}
-
-for _, name := range mapsort.KeysByValueDescending(scores, func(v int) int { return v }) {
-	fmt.Println(name, scores[name]) // alice 9, bob 7, carol 7
-}
-```
-
----
-
-### `container/slicesx`
-
-**Purpose:** Small helpers that complement the standard `slices` package.
-
-| Function | Description |
-|---|---|
-| `Prepend(s, vals...) []T` | Returns a **new** slice with `vals` in front of `s` |
-| `ContainsOtherThan(s, allowed...) bool` | `true` if `s` has at least one element not in `allowed` |
-
-```go
-import "github.com/dustedcodes/go-pkg/container/slicesx"
-
-ids := slicesx.Prepend([]int{3, 4}, 1, 2)                          // [1 2 3 4]
-bad := slicesx.ContainsOtherThan([]string{"read", "admin"}, "read", "write") // true
-```
-
----
-
-## encoding
-
-### `encoding/base36` and `encoding/base62`
-
-**Purpose:** Encode integers as short, URL-friendly strings, e.g. for short links, public IDs or compact counters.
-
-| | Alphabet | Case |
-|---|---|---|
-| `base36` | `0-9 A-Z` | Encodes uppercase; **decodes case-insensitively** |
-| `base62` | `0-9 A-Z a-z` | **Case-sensitive** |
-
-**How it works:** Exact integer arithmetic (no floating-point `math.Pow`), with overflow detection on decode. Negative numbers are encoded with a leading `-`. Decoding rejects empty input, a leading `+`, and any non-alphabet character.
-
-**API** (identical in both packages)
-
-| Encode | Decode |
-|---|---|
-| `Encode(int) string` | `Decode(string) (int, error)` |
-| `EncodeInt64(int64) string` | `DecodeInt64(string) (int64, error)` |
-| `EncodeUint64(uint64) string` | `DecodeUint64(string) (uint64, error)` |
-
-Sentinels: `ErrEmptyInput`, `ErrInvalidInput`, `ErrOverflow`.
-
-```go
-import "github.com/dustedcodes/go-pkg/encoding/base62"
-
-slug := base62.EncodeUint64(9_876_543_210) // "AmOy42"
-
-n, err := base62.DecodeUint64(slug)
-switch {
-case errors.Is(err, base62.ErrInvalidInput), errors.Is(err, base62.ErrEmptyInput):
-	http.NotFound(w, r)
-case errors.Is(err, base62.ErrOverflow):
-	http.Error(w, "id out of range", http.StatusBadRequest)
-}
-```
-
-**Be aware**
-
-- These are **encodings, not obfuscation**. Sequential IDs stay guessable. Use `security/rng` or `security/token` when IDs must be unguessable.
-- Errors never echo the input, so they're safe to log.
 
 ---
 
@@ -437,35 +343,6 @@ func homeHandler(w http.ResponseWriter, r *http.Request) {
 - When `WriteView` returns `ErrWriteResponse`, **don't write an error response**: headers have already been sent.
 - Leave `HotReload` off in production and whenever `FS` is an `embed.FS`, which can't change anyway.
 - Writes to `HEAD`/`204`/`304` responses that return `http.ErrBodyNotAllowed` are not treated as errors.
-
----
-
-### `http/route`
-
-**Purpose:** A tiny helper for hand-written, nested routers ("shift path" routing).
-
-**How it works:** `ShiftPath(p)` first runs `path.Clean("/" + p)`, which normalises `..`, duplicate slashes and trailing slashes, then splits off the first segment.
-
-```go
-import "github.com/dustedcodes/go-pkg/http/route"
-
-route.ShiftPath("/users/42/posts") // "users", "/42/posts"
-route.ShiftPath("/")               // "",      "/"
-route.ShiftPath("")                // "",      "/"
-
-func (app *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	var head string
-	head, r.URL.Path = route.ShiftPath(r.URL.Path)
-	switch head {
-	case "users":
-		app.users.ServeHTTP(w, r)
-	case "":
-		app.home(w, r)
-	default:
-		http.NotFound(w, r)
-	}
-}
-```
 
 ---
 
@@ -1222,37 +1099,6 @@ userID := string(vt.Data)
 - Use a **distinct `kind`** per purpose. It's what stops a token issued for one flow from being accepted by another.
 - Key IDs are visible in the token. Don't put anything sensitive in them.
 - Keep `data` small (an ID, not a document). Store large payloads server-side and put a reference in the token.
-
----
-
-## testing/assert
-
-**Purpose:** Minimal generic assertions for tests, without a third-party testing dependency.
-
-| Function | Fails when | Stops the test? |
-|---|---|---|
-| `Equal(tb, expected, actual)` | `expected != actual` | No (`Errorf`) |
-| `NotEqual(tb, unexpected, actual)` | equal | No |
-| `SliceEqual(tb, expected, actual)` | slices differ | No |
-| `True(tb, cond)` / `False(tb, cond)` | condition is wrong | No |
-| `Error(tb, err)` | `err == nil` | No |
-| `ErrorIs(tb, err, target)` | `!errors.Is(err, target)` | No |
-| `NoError(tb, err)` | `err != nil` | **Yes** (`Fatalf`) |
-
-All helpers call `tb.Helper()`, so failures point at your test line. They accept `testing.TB` and work in benchmarks and fuzz tests too.
-
-```go
-import "github.com/dustedcodes/go-pkg/testing/assert"
-
-func TestDecode(t *testing.T) {
-	n, err := base62.Decode("Z")
-	assert.NoError(t, err)
-	assert.Equal(t, 35, n)
-
-	_, err = base62.Decode("!")
-	assert.ErrorIs(t, err, base62.ErrInvalidInput)
-}
-```
 
 ---
 

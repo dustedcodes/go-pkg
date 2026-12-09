@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/dustedcodes/go-pkg/testing/assert"
 )
 
 func Test_AtomFeed(t *testing.T) {
@@ -69,7 +67,9 @@ func Test_AtomFeed(t *testing.T) {
   </entry>
 </feed>`
 
-	assert.Equal(t, expected, string(bytes))
+	if string(bytes) != expected {
+		t.Errorf("got:\n%s\nwant:\n%s", string(bytes), expected)
+	}
 }
 
 func Test_AtomFeed_ZeroDefaults(t *testing.T) {
@@ -166,10 +166,14 @@ func Test_AtomBuildersAndMetadata(t *testing.T) {
 		)
 
 	// Clearing Source.Updated with zero time works cleanly.
-	assert.Equal(t, "", NewSource("s").SetUpdated(ts).SetUpdated(time.Time{}).Updated)
+	if got := NewSource("s").SetUpdated(ts).SetUpdated(time.Time{}).Updated; got != "" {
+		t.Errorf("Source.Updated = %q, want empty", got)
+	}
 
 	data, err := feed.ToXML(XMLOptions{})
-	assert.NoError(t, err)
+	if err != nil {
+		t.Fatalf("ToXML failed: %v", err)
+	}
 	xmlStr := string(data)
 	for _, want := range []string{
 		`<?xml version="1.0" encoding="UTF-8"?>`,

@@ -28,12 +28,6 @@ Configuration helpers for loading and parsing environment variables:
 - `config/env` — Typed, non-panicking environment variable getters (`String`, `TrimmedString`, `Require`, `Bool`, `Int`, `Int64`, `Float64`, `Duration`, `Strings`, `Prefixes`) with `ErrNotSet` and `ErrInvalidValue` sentinels.
 - `config/parse` — Whitespace-trimming, fault-tolerant typed string parsers (`Bool`, `Int`, `Int64`, `Float64`, `Duration`).
 
-### `encoding`
-
-Compact integer encoding schemes:
-- `encoding/base36` — Base36 encoding and decoding (`Encode`, `Decode`, `EncodeInt64`/`DecodeInt64`, `EncodeUint64`/`DecodeUint64`).
-- `encoding/base62` — Base62 encoding and decoding (`Encode`, `Decode`, `EncodeInt64`/`DecodeInt64`, `EncodeUint64`/`DecodeUint64`).
-
 ### `http`
 
 Utilities and middleware built on top of `net/http`:
@@ -47,7 +41,6 @@ Utilities and middleware built on top of `net/http`:
 - `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`RealIPFromTrusted`, `ForwardedHeadersFromTrusted` with RFC 7239 `Forwarded` & `X-Forwarded-*` support, `ParseTrustedProxies`, `ParseForwarded`, `PeerAddr`, `IsTrustedPeer`, `IsTrustedRequest`, `IsHTTPS`, `ClientIPFromXFF`).
 - `http/middleware/recoverer` — Panic recovery middleware (`HandlePanics` with direct `PanicHandler` and captured stack trace; properly re-panics `http.ErrAbortHandler`).
 - `http/middleware/redirect` — Safe case-insensitive HTTPS enforcement (`ForceHTTPSFromTrusted`), validated canonical host redirects (`HostsFromTrusted`), and relative `TrailingSlash` normalization.
-- `http/route` — Lightweight path routing helper (`ShiftPath`).
 - `http/webfile` — Content-sniffed `Content-Type` detection and streaming SHA-256/HMAC-SHA256 hashing for any `io.ReadSeeker` (`DetectContentType`, `SHA256`, `HMACSHA256`).
 
 ### `logging`
@@ -166,16 +159,6 @@ val, err := token.NewValidator(map[string][]byte{
 vt, err := val.Validate("session", tok) // vt.Data, vt.ValidUntil, vt.KeyID
 ```
 
-### `container`
-
-Small generic collection helpers:
-- `container/mapsort` — Generic map key sorting functions (`cmp.Ordered`).
-- `container/slicesx` — Slice helpers complementing the standard `slices` package (`Prepend`, `ContainsOtherThan`).
-
-### `testing`
-
-- `testing/assert` — Lightweight generic test assertions.
-
 ## Development
 
 Run the full local build, test (with race detector), format check, and `golangci-lint` v2 suite:
@@ -190,8 +173,6 @@ Run fuzz tests on parsers and cryptographic boundaries (one target per invocatio
 go test -fuzz=FuzzDecryptGCM -fuzztime=10s ./security/aescrypt
 go test -fuzz=FuzzVerify -fuzztime=10s ./security/passwd
 go test -fuzz=FuzzValidate -fuzztime=10s ./security/token
-go test -fuzz=FuzzDecode -fuzztime=10s ./encoding/base36
-go test -fuzz=FuzzDecode -fuzztime=10s ./encoding/base62
 go test -fuzz=FuzzProxyParsers -fuzztime=10s ./http/middleware/proxy
 go test -fuzz=FuzzParseForwarded -fuzztime=10s ./http/middleware/proxy
 go test -fuzz=FuzzParseLevel -fuzztime=10s ./logging/handler/logfmt

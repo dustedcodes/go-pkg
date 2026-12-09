@@ -46,7 +46,7 @@ Design APIs so that the **safest path is the easiest and default path**, and dan
   - Use `time.Duration` for durations and `netip.Addr`/`netip.AddrPort`/`netip.Prefix` for IPs, never raw `int` seconds or address strings in return values.
   - Report failures with `error` values wrapping sentinels, not `(ok bool, message string)` pairs; verification functions return `nil` only on success (`passwd.Verify`). Function types are defined types (`type CheckFunc func(...)`), not aliases — with `chain.Middleware = func(http.Handler) http.Handler` as the intentional exception for seamless `net/http` and third-party middleware interoperability.
   - Prefer one constructor with explicit arguments over several `NewXWithY` variants.
-- **Return errors in new constructors and decoders**: Avoid `panic` in library code (prefer error-returning constructors and decoders like `token.NewGenerator`, `base62.Decode`).
+- **Return errors in new constructors and decoders**: Avoid `panic` in library code (prefer error-returning constructors like `token.NewGenerator`, `htmlview.New`).
 - **Guard nil/zero-value receivers**: Exported methods on types that require a constructor must never panic when called on a `nil` or zero-value receiver; return an `ErrUninitialized` sentinel (or `false` for boolean checks such as `Verify`) instead (e.g., `aescrypt.GCM`, `sig.Signer`, `token.Generator`/`Validator`, `htmlview.Writer`, `logfmt.Handler`). Types with safe zero values (such as `passwd.Hasher`/`Verifier`, which default to Argon2id) must still guard `nil` receivers with `ErrUninitialized`.
 - **Sentinel errors**: Every package that can fail must export sentinel errors (`var ErrX = errors.New("<pkg>: ...")`), and returned errors must wrap them (`fmt.Errorf("...: %w", ErrX)`) so callers can branch with `errors.Is` instead of matching error strings.
 - **Defensive ownership**: Clone caller-provided slices/maps (especially cryptographic keys and allowlists) on construction so caller mutation cannot corrupt internal state, and never mutate caller backing arrays.
@@ -66,7 +66,7 @@ Avoid duplicating logic across packages or within a package so bugs, security fi
 
 - **One owner per responsibility**: Compose existing packages instead of re-implementing their behavior in another package (e.g., `http/middleware/proxy` owns all reverse-proxy header parsing and trust checks; `http/middleware/redirect` delegates HTTPS checks to `proxy.IsHTTPS`, and `logging/middleware/httplogger` logs the already-resolved request rather than re-parsing forwarding headers).
 - **Share non-public helpers via `internal/`**: When multiple packages genuinely need the same low-level parsing, validation, or normalization logic that does not belong in a public API, extract it into a focused package under `internal/` (such as `internal/netutil`) rather than copying helper functions across packages.
-- **Reuse repo packages and test helpers**: Prefer existing sibling packages (`security/compare`, `http/middleware/proxy`, `testing/assert`, etc.) over duplicating local utilities or ad-hoc assertion helpers.
+- **Reuse repo packages**: Prefer existing sibling packages (`security/compare`, `http/middleware/proxy`, etc.) over duplicating local utilities.
 
 ---
 
@@ -76,10 +76,8 @@ Avoid duplicating logic across packages or within a package so bugs, security fi
 |---|---|---|
 | `config/dotenv` | `.env` loader | Ignores `#` comments/blank lines, handles CRLF and quotes, rejects NUL bytes, does not overwrite pre-existing env vars, never echoes raw lines in parse errors; `Load` requires the file while `LoadOptional` ignores `os.ErrNotExist`. |
 | `config/env`, `config/parse` | Typed env/string getters | Clean fallbacks, reject `NaN`/`Inf` in float parsers, wrap `ErrNotSet`/`ErrInvalidValue` without echoing raw values, keep zero external dependencies. |
-| `encoding/base36`, `encoding/base62` | Integer encoders/decoders | Exact integer arithmetic (no `float64` `math.Pow`), strict ASCII validation (rejecting leading `+`), fixed errors without echoing raw input, overflow detection, safe negative handling. |
 | `http/atom`, `http/rss`, `http/sitemap` | XML feed & sitemap builders | `URLSet.XMLName` must be `xml.Name`; `ToXML(XMLOptions)` defaults to compact XML with header; `int64` media lengths; `sitemap.URL.SetPriority(float64)` clamps `[0.0, 1.0]` and clears `NaN`/`Inf`; optional attributes use `,omitempty`. |
 | `http/htmlview` | HTML template rendering | Buffer rendered output in memory before calling `w.WriteHeader`; set `Content-Type: text/html; charset=utf-8`; ignore `http.ErrBodyNotAllowed` on body writes; return error from `New` and on missing template key (`ErrTemplateNotFound` / `ErrWriteResponse`); every error wraps a sentinel; a nil or zero-value `*Writer` returns `ErrUninitialized` without writing, and a nil `http.ResponseWriter` returns `ErrNilResponseWriter`. |
-| `http/route` | Path routing (`ShiftPath`) | Always `path.Clean("/" + p)` before splitting; handle empty string without panicking. |
 | `http/webfile` | `io.ReadSeeker` file helpers | Sniff up to 512 bytes via `http.DetectContentType` (`DetectContentType`) before trusting filename extensions (preserving underlying `io.ErrUnexpectedEOF` as `ErrRead`); stream `SHA256`/`HMACSHA256` via `io.Copy`; always seek back to `io.SeekStart` (including on read errors). |
 | `http/middleware/assets` | CSS/JS bundler & static server | Protect `devMode` reloads with `sync.RWMutex` and expose bundles only via lock-safe accessors (`CSSPath`/`JSPath`/`CSSBundle`/`JSBundle`); reject empty `dirPath`; skip hidden dotfiles/dot-directories (except `.well-known`); read/serve disk files via `os.OpenRoot`/`os.OpenInRoot` + `http.ServeContent`; enforce `GET`/`HEAD` (`405`) on both bundles and static files; use `minify/v2` and SHA-256 cache busting; constructor errors wrap `ErrInvalidDirPath`/`ErrNilFS`/`ErrBuild`; a nil `*Middleware` returns empty accessors and passes requests to `next`. |
 | `http/middleware/firewall` | Body limits & CIDR/Host allowlists | Fail closed on empty allowlist (`AllowPrefixes`, `AllowHosts`); match hosts via `netutil.LookupHost` (port-less entries match any port, ported entries only that port); parse IPv4 & IPv6 via `netutil.ParseAddr` and normalize 4-in-6 CIDR prefixes via `netutil.NormalizePrefix`. |
@@ -97,7 +95,6 @@ Avoid duplicating logic across packages or within a package so bugs, security fi
 | `security/passwd` | Password hashing & policy | Argon2id (`argon2id/65536/3/2/32` default) with validated `Argon2Params`, `(*Hasher).Hash`/`(*Verifier).Verify` with `Verify` returning `(needsUpgrade, err)` where only a `nil` error means success (`ErrMismatch`, `ErrInvalidHash`, `ErrHash`, …), `Argon2Params.Validate`/`String`, strict base64 & CR/LF rejection, bounded Argon2id parameter validation with key-derivation errors returned (never panicking), `MaxPasswordBytes` (4096) cap enforced in `Hash`/`Verify` (`ErrPasswordTooLong`) before hashing, default strategy parsed once and cached, rune-based `MinLengthCheck`/`MaxLengthCheck`, `DefaultPolicy()` constructor (8–1024 runes, always within `MaxPasswordBytes`), error-returning `CheckFunc`/`PolicyFunc` defined types whose violations wrap sentinels and are split with `Violations`. |
 | `security/rng` | CSPRNG helpers | Backed by `crypto/rand`; return errors on invalid lengths/bounds (`Bytes`, `Hex`, `Base64URL`, `Int`). |
 | `security/token` | Expiring encrypted tokens | Versioned AES-GCM (`v1.<kid>.<payload>`) with `kid` key rotation and AAD binding `"v1.<kid>.<kind>"`; strict base64 & CR/LF rejection; `MaxLength` (4096) enforced in `Generate` and before decoding in `Validate` (`ErrTooLong`); reject `.` in `kind` and `keyID`; cached ciphers; guard zero/nil receivers (`ErrUninitialized`); `Validate` returns `*Validated` with payload, expiry, and `KeyID` metadata. |
-| `container/*`, `testing/assert` | Small generic helpers | Use stdlib generics (`slices`, `maps`, `cmp.Ordered`); test helpers must call `t.Helper()`. |
 
 ---
 
@@ -136,7 +133,7 @@ golangci-lint run ./...
 Testing expectations:
 - **Every package must have tests** covering happy paths, error/malformed inputs, security boundaries (e.g., spoofing, tampering, open redirect, nil inputs), and concurrency where applicable.
 - **Test helpers must call `t.Helper()`**.
-- **Fuzz testing**: Parsers and cryptographic verification paths must maintain native `Fuzz*` targets (`security/aescrypt`, `security/passwd`, `security/token`, `encoding/base36`, `encoding/base62`, `http/middleware/proxy`, `logging/handler/logfmt`, `config/dotenv`). Run modified fuzz targets with `go test -fuzz=<Target> -fuzztime=2s <pkg>`.
+- **Fuzz testing**: Parsers and cryptographic verification paths must maintain native `Fuzz*` targets (`security/aescrypt`, `security/passwd`, `security/token`, `http/middleware/proxy`, `logging/handler/logfmt`, `config/dotenv`). Run modified fuzz targets with `go test -fuzz=<Target> -fuzztime=2s <pkg>`.
 
 ---
 
