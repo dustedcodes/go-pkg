@@ -189,7 +189,7 @@ func (s *Source) SetUpdated(updated time.Time) *Source {
 // Text represents an Atom text construct (plain text or escaped HTML).
 type Text struct {
 	// Type specifies the text representation ("text" or "html").
-	Type string `xml:"type,attr"`
+	Type string `xml:"type,attr,omitempty"`
 	// Body holds the text content.
 	Body string `xml:",chardata"`
 }

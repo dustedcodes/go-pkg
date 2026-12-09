@@ -90,4 +90,17 @@ func Test_AtomFeed_ZeroDefaults(t *testing.T) {
 	if !strings.Contains(string(data), `xmlns="http://www.w3.org/2005/Atom"`) {
 		t.Errorf("expected default xmlns in %q", string(data))
 	}
+
+	// Empty Text.Type must be omitted rather than marshaling invalid type="".
+	plainData, err := (&Feed{ID: "id", Title: &Text{Body: "Hello"}, Subtitle: NewHTML("<b>Hi</b>")}).ToXML(XMLOptions{OmitHeader: true})
+	if err != nil {
+		t.Fatalf("ToXML failed: %v", err)
+	}
+	xmlStr := string(plainData)
+	if !strings.Contains(xmlStr, "<title>Hello</title>") {
+		t.Errorf("expected omitted empty type attribute in %q", xmlStr)
+	}
+	if !strings.Contains(xmlStr, `<subtitle type="html">&lt;b&gt;Hi&lt;/b&gt;</subtitle>`) {
+		t.Errorf("expected html subtitle in %q", xmlStr)
+	}
 }
