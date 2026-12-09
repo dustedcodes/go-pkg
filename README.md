@@ -151,7 +151,7 @@ Cryptographic and authentication helpers:
 - `security/passwd` — Password hashing (`Hash`/`Verify`, `Hasher`/`Verifier`; defaults to **Argon2id** with configurable `Argon2Params`, `ErrMismatch`/`ErrInvalidHash` sentinels, and automatic upgrade detection for legacy PBKDF2 hashes) and rune-aware, error-returning password policy checks (`Policy`, `CheckFunc`, `Violations`).
 - `security/rng` — Cryptographically secure random byte, hex, Base64URL, and uniform integer generation (`Bytes`, `Hex`, `Base64URL`, `Int`).
 - `security/sig` — HMAC signing and constant-time verification via `Signer` (`New`, `NewSHA256`, `Sign`, `SignHex`, `SignReader`, `Verify`, `VerifyHex`).
-- `security/token` — Authenticated, encrypted, expiring tokens (`NewGenerator` / `NewValidator` for versioned `v2` AES-GCM tokens with zero-downtime key rotation and optional legacy `v1` migration via `LegacyKeys`).
+- `security/token` — Authenticated, encrypted, expiring tokens (`NewGenerator` / `NewValidator` for versioned AES-GCM tokens with zero-downtime key rotation via key IDs).
 
 ```go
 gen, err := token.NewGenerator("k2", currentKey)
@@ -164,7 +164,7 @@ val, err := token.NewValidator(map[string][]byte{
 	"k1": previousKey,
 	"k2": currentKey,
 })
-vt, err := val.Validate("session", tok) // vt.Data, vt.ValidUntil, vt.KeyID, vt.IsLegacy
+vt, err := val.Validate("session", tok) // vt.Data, vt.ValidUntil, vt.KeyID
 ```
 
 ### `container`

@@ -38,7 +38,7 @@ Assume all external input (HTTP requests, headers, paths, query strings, multipa
 Design APIs so that the **safest path is the easiest and default path**, and dangerous mistakes are either prevented at compile time or require explicit, self-documenting opt-in.
 
 - **Safe defaults, explicit opt-in for risk**: Sensitive data stays redacted unless the caller explicitly enables it (e.g., `httplogger.Options.IncludeQuery`); proxy forwarding headers require explicit trusted proxy CIDRs (`[]netip.Prefix`) in `*FromTrusted` constructors.
-- **Strong types over raw strings**: Use `netip.Prefix`, `time.Duration`, `slog.Leveler`, and typed option structs (`headers.SecurityOptions`, `token.LegacyKeys`) instead of loosely typed strings or `any`.
+- **Strong types over raw strings**: Use `netip.Prefix`, `time.Duration`, `slog.Leveler`, and typed option structs (`headers.SecurityOptions`, `httplogger.Options`, `logfmt.Options`) instead of loosely typed strings or `any`.
 - **Consistent API shapes**:
   - Options structs are passed **by value** and their zero value means safe defaults (`logfmt.Options`, `htmlview.Options`, `httplogger.Options`, …).
   - Middleware without configuration is itself a `chain.Middleware` (`healthz.LivenessProbe`, `redirect.TrailingSlash`); configurable middleware constructors return `chain.Middleware` (or `(chain.Middleware, error)` when they validate input). No `enable bool` parameters: callers omit a middleware to disable it (`chain.Compose` skips `nil`).
@@ -50,7 +50,7 @@ Design APIs so that the **safest path is the easiest and default path**, and dan
 - **Guard nil/zero-value receivers**: Exported methods on types that require a constructor must never panic when called on a `nil` or zero-value receiver; return an `ErrUninitialized` sentinel (or `false` for boolean checks such as `Verify`) instead (e.g., `aescrypt.GCM`, `sig.Signer`, `token.Generator`/`Validator`, `passwd.Hasher`/`Verifier`).
 - **Sentinel errors**: Every package that can fail must export sentinel errors (`var ErrX = errors.New("<pkg>: ...")`), and returned errors must wrap them (`fmt.Errorf("...: %w", ErrX)`) so callers can branch with `errors.Is` instead of matching error strings.
 - **Defensive ownership**: Clone caller-provided slices/maps (especially cryptographic keys and allowlists) on construction so caller mutation cannot corrupt internal state, and never mutate caller backing arrays (e.g., `pkcs7.Pad`).
-- **Design for rotation and migration**: Version wire formats (`v2.<kid>.<payload>`) and support upgrade signaling (`needsUpgrade` in `security/passwd`, `LegacyKeys` in `security/token`) so consumers can rotate keys or algorithms with zero downtime.
+- **Design for rotation and migration**: Version wire formats (`v1.<kid>.<payload>`) and support upgrade signaling (`needsUpgrade` in `security/passwd`, key-ring rotation via `KeyID` in `security/token`) so consumers can rotate keys or algorithms with zero downtime.
 
 ### C. Minimal External Dependencies (Prefer the Go Standard Library)
 
@@ -97,7 +97,7 @@ Avoid duplicating logic across packages or within a package so bugs, security fi
 | `security/pkcs7` | PKCS#7 padding | Constant-time `Unpad`; reject `padLen == 0` or `padLen > blockSize`; enforce `1 <= blockSize <= 255`; `Pad` allocates a fresh slice. |
 | `security/passwd` | Password hashing & policy | Argon2id default (`argon2id/65536/3/2/32`) with validated `Argon2Params`, `(*Hasher).Hash`/`(*Verifier).Verify` with `Verify` returning `(needsUpgrade, err)` where only a `nil` error means success (`ErrMismatch`, `ErrInvalidHash`, `ErrHash`, …), `Argon2Params.Validate`/`String`, strict base64 & CR/LF rejection, bounded legacy PBKDF2 support via stdlib `crypto/pbkdf2` with key-derivation errors returned (never panicking), rune-based `MinLengthCheck`/`MaxLengthCheck`, `DefaultPolicy()` constructor, error-returning `CheckFunc`/`PolicyFunc` defined types whose violations wrap sentinels and are split with `Violations`. |
 | `security/rng` | CSPRNG helpers | Backed by `crypto/rand`; return errors on invalid lengths/bounds (`Bytes`, `Hex`, `Base64URL`, `Int`). |
-| `security/token` | Expiring encrypted tokens | `v2` AES-GCM with `kid` key rotation and AAD binding `"v2.<kid>.<kind>"`; optional `LegacyKeys` for `v1` migration; strict base64 & CR/LF rejection; reject `.` in `kind` and `keyID`; cached ciphers/signers; guard zero/nil receivers (`ErrUninitialized`); `Validate` returns `*Validated` with version and key ID metadata. |
+| `security/token` | Expiring encrypted tokens | Versioned AES-GCM (`v1.<kid>.<payload>`) with `kid` key rotation and AAD binding `"v1.<kid>.<kind>"`; strict base64 & CR/LF rejection; reject `.` in `kind` and `keyID`; cached ciphers; guard zero/nil receivers (`ErrUninitialized`); `Validate` returns `*Validated` with payload, expiry, and `KeyID` metadata. |
 | `container/*`, `testing/assert` | Small generic helpers | Use stdlib generics (`slices`, `maps`, `cmp.Ordered`); test helpers must call `t.Helper()`. |
 
 ---

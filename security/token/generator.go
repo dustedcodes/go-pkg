@@ -1,8 +1,7 @@
 // Package token provides authenticated, encrypted, expiring token generation and validation.
 //
-// NewGenerator and NewValidator emit and verify versioned v2 tokens encrypted with
-// AES-GCM (AEAD) and support zero-downtime key rotation via key IDs (with optional
-// LegacyKeys validation for migrating existing v1 tokens).
+// NewGenerator and NewValidator emit and verify versioned AES-GCM (AEAD) tokens
+// supporting zero-downtime key rotation via URL-safe key IDs.
 package token
 
 import (
@@ -15,33 +14,28 @@ import (
 	"github.com/dustedcodes/go-pkg/security/aescrypt"
 )
 
-const v2Prefix = "v2"
+const tokenVersion = "v1"
 
 var (
 	// ErrExpired indicates that a valid token has passed its expiration timestamp.
 	ErrExpired = errors.New("token: expired")
 	// ErrInvalid indicates that a token is empty, malformed, tampered, or fails authentication.
 	ErrInvalid = errors.New("token: invalid token")
-	// ErrUnknownKeyID indicates that a v2 token references a key ID not present in the validator's key ring.
+	// ErrUnknownKeyID indicates that a token references a valid key ID not present in the validator's key ring.
 	ErrUnknownKeyID = errors.New("token: unknown key ID")
 	// ErrInvalidKind indicates that the token kind argument is empty or contains '.'.
 	ErrInvalidKind = errors.New("token: invalid kind")
 	// ErrInvalidTTL indicates that a non-positive TTL was passed to Generate.
 	ErrInvalidTTL = errors.New("token: ttl must be positive")
-	// ErrLegacyDisabled indicates that a v1 token was presented to a validator without legacy keys configured.
-	ErrLegacyDisabled = errors.New("token: legacy v1 tokens are not enabled")
 	// ErrUninitialized indicates that a nil or zero-value Generator or Validator was used without calling a constructor.
 	ErrUninitialized = errors.New("token: generator or validator is not initialized")
 	// ErrInvalidKeyID indicates that a key ID is empty or contains characters outside [A-Za-z0-9_-].
 	ErrInvalidKeyID = errors.New("token: invalid key ID")
-	// ErrInvalidKey indicates that an encryption or signing key is invalid (e.g., an AES key
-	// that is not 16, 24, or 32 bytes long). It also wraps the underlying aescrypt or sig error.
+	// ErrInvalidKey indicates that an encryption key is invalid (e.g., not 16, 24, or 32 bytes long).
+	// It also wraps the underlying aescrypt error.
 	ErrInvalidKey = errors.New("token: invalid key")
 	// ErrNoKeys indicates that NewValidator was called with an empty key ring.
 	ErrNoKeys = errors.New("token: key ring must not be empty")
-	// ErrInvalidLegacyKeys indicates that more than one LegacyKeys value was passed to
-	// NewValidator or that the legacy encryption or signing key is invalid.
-	ErrInvalidLegacyKeys = errors.New("token: invalid legacy keys")
 	// ErrGenerate indicates that encrypting a new token failed (e.g., the random source failed).
 	ErrGenerate = errors.New("token: failed generating token")
 )
@@ -60,18 +54,18 @@ func validKeyID(keyID string) bool {
 	return true
 }
 
-func v2AAD(keyID, kind string) []byte {
-	return []byte(v2Prefix + "." + keyID + "." + kind)
+func tokenAAD(keyID, kind string) []byte {
+	return []byte(tokenVersion + "." + keyID + "." + kind)
 }
 
-// Generator generates authenticated, encrypted, expiring v2 AES-GCM tokens.
+// Generator generates authenticated, encrypted, expiring AES-GCM tokens.
 type Generator struct {
 	now    func() time.Time
 	keyID  string
 	cipher *aescrypt.GCM
 }
 
-// NewGenerator creates a v2 AES-GCM (AEAD) token generator bound to keyID for key rotation.
+// NewGenerator creates an AES-GCM (AEAD) token generator bound to keyID for key rotation.
 // keyID must be non-empty and contain only URL-safe characters [A-Za-z0-9_-];
 // encryptionKey must be 16, 24, or 32 bytes. Returned errors wrap ErrInvalidKeyID or ErrInvalidKey.
 func NewGenerator(keyID string, encryptionKey []byte) (*Generator, error) {
@@ -111,13 +105,13 @@ func (g *Generator) Generate(kind string, data []byte, ttl time.Duration) (strin
 	encodedData := base64.RawURLEncoding.EncodeToString(data)
 
 	plainText := fmt.Sprintf("%s.%s", encodedData, expiry.Format(time.RFC3339Nano))
-	ciphertext, err := g.cipher.Encrypt([]byte(plainText), v2AAD(g.keyID, kind))
+	ciphertext, err := g.cipher.Encrypt([]byte(plainText), tokenAAD(g.keyID, kind))
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrGenerate, err)
 	}
 	return fmt.Sprintf(
 		"%s.%s.%s",
-		v2Prefix,
+		tokenVersion,
 		g.keyID,
 		base64.RawURLEncoding.EncodeToString(ciphertext),
 	), nil

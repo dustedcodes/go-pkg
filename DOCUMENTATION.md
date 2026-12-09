@@ -1180,16 +1180,15 @@ s512, err := sig.New(sha512.New, key)
 
 **How it works**
 
-- **Wire format (v2):**
+- **Wire format:**
 
   ```
-  v2.<keyID>.<base64url( nonce || AES-GCM( base64url(data) "." expiryRFC3339Nano ) || tag )>
+  v1.<keyID>.<base64url( nonce || AES-GCM( base64url(data) "." expiryRFC3339Nano ) || tag )>
   ```
 
   The payload and expiry are **encrypted**, so clients can't read them, and **authenticated**, so they can't be changed.
-- **Kind binding:** The AAD is `"v2.<keyID>.<kind>"`. A token issued as `"password-reset"` won't validate as `"email-verify"`, even with the same key.
-- **Key rotation:** The generator signs with one key ID. The validator holds a key ring (`map[keyID]key`) and picks the key using the ID in the token. To rotate, add the new key to every validator, switch the generator to it, and remove the old key once its tokens have expired. No downtime is needed.
-- **Legacy v1:** Pass `LegacyKeys{EncryptionKey, SigningKey}` to `NewValidator` to keep accepting old v1 tokens (AES-CBC + HMAC-SHA256) during a migration. `Validated.IsLegacy` tells you to re-issue them.
+- **Kind binding:** The AAD is `"v1.<keyID>.<kind>"`. A token issued as `"password-reset"` won't validate as `"email-verify"`, even with the same key.
+- **Key rotation:** The generator encrypts with one key ID. The validator holds a key ring (`map[keyID]key`) and picks the key using the ID in the token. To rotate, add the new key to every validator, switch the generator to it, and remove the old key once its tokens have expired. No downtime is needed.
 - **Strict parsing:** Base64 decoding is strict (`RawURLEncoding.Strict()`), CR/LF is rejected, and `.` isn't allowed in `kind` or key IDs. Key IDs must match `[A-Za-z0-9_-]+`.
 
 **API**
@@ -1198,13 +1197,13 @@ s512, err := sig.New(sha512.New, key)
 |---|---|
 | `NewGenerator(keyID, key) (*Generator, error)` | `key` is 16/24/32 bytes |
 | `(*Generator).Generate(kind, data, ttl) (string, error)` | `ttl > 0` |
-| `NewValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, error)` | At most one `LegacyKeys` |
-| `(*Validator).Validate(kind, tok) (*Validated, error)` | Returns `Data`, `ValidUntil`, `KeyID`, `Version`, `IsLegacy` |
+| `NewValidator(keys map[string][]byte) (*Validator, error)` | Key ring keyed by URL-safe key ID |
+| `(*Validator).Validate(kind, tok) (*Validated, error)` | Returns `Data`, `ValidUntil`, `KeyID` |
 
 Sentinels:
-- **Validation:** `ErrExpired`, `ErrInvalid`, `ErrUnknownKeyID`, `ErrInvalidKind`, `ErrLegacyDisabled`, `ErrUninitialized`.
+- **Validation:** `ErrExpired`, `ErrInvalid`, `ErrUnknownKeyID`, `ErrInvalidKind`, `ErrUninitialized`.
 - **Generation:** `ErrInvalidKind`, `ErrInvalidTTL`, `ErrGenerate`, `ErrUninitialized`.
-- **Construction:** `ErrInvalidKeyID`, `ErrInvalidKey` (also wraps the `aescrypt` error), `ErrNoKeys`, `ErrInvalidLegacyKeys`.
+- **Construction:** `ErrInvalidKeyID`, `ErrInvalidKey` (also wraps the `aescrypt` error), `ErrNoKeys`.
 
 ```go
 import "github.com/dustedcodes/go-pkg/security/token"
@@ -1243,7 +1242,6 @@ userID := string(vt.Data)
 - Tokens are **stateless**: there's no built-in revocation or one-time-use. For password resets and similar flows, record that a token has been used, or bind it to state that changes on use (e.g. include the current password-hash version in `data`).
 - Use a **distinct `kind`** per purpose. It's what stops a token issued for one flow from being accepted by another.
 - Key IDs are visible in the token. Don't put anything sensitive in them.
-- `LegacyKeys` keeps the older, weaker v1 format working. Remove it once the migration window is over.
 
 ---
 
