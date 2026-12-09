@@ -3,7 +3,7 @@ package chain
 import (
 	"net/http"
 	"net/http/httptest"
-	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -26,7 +26,7 @@ func TestCompose_OrderAndNilSkip(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 
 	want := []string{"first", "second", "handler"}
-	if !reflect.DeepEqual(order, want) {
+	if !slices.Equal(order, want) {
 		t.Fatalf("execution order = %v, want %v", order, want)
 	}
 }
@@ -54,7 +54,17 @@ func TestCompose_ClonesSliceAndGuardsNilNext(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("nil next status = %d, want 404", rec.Code)
 	}
-	if !reflect.DeepEqual(called, []string{"orig"}) {
+	if !slices.Equal(called, []string{"orig"}) {
 		t.Fatalf("called = %v, want [orig]", called)
+	}
+
+	// A middleware returning nil must not replace next with nil.
+	nilReturning := func(http.Handler) http.Handler { return nil }
+	rec2 := httptest.NewRecorder()
+	Compose(nilReturning)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})).ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("nil-returning middleware status = %d, want 200", rec2.Code)
 	}
 }

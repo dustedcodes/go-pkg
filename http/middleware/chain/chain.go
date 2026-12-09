@@ -21,7 +21,9 @@ func Compose(middlewares ...Middleware) Middleware {
 		}
 		for _, middleware := range slices.Backward(mws) {
 			if middleware != nil {
-				next = middleware(next)
+				if wrapped := middleware(next); wrapped != nil {
+					next = wrapped
+				}
 			}
 		}
 		return next

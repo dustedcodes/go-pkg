@@ -69,6 +69,14 @@ func TestLimitRequestSize(t *testing.T) {
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413", rec.Code)
 	}
+
+	// Nil r.Body must not panic when read or closed after LimitRequestSize.
+	recNilBody := httptest.NewRecorder()
+	reqNilBody := &http.Request{Method: http.MethodGet}
+	handler.ServeHTTP(recNilBody, reqNilBody)
+	if recNilBody.Code != http.StatusOK {
+		t.Fatalf("nil body status = %d, want 200", recNilBody.Code)
+	}
 }
 
 func TestAllowHosts_CaseInsensitiveAndFailClosed(t *testing.T) {
