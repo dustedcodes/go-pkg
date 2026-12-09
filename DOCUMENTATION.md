@@ -1323,11 +1323,12 @@ func run() error {
 	}
 
 	isProd := env.TrimmedString("ENV", "dev") == "prod"
+	port := env.TrimmedString("PORT", "8080")
 	trusted, err := env.Prefixes("TRUSTED_PROXIES", nil) // empty ⇒ forwarding headers ignored
 	if err != nil {
 		return err
 	}
-	hosts := env.Strings("PUBLIC_HOSTS", ",", []string{"localhost"})
+	hosts := env.Strings("PUBLIC_HOSTS", ",", []string{"localhost:" + port})
 
 	logHandler := logfmt.NewHandler(logfmt.Options{
 		Level:       logfmt.ParseLevelOrDefault(os.Getenv("LOG_LEVEL"), slog.LevelInfo),
@@ -1361,7 +1362,7 @@ func run() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		slogctx.Info(r.Context(), "rendering home")
-		w.Write([]byte("hello"))
+		_, _ = w.Write([]byte("hello"))
 	})
 
 	handler := chain.Compose(
@@ -1378,7 +1379,7 @@ func run() error {
 	)(mux)
 
 	srv := &http.Server{
-		Addr:              ":" + env.TrimmedString("PORT", "8080"),
+		Addr:              ":" + port,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}

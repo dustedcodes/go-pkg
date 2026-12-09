@@ -142,9 +142,9 @@ func lastHeaderToken(values []string) string {
 	return last
 }
 
-// IsHTTPS reports whether r arrived over HTTPS — either directly via TLS or via
-// a trusted RFC 7239 Forwarded proto parameter or the last X-Forwarded-Proto token
-// ("https") from a peer within trustedProxies.
+// IsHTTPS reports whether r arrived over HTTPS — either directly via TLS or (for HTTP
+// requests where r.Proto starts with "HTTP") via a trusted RFC 7239 Forwarded proto
+// parameter or the last X-Forwarded-Proto token ("https") from a peer within trustedProxies.
 func IsHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
 	if r == nil {
 		return false

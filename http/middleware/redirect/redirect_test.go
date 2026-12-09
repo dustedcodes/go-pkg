@@ -154,7 +154,7 @@ func TestRedirect_CaseInsensitiveMapCloneAndProxyComposition(t *testing.T) {
 	})
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 
-	// Enabled with no usable hosts returns ErrNoAllowedHosts; disabled returns pass-through.
+	// Calling ForceHTTPSFromTrusted with no usable hosts returns ErrNoAllowedHosts.
 	if _, err := ForceHTTPSFromTrusted(trusted); !errors.Is(err, ErrNoAllowedHosts) {
 		t.Fatalf("zero hosts err = %v, want ErrNoAllowedHosts", err)
 	}

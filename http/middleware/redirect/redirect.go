@@ -115,8 +115,8 @@ func ForceHTTPSFromTrusted(
 	}, nil
 }
 
-// TrailingSlash redirects requests with a trailing slash (other than "/")
-// to a safe relative path without the trailing slash.
+// TrailingSlash redirects HTTP requests (where r.Proto starts with "HTTP") with a
+// trailing slash (other than "/") to a safe relative path without the trailing slash.
 func TrailingSlash(next http.Handler) http.Handler {
 	if next == nil {
 		next = http.NotFoundHandler()
