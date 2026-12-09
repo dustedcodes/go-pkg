@@ -55,7 +55,8 @@ func NewValidator(keys map[string][]byte) (*Validator, error) {
 // Validate verifies the authenticity, decrypts the payload, and checks the kind and expiry of a token.
 // The returned Validated value carries the payload together with expiry and key ID metadata.
 // Returned errors wrap exported sentinels (ErrExpired, ErrInvalid, ErrUnknownKeyID,
-// ErrInvalidKind, ErrUninitialized) for inspection via errors.Is.
+// ErrInvalidKind, ErrUninitialized, and ErrTooLong for tokens longer than MaxLength) for
+// inspection via errors.Is.
 func (v *Validator) Validate(kind, tok string) (*Validated, error) {
 	if v == nil || len(v.ciphers) == 0 {
 		return nil, ErrUninitialized
@@ -65,6 +66,9 @@ func (v *Validator) Validate(kind, tok string) (*Validated, error) {
 	}
 	if tok == "" {
 		return nil, fmt.Errorf("%w: empty token", ErrInvalid)
+	}
+	if len(tok) > MaxLength {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, ErrTooLong)
 	}
 	// Reject CR/LF explicitly: Go's base64.Strict() ignores \r and \n, which would make tokens malleable.
 	if strings.ContainsAny(tok, "\r\n") {

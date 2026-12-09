@@ -1192,6 +1192,7 @@ s512, err := sig.New(sha512.New, key)
 - **Kind binding:** The AAD is `"v1.<keyID>.<kind>"`. A token issued as `"password-reset"` won't validate as `"email-verify"`, even with the same key.
 - **Key rotation:** The generator encrypts with one key ID. The validator holds a key ring (`map[keyID]key`) and picks the key using the ID in the token. To rotate, add the new key to every validator, switch the generator to it, and remove the old key once its tokens have expired. No downtime is needed.
 - **Strict parsing:** Base64 decoding is strict (`RawURLEncoding.Strict()`), CR/LF is rejected, and `.` isn't allowed in `kind` or key IDs. Key IDs must match `[A-Za-z0-9_-]+`.
+- **Length limit:** Tokens are at most `MaxLength` (4096) bytes. `Validate` rejects longer input before decoding anything, and `Generate` returns `ErrTooLong` instead of issuing a token that wouldn't validate (or fit in a URL or cookie). That leaves about 2.2 KiB for `data` (slightly less with long key IDs).
 
 **API**
 
@@ -1203,8 +1204,8 @@ s512, err := sig.New(sha512.New, key)
 | `(*Validator).Validate(kind, tok) (*Validated, error)` | Returns `Data`, `ValidUntil`, `KeyID` |
 
 Sentinels:
-- **Validation:** `ErrExpired`, `ErrInvalid`, `ErrUnknownKeyID`, `ErrInvalidKind`, `ErrUninitialized`.
-- **Generation:** `ErrInvalidKind`, `ErrInvalidTTL`, `ErrGenerate`, `ErrUninitialized`.
+- **Validation:** `ErrExpired`, `ErrInvalid`, `ErrUnknownKeyID`, `ErrInvalidKind`, `ErrUninitialized`, `ErrTooLong` (wrapped together with `ErrInvalid`).
+- **Generation:** `ErrInvalidKind`, `ErrInvalidTTL`, `ErrTooLong`, `ErrGenerate`, `ErrUninitialized`.
 - **Construction:** `ErrInvalidKeyID`, `ErrInvalidKey` (also wraps the `aescrypt` error), `ErrNoKeys`.
 
 ```go
@@ -1244,6 +1245,7 @@ userID := string(vt.Data)
 - Tokens are **stateless**: there's no built-in revocation or one-time-use. For password resets and similar flows, record that a token has been used, or bind it to state that changes on use (e.g. include the current password-hash version in `data`).
 - Use a **distinct `kind`** per purpose. It's what stops a token issued for one flow from being accepted by another.
 - Key IDs are visible in the token. Don't put anything sensitive in them.
+- Keep `data` small (an ID, not a document). Store large payloads server-side and put a reference in the token.
 
 ---
 

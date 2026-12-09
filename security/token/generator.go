@@ -16,6 +16,11 @@ import (
 
 const tokenVersion = "v1"
 
+// MaxLength is the maximum length in bytes of a token produced by Generate or accepted by
+// Validate. It keeps tokens within common URL and cookie size limits and bounds the work
+// Validate performs on untrusted input before decoding or decrypting anything.
+const MaxLength = 4096
+
 var (
 	// ErrExpired indicates that a valid token has passed its expiration timestamp.
 	ErrExpired = errors.New("token: expired")
@@ -36,6 +41,9 @@ var (
 	ErrInvalidKey = errors.New("token: invalid key")
 	// ErrNoKeys indicates that NewValidator was called with an empty key ring.
 	ErrNoKeys = errors.New("token: key ring must not be empty")
+	// ErrTooLong indicates that a token would exceed (Generate) or exceeds (Validate) MaxLength.
+	// Validate wraps it together with ErrInvalid.
+	ErrTooLong = errors.New("token: token exceeds maximum length")
 	// ErrGenerate indicates that encrypting a new token failed (e.g., the random source failed).
 	ErrGenerate = errors.New("token: failed generating token")
 )
@@ -85,7 +93,8 @@ func NewGenerator(keyID string, encryptionKey []byte) (*Generator, error) {
 
 // Generate encrypts and authenticates data with a token kind and positive time-to-live.
 // kind must be non-empty and must not contain '.'. ttl must be > 0.
-// Returns ErrUninitialized, ErrInvalidKind, or ErrInvalidTTL on invalid receiver or arguments.
+// Returns ErrUninitialized, ErrInvalidKind, or ErrInvalidTTL on invalid receiver or arguments,
+// and ErrTooLong if the resulting token would exceed MaxLength.
 func (g *Generator) Generate(kind string, data []byte, ttl time.Duration) (string, error) {
 	if g == nil || g.cipher == nil {
 		return "", ErrUninitialized
@@ -109,10 +118,14 @@ func (g *Generator) Generate(kind string, data []byte, ttl time.Duration) (strin
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrGenerate, err)
 	}
-	return fmt.Sprintf(
+	tok := fmt.Sprintf(
 		"%s.%s.%s",
 		tokenVersion,
 		g.keyID,
 		base64.RawURLEncoding.EncodeToString(ciphertext),
-	), nil
+	)
+	if len(tok) > MaxLength {
+		return "", fmt.Errorf("%w: %d bytes exceeds %d; store large payloads server-side and embed a reference", ErrTooLong, len(tok), MaxLength)
+	}
+	return tok, nil
 }
