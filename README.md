@@ -15,6 +15,10 @@ Reusable Go packages for building web services and applications at Dusted Codes.
 go get github.com/dustedcodes/go-pkg
 ```
 
+## Documentation
+
+See [DOCUMENTATION.md](DOCUMENTATION.md) for the full reference of every package: its purpose, how it works, usage examples, and important caveats.
+
 ## Packages
 
 ### `config`

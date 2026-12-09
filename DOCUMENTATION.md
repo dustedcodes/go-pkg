@@ -1,0 +1,1362 @@
+# go-pkg Documentation
+
+Complete reference for every package in `github.com/dustedcodes/go-pkg`: what each one is for, how it works, how to use it, and the things worth knowing before you put it in production.
+
+- **Module**: `github.com/dustedcodes/go-pkg`
+- **Go version**: `1.27.4` or later
+- **External dependencies**: `github.com/tdewolff/minify/v2` (asset minification), `go.opentelemetry.io/otel/trace` (trace correlation in logging), and `golang.org/x/crypto` (Argon2id). Everything else is built on the standard library.
+
+```bash
+go get github.com/dustedcodes/go-pkg
+```
+
+## Contents
+
+- [Design principles that apply everywhere](#design-principles-that-apply-everywhere)
+- [config](#config)
+  - [config/dotenv](#configdotenv) · [config/env](#configenv) · [config/parse](#configparse)
+- [container](#container)
+  - [container/mapsort](#containermapsort) · [container/slicesx](#containerslicesx)
+- [encoding](#encoding)
+  - [encoding/base36 and encoding/base62](#encodingbase36-and-encodingbase62)
+- [http](#http)
+  - [http/atom](#httpatom) · [http/rss](#httprss) · [http/sitemap](#httpsitemap)
+  - [http/htmlview](#httphtmlview) · [http/route](#httproute) · [http/webfile](#httpwebfile)
+- [http/middleware](#httpmiddleware)
+  - [chain](#httpmiddlewarechain) · [assets](#httpmiddlewareassets) · [firewall](#httpmiddlewarefirewall) · [headers](#httpmiddlewareheaders) · [healthz](#httpmiddlewarehealthz) · [proxy](#httpmiddlewareproxy) · [recoverer](#httpmiddlewarerecoverer) · [redirect](#httpmiddlewareredirect)
+- [logging](#logging)
+  - [logging/handler/logfmt](#logginghandlerlogfmt) · [logging/middleware/httplogger](#loggingmiddlewarehttplogger) · [logging/slogctx](#loggingslogctx)
+- [security](#security)
+  - [aescrypt](#securityaescrypt) · [compare](#securitycompare) · [passwd](#securitypasswd) · [pkcs7](#securitypkcs7) · [rng](#securityrng) · [sig](#securitysig) · [token](#securitytoken)
+- [testing/assert](#testingassert)
+- [Putting it together: a production HTTP server](#putting-it-together-a-production-http-server)
+
+---
+
+## Design principles that apply everywhere
+
+A few rules hold across the whole library. Knowing them up front explains most of the API choices you will see below.
+
+1. **Fail closed.** Empty allowlists deny everything (`firewall.AllowPrefixes`, `firewall.AllowHosts`). Empty trusted-proxy lists mean forwarding headers are ignored. Unknown token key IDs, expired tokens and bad signatures are rejected.
+2. **Errors, not panics.** Constructors and decoders return errors (`token.NewGenerator`, `htmlview.New`, `base62.Decode`, `redirect.ForceHTTPSFromTrusted`). Methods on nil or zero-value receivers return an `ErrUninitialized` sentinel (or `false`) instead of panicking.
+3. **No secrets in errors or logs.** Parse errors identify *which* key or line failed but never echo the raw value. The HTTP logger omits query strings and request headers by default and never logs credentials.
+4. **Defensive copies.** Keys, allowlists and maps passed into constructors are cloned. Mutating your slice afterwards will not change the middleware's behaviour, and the library never writes into your backing arrays.
+5. **Sentinel errors.** Every package that can fail exports sentinel errors. Use `errors.Is` to branch on them.
+6. **Goroutine safety.** All middleware, `slog.Handler` implementations, ciphers, signers, hashers and token generators/validators are safe for concurrent use.
+
+---
+
+## config
+
+### `config/dotenv`
+
+**Purpose:** Load `.env` files into the process environment (or parse them into a map) for local development and container configuration.
+
+**How it works:** The file is read line by line. Each `KEY=VALUE` pair is parsed and then set with `os.Setenv`, **unless the variable already exists in the environment**. This means real environment variables (from Kubernetes, Docker, your shell) always beat the `.env` file.
+
+Supported syntax:
+
+| Feature | Behaviour |
+|---|---|
+| `# comment` and blank lines | Ignored |
+| `export KEY=value` | `export ` prefix is stripped |
+| `KEY="value"` / `KEY='value'` | Surrounding quotes are stripped |
+| UTF-8 BOM at file start | Stripped |
+| Windows `\r\n` line endings | Handled |
+| Duplicate keys in one file | Last value wins |
+| NUL bytes in keys or values | Rejected with an error |
+
+**API**
+
+| Function | Description |
+|---|---|
+| `Load(filePath string) error` | Loads the file. Returns an error if it doesn't exist. |
+| `LoadOptional(filePath string) error` | Like `Load`, but returns `nil` if the file doesn't exist. |
+| `Parse(r io.Reader) (map[string]string, error)` | Parses without touching the environment. |
+
+**Usage**
+
+```go
+import "github.com/dustedcodes/go-pkg/config/dotenv"
+
+func main() {
+	// In production the file usually doesn't exist; real env vars are used instead.
+	if err := dotenv.LoadOptional(".env"); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+```go
+vars, err := dotenv.Parse(strings.NewReader("PORT=8080\n# comment\nexport NAME='app'\n"))
+// vars == map[string]string{"PORT": "8080", "NAME": "app"}
+```
+
+**Be aware**
+
+- Pre-existing environment variables are **never overwritten**. If a value from `.env` isn't taking effect, check whether it's already set in your shell.
+- Parse errors report the line number but never the line's content, so secrets in a malformed line don't leak into logs.
+- There's no variable interpolation (`${OTHER}`) and no multi-line values.
+
+---
+
+### `config/env`
+
+**Purpose:** Typed environment-variable getters with fallback defaults that return errors instead of silently swallowing bad values.
+
+**How it works:** Each getter reads the variable. If it's unset or whitespace-only, the fallback is returned with a `nil` error. If it's set but can't be parsed, an error wrapping `ErrInvalidValue` is returned. The error names the key but not the raw value.
+
+**API**
+
+| Function | Unset / blank | Notes |
+|---|---|---|
+| `String(key, fallback) string` | fallback only if **unset** | `KEY=""` returns `""` |
+| `TrimmedString(key, fallback) string` | fallback if unset or blank | Trims whitespace |
+| `Require(key) (string, error)` | `ErrNotSet` | For mandatory settings |
+| `Bool(key, fallback) (bool, error)` | fallback | `strconv.ParseBool` syntax |
+| `Int`, `Int64` | fallback | |
+| `Float64(key, fallback)` | fallback | Rejects `NaN` and `±Inf` |
+| `Duration(key, fallback)` | fallback | `time.ParseDuration` syntax, e.g. `30s` |
+| `Strings(key, sep, fallback) []string` | fallback | Splits on `sep` (default `,`), trims, drops empties |
+| `Prefixes(key, fallback) ([]netip.Prefix, error)` | clone of fallback | Comma-separated CIDRs and/or bare IPs |
+
+Sentinels: `ErrNotSet`, `ErrInvalidValue`.
+
+**Usage**
+
+```go
+import "github.com/dustedcodes/go-pkg/config/env"
+
+dsn, err := env.Require("DATABASE_URL")
+if err != nil {
+	return err // wraps env.ErrNotSet
+}
+
+port, err := env.Int("PORT", 8080)
+timeout, err := env.Duration("HTTP_TIMEOUT", 15*time.Second)
+hosts := env.Strings("ALLOWED_HOSTS", ",", []string{"localhost"})
+
+// "10.0.0.0/8, 192.168.1.10, ::1" → normalized prefixes (/32 and /128 for bare IPs)
+trusted, err := env.Prefixes("TRUSTED_PROXIES", nil)
+```
+
+**Be aware**
+
+- `String` and `TrimmedString` differ on purpose: `String` treats an explicit empty value as a real value; `TrimmedString` treats it as unset.
+- `Prefixes` masks host bits (`10.1.2.3/8` becomes `10.0.0.0/8`) and converts IPv4-mapped IPv6 prefixes to native IPv4, so the result is ready to feed straight into `proxy`, `firewall`, `redirect` or `httplogger`.
+
+---
+
+### `config/parse`
+
+**Purpose:** Lenient string → type parsers that never fail. You get the fallback on any bad input.
+
+**API:** `Bool`, `Int`, `Int64`, `Float64`, `Duration`, each with the shape `(val string, fallback T) T`. Input is whitespace-trimmed first. `Float64` returns the fallback for `NaN`/`±Inf`.
+
+```go
+import "github.com/dustedcodes/go-pkg/config/parse"
+
+page := parse.Int(r.URL.Query().Get("page"), 1)
+debug := parse.Bool(os.Getenv("DEBUG"), false)
+```
+
+**Be aware:** Because errors are swallowed, use `config/env` for configuration you want to validate at startup. `parse` suits optional query parameters and similar best-effort input.
+
+---
+
+## container
+
+### `container/mapsort`
+
+**Purpose:** Get a map's keys in a deterministic order. Go map iteration is randomized.
+
+| Function | Order |
+|---|---|
+| `Keys(m)` | Keys ascending |
+| `KeysDescending(m)` | Keys descending |
+| `KeysByValue(m, sortKey)` | `sortKey(value)` ascending; ties broken by key ascending |
+| `KeysByValueDescending(m, sortKey)` | `sortKey(value)` descending; ties broken by key ascending |
+
+Keys (and sort keys) must satisfy `cmp.Ordered`.
+
+```go
+import "github.com/dustedcodes/go-pkg/container/mapsort"
+
+scores := map[string]int{"bob": 7, "alice": 9, "carol": 7}
+
+for _, name := range mapsort.KeysByValueDescending(scores, func(v int) int { return v }) {
+	fmt.Println(name, scores[name]) // alice 9, bob 7, carol 7
+}
+```
+
+---
+
+### `container/slicesx`
+
+**Purpose:** Small helpers that complement the standard `slices` package.
+
+| Function | Description |
+|---|---|
+| `Prepend(s, vals...) []T` | Returns a **new** slice with `vals` in front of `s` |
+| `ContainsOtherThan(s, allowed...) bool` | `true` if `s` has at least one element not in `allowed` |
+
+```go
+import "github.com/dustedcodes/go-pkg/container/slicesx"
+
+ids := slicesx.Prepend([]int{3, 4}, 1, 2)                          // [1 2 3 4]
+bad := slicesx.ContainsOtherThan([]string{"read", "admin"}, "read", "write") // true
+```
+
+---
+
+## encoding
+
+### `encoding/base36` and `encoding/base62`
+
+**Purpose:** Encode integers as short, URL-friendly strings, e.g. for short links, public IDs or compact counters.
+
+| | Alphabet | Case |
+|---|---|---|
+| `base36` | `0-9 A-Z` | Encodes uppercase; **decodes case-insensitively** |
+| `base62` | `0-9 A-Z a-z` | **Case-sensitive** |
+
+**How it works:** Exact integer arithmetic (no floating-point `math.Pow`), with overflow detection on decode. Negative numbers are encoded with a leading `-`. Decoding rejects empty input, a leading `+`, and any non-alphabet character.
+
+**API** (identical in both packages)
+
+| Encode | Decode |
+|---|---|
+| `Encode(int) string` | `Decode(string) (int, error)` |
+| `EncodeInt64(int64) string` | `DecodeInt64(string) (int64, error)` |
+| `EncodeUint64(uint64) string` | `DecodeUint64(string) (uint64, error)` |
+
+Sentinels: `ErrEmptyInput`, `ErrInvalidInput`, `ErrOverflow`.
+
+```go
+import "github.com/dustedcodes/go-pkg/encoding/base62"
+
+slug := base62.EncodeUint64(9_876_543_210) // "AmOy42"
+
+n, err := base62.DecodeUint64(slug)
+switch {
+case errors.Is(err, base62.ErrInvalidInput), errors.Is(err, base62.ErrEmptyInput):
+	http.NotFound(w, r)
+case errors.Is(err, base62.ErrOverflow):
+	http.Error(w, "id out of range", http.StatusBadRequest)
+}
+```
+
+**Be aware**
+
+- These are **encodings, not obfuscation**. Sequential IDs stay guessable. Use `security/rng` or `security/token` when IDs must be unguessable.
+- Errors never echo the input, so they're safe to log.
+
+---
+
+## http
+
+### `http/atom`
+
+**Purpose:** Build Atom 1.0 (RFC 4287) syndication feeds.
+
+**How it works:** Plain structs with `encoding/xml` tags, plus fluent `New*`/`Set*`/`Add*` builders. Timestamps passed as `time.Time` are formatted as RFC 3339. `ToXML` marshals the feed and adds the Atom namespace if it's missing, without mutating the feed.
+
+**Key types:** `Feed`, `Entry`, `Text` (`NewText` for plain text, `NewHTML` for escaped HTML), `Person`, `Link`, `Category`, `Generator`, `Source`, `XMLOptions`.
+**Constants:** `ContentType` (`application/atom+xml; charset=utf-8`), `RelAlternate`, `RelSelf`, `RelEnclosure`, `RelRelated`, `RelVia`.
+
+```go
+import "github.com/dustedcodes/go-pkg/http/atom"
+
+feed := atom.NewFeed("https://example.com/", atom.NewText("My Blog"), lastUpdated).
+	SetAuthor(atom.NewPerson("Jane Doe").SetURI("https://example.com/about")).
+	SetSubtitle(atom.NewText("Notes on Go")).
+	AddLink(atom.NewLink("https://example.com/feed.atom").SetRel(atom.RelSelf))
+
+for _, p := range posts {
+	feed.AddEntry(
+		atom.NewEntry(p.URL, atom.NewText(p.Title), p.UpdatedAt).
+			SetPublished(p.PublishedAt).
+			SetSummary(atom.NewText(p.Excerpt)).
+			SetContent(atom.NewHTML(p.HTML)).
+			AddLink(atom.NewLink(p.URL).SetRel(atom.RelAlternate)).
+			AddCategory(atom.NewCategory("go")),
+	)
+}
+
+body, err := feed.ToXML(atom.XMLOptions{}) // compact, with <?xml ...?> header
+if err != nil { /* ... */ }
+w.Header().Set("Content-Type", atom.ContentType)
+w.Write(body)
+```
+
+**Be aware**
+
+- `XMLOptions{}` (the zero value) produces compact XML with the XML declaration. Set `Indent: true` for human-readable output or `OmitHeader: true` to drop the declaration.
+- Passing a zero `time.Time` to `SetPublished` / `Source.SetUpdated` clears the field so it's omitted.
+- `ID` values should be permanent. Changing them makes feed readers show entries as new.
+
+---
+
+### `http/rss`
+
+**Purpose:** Build RSS 2.0 feeds.
+
+**How it works:** Same struct + fluent builder approach as `atom`. Dates use `TimeFormat` (RFC 1123Z) **in the location of the `time.Time` you pass**, so call `.UTC()` if you want UTC output.
+
+**Key types:** `Feed`, `Channel`, `Item`, `Image`, `GUID`, `Enclosure`, `Category`, `XMLOptions`.
+**Constants:** `ContentType` (`application/rss+xml; charset=utf-8`), `TimeFormat`.
+
+```go
+import "github.com/dustedcodes/go-pkg/http/rss"
+
+ch := rss.NewChannel("My Podcast", "https://example.com", "Weekly episodes").
+	SetLanguage("en-gb").
+	SetManagingEditor("editor@example.com", "Jane Doe").
+	SetLastBuildDate(time.Now().UTC()).
+	SetImage(rss.NewImage("https://example.com/logo.png", "My Podcast", "https://example.com"))
+
+ch.AddItem(
+	rss.NewItem("Episode 1", "Intro episode").
+		SetLink("https://example.com/ep1").
+		SetGUID("https://example.com/ep1", true).
+		SetPubDate(published.UTC()).
+		SetEnclosure("https://cdn.example.com/ep1.mp3", 34_216_300, "audio/mpeg").
+		AddCategory("tech", ""),
+)
+
+body, err := rss.NewFeed(ch).ToXML(rss.XMLOptions{Indent: true})
+```
+
+**Be aware**
+
+- `SetAuthor`, `SetManagingEditor` and `SetWebMaster` clear the field if `email` is empty. RSS requires an email address there, so a name alone would be invalid.
+- Enclosure lengths are `int64`, so files over 2 GiB are fine.
+
+---
+
+### `http/sitemap`
+
+**Purpose:** Build XML sitemaps (sitemaps.org protocol 0.9).
+
+**API:** `NewURLSet()`, `(*URLSet).AddURL`, `(*URLSet).ToXML(XMLOptions)`, `NewURL(loc)`, `(*URL).SetLastMod(time.Time)`, `(*URL).SetChangeFreq(string)`, `(*URL).SetPriority(float64)`.
+**Constants:** `ContentType`, `ChangeFreqAlways` … `ChangeFreqNever`.
+
+```go
+import "github.com/dustedcodes/go-pkg/http/sitemap"
+
+set := sitemap.NewURLSet()
+set.AddURL(sitemap.NewURL("https://example.com/").
+	SetChangeFreq(sitemap.ChangeFreqDaily).
+	SetPriority(1.0))
+set.AddURL(sitemap.NewURL("https://example.com/about").
+	SetLastMod(aboutUpdatedAt)) // formatted YYYY-MM-DD
+
+body, err := set.ToXML(sitemap.XMLOptions{})
+w.Header().Set("Content-Type", sitemap.ContentType)
+w.Write(body)
+```
+
+**Be aware**
+
+- `SetPriority` clamps to `[0.0, 1.0]`. `NaN` and `±Inf` clear the priority.
+- The library doesn't enforce the 50,000-URL / 50 MB per-sitemap limit. Split large sites yourself.
+
+---
+
+### `http/htmlview`
+
+**Purpose:** Render `html/template` views inside a shared layout, safely, from disk or an `embed.FS`.
+
+**How it works**
+
+- `New` pre-parses every view. Each view is the list of files in `TemplateFiles[key]`, and `LayoutName` is the `{{define}}` name that gets executed. Invalid templates fail at startup, not on the first request.
+- `WriteView` renders **into a memory buffer first**. Only after rendering succeeds does it set `Content-Type: text/html; charset=utf-8` (if not already set), write the status code and write the body. A template error therefore never produces a half-written `200 OK` page.
+- With `HotReload: true`, templates are re-parsed on every call. Use this for local development.
+
+**API**
+
+| | |
+|---|---|
+| `New(Options) (*Writer, error)` | Validate options and pre-parse templates |
+| `(*Writer).Render(key, model) ([]byte, error)` | Render to bytes (e.g. for emails) |
+| `(*Writer).WriteView(w, status, key, model) error` | Render and write an HTTP response |
+| `ErrTemplateNotFound` | Unknown view key |
+| `ErrWriteResponse` | Rendering succeeded but writing to the client failed |
+
+**Usage**
+
+```go
+import (
+	"embed"
+	"html/template"
+
+	"github.com/dustedcodes/go-pkg/http/htmlview"
+)
+
+//go:embed templates
+var templatesFS embed.FS
+
+views, err := htmlview.New(htmlview.Options{
+	FS:         templatesFS,
+	LayoutName: "layout",
+	Funcs:      template.FuncMap{"year": func() int { return time.Now().Year() }},
+	TemplateFiles: map[string][]string{
+		"home":  {"templates/layout.html", "templates/home.html"},
+		"error": {"templates/layout.html", "templates/error.html"},
+	},
+})
+if err != nil {
+	log.Fatal(err)
+}
+
+func homeHandler(w http.ResponseWriter, r *http.Request) {
+	err := views.WriteView(w, http.StatusOK, "home", homeModel)
+	if errors.Is(err, htmlview.ErrWriteResponse) {
+		return // headers already sent; client probably disconnected — just log
+	}
+	if err != nil {
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	}
+}
+```
+
+**Be aware**
+
+- When `WriteView` returns `ErrWriteResponse`, **don't write an error response**: headers have already been sent.
+- Leave `HotReload` off in production and whenever `FS` is an `embed.FS`, which can't change anyway.
+- Writes to `HEAD`/`204`/`304` responses that return `http.ErrBodyNotAllowed` are not treated as errors.
+
+---
+
+### `http/route`
+
+**Purpose:** A tiny helper for hand-written, nested routers ("shift path" routing).
+
+**How it works:** `ShiftPath(p)` first runs `path.Clean("/" + p)`, which normalises `..`, duplicate slashes and trailing slashes, then splits off the first segment.
+
+```go
+import "github.com/dustedcodes/go-pkg/http/route"
+
+route.ShiftPath("/users/42/posts") // "users", "/42/posts"
+route.ShiftPath("/")               // "",      "/"
+route.ShiftPath("")                // "",      "/"
+
+func (app *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var head string
+	head, r.URL.Path = route.ShiftPath(r.URL.Path)
+	switch head {
+	case "users":
+		app.users.ServeHTTP(w, r)
+	case "":
+		app.home(w, r)
+	default:
+		http.NotFound(w, r)
+	}
+}
+```
+
+---
+
+### `http/webfile`
+
+**Purpose:** Inspect and hash uploaded files or any other `io.ReadSeeker` (`multipart.File`, `*os.File`, `bytes.Reader`).
+
+**How it works:** Every function seeks to the start, reads, and then **seeks back to the start**, even when reading fails. You can call them one after another and then still save the file.
+
+| Function | Description |
+|---|---|
+| `DetectContentType(r) (string, error)` | Sniffs the first 512 bytes with `http.DetectContentType` instead of trusting the filename extension |
+| `SHA256(r) (string, error)` | Streams the content into a lowercase-hex SHA-256 digest |
+| `HMACSHA256(r, key) (string, error)` | Streams into a lowercase-hex HMAC-SHA256 (non-empty `key` required) |
+
+```go
+import "github.com/dustedcodes/go-pkg/http/webfile"
+
+file, _, err := r.FormFile("avatar")
+if err != nil { /* ... */ }
+defer file.Close()
+
+ct, err := webfile.DetectContentType(file)
+if err != nil || (ct != "image/png" && ct != "image/jpeg") {
+	http.Error(w, "unsupported file type", http.StatusUnsupportedMediaType)
+	return
+}
+digest, err := webfile.SHA256(file) // e.g. use as content-addressed storage key
+// file is back at offset 0 — safe to io.Copy to storage now
+```
+
+**Be aware:** Content sniffing is a heuristic, not validation. It stops a `.png` that's really HTML, but it isn't an image decoder. Pair it with a request-size limit (`firewall.LimitRequestSize`).
+
+---
+
+## http/middleware
+
+Every middleware in this tree uses the standard `func(http.Handler) http.Handler` shape and works with `net/http`, `http.ServeMux` and any router that accepts standard middleware.
+
+### `http/middleware/chain`
+
+**Purpose:** Compose middleware without deeply nested calls.
+
+**How it works:** `Compose(a, b, c)` returns a middleware equivalent to `a(b(c(handler)))`, so **the first middleware listed is the outermost** and runs first. `nil` entries are skipped, the input slice is cloned, and a `nil` final handler becomes `http.NotFoundHandler()`.
+
+```go
+import "github.com/dustedcodes/go-pkg/http/middleware/chain"
+
+stack := chain.Compose(
+	recoverer.HandlePanics(nil), // outermost: catches panics from everything below
+	httplogger.Middleware(httplogger.DefaultOptions()),
+	headers.Security(headers.HSTSOneDay),
+	maybeAuth, // may be nil — skipped
+)
+http.ListenAndServe(":8080", stack(mux))
+```
+
+---
+
+### `http/middleware/assets`
+
+**Purpose:** Bundle, minify, cache-bust and serve a site's CSS, JS and static files from a directory or an `embed.FS`.
+
+**How it works**
+
+1. At construction the asset root is walked **in lexical order**:
+   - **`.css` files** are concatenated into one bundle and minified with `tdewolff/minify`.
+   - **`.js` files** are concatenated (separated by `;`) into one bundle and minified.
+   - **Static files** with a known extension are indexed by their path relative to the root, e.g. `img/logo.svg` → `/img/logo.svg`. Built-in types are `.svg .png .jpg .jpeg .gif .webp .avif .ico .woff2 .woff .ttf .otf .wasm .txt .xml .json .webmanifest`. Add more with `ExtraMIMETypes`.
+   - Other extensions are skipped.
+   - **Hidden files and directories** (`.git`, `.env`, …) are skipped, except `.well-known`.
+2. Each bundle is served at `/<first 32 hex chars of SHA-256>.css` / `.js`, with a strong `ETag`. The file name changes whenever the content changes, so you can give it a long `Cache-Control` safely.
+3. `Handler` serves bundle and static-file requests and passes everything else to `next`. Only `GET` and `HEAD` are allowed (`405` otherwise). Responses go through `http.ServeContent`, so conditional requests and ranges work.
+4. Disk files are opened via `os.OpenRoot`/`os.OpenInRoot`, so a request **can't escape the asset directory** through `..` or symlinks.
+
+**API**
+
+| | |
+|---|---|
+| `New(dirPath, Options) (*Middleware, error)` | Disk-backed. `dirPath` must exist and be non-empty. |
+| `NewFS(fs.FS, Options) (*Middleware, error)` | `embed.FS` or any other `fs.FS` |
+| `(*Middleware).Handler(next) http.Handler` | The middleware |
+| `CSSPath()`, `JSPath()` | Current bundle URLs (`""` if there's no bundle) |
+| `CSSBundle()`, `JSBundle()` | Copies of `Bundle{Path, Contents, ETag}` |
+
+`Options`: `CacheControl` (sent when not in dev mode), `DevMode`, `Logger`, `ExtraMIMETypes`.
+
+**Usage**
+
+```go
+import "github.com/dustedcodes/go-pkg/http/middleware/assets"
+
+//go:embed public
+var publicFS embed.FS
+
+sub, _ := fs.Sub(publicFS, "public")
+am, err := assets.NewFS(sub, assets.Options{
+	CacheControl:   "public, max-age=31536000, immutable",
+	ExtraMIMETypes: map[string]string{".pdf": "application/pdf"},
+})
+if err != nil {
+	log.Fatal(err)
+}
+
+// In your layout template model:
+model := map[string]any{"CSS": am.CSSPath(), "JS": am.JSPath()}
+// <link rel="stylesheet" href="{{.CSS}}"> <script src="{{.JS}}" defer></script>
+
+http.ListenAndServe(":8080", am.Handler(mux))
+```
+
+Local development with live reload from disk:
+
+```go
+am, err := assets.New("./public", assets.Options{DevMode: true, Logger: slog.Default()})
+// bundles are served at /output.dev.css and /output.dev.js and rebuilt on every request
+```
+
+**Be aware**
+
+- **Bundle order is alphabetical by path.** If one CSS or JS file depends on another, name them so they sort correctly (e.g. `00-reset.css`, `10-layout.css`).
+- **Bundle paths change on every content change.** Always read them through `CSSPath()`/`JSPath()`; never hard-code them.
+- `DevMode` re-walks and re-minifies the directory **on every request**. Never enable it in production. It also has no effect with an `embed.FS`.
+- Every `.css`/`.js` file under the root goes into the bundle. Keep source maps, vendor bundles you don't want merged, and test files elsewhere.
+
+---
+
+### `http/middleware/firewall`
+
+**Purpose:** Basic request filtering: body-size limits, IP allowlists and `Host` allowlists.
+
+| Function | Behaviour |
+|---|---|
+| `LimitRequestSize(maxSize int64)` | Wraps `r.Body` in `http.MaxBytesReader`. Negative values become `0`. |
+| `AllowPrefixes(allowed []netip.Prefix, onDeny http.Handler)` | Allows requests only if `r.RemoteAddr` is in a prefix; otherwise `onDeny`, or `403` if `onDeny` is nil |
+| `AllowHosts(allowedHosts []string, onDeny http.Handler)` | Allows requests only if `Host` matches (case-insensitive); otherwise `onDeny`, or `421 Misdirected Request` if nil |
+
+```go
+import "github.com/dustedcodes/go-pkg/http/middleware/firewall"
+
+admin, _ := proxy.ParseTrustedProxies("10.0.0.0/8", "192.168.0.0/16")
+
+mux.Handle("/admin/", chain.Compose(
+	firewall.AllowPrefixes(admin, nil),
+	firewall.LimitRequestSize(1<<20), // 1 MiB
+)(adminHandler))
+
+root := firewall.AllowHosts([]string{"example.com", "www.example.com"}, nil)(mux)
+```
+
+**Be aware**
+
+- **Both allowlists fail closed.** An empty or all-blank list blocks every request. This is deliberate: a misconfigured env var shouldn't open your admin panel to the internet.
+- `AllowPrefixes` checks `r.RemoteAddr`. Behind a load balancer this is the proxy's IP **unless** you run `proxy.RealIPFromTrusted` or `proxy.ForwardedHeadersFromTrusted` earlier in the chain.
+- `LimitRequestSize` only fails when the handler reads past the limit. Handlers must actually check the read error (e.g. from `json.Decoder` or `r.ParseForm`).
+
+---
+
+### `http/middleware/headers`
+
+**Purpose:** Add security response headers.
+
+**How it works:** Headers are set **before** calling the next handler, so individual routes can still override or remove them.
+
+- `Security(hstsMaxAge int)` sets the safe baseline: `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and `Referrer-Policy: strict-origin-when-cross-origin`. It also sets `Strict-Transport-Security: max-age=N`, but only if `hstsMaxAge > 0`, and without `includeSubDomains`.
+- `SecurityWithOptions(SecurityOptions)` gives full control. `nosniff` is always set; every other header is set only if its field is non-empty.
+- `DefaultSecurityOptions()` returns the same baseline as `Security(0)`, ready for you to extend.
+
+`SecurityOptions` fields: `HSTSMaxAge`, `HSTSIncludeSubDomains`, `HSTSPreload`, `FrameOptions`, `ReferrerPolicy`, `ContentSecurityPolicy`, `ContentSecurityPolicyReportOnly`, `PermissionsPolicy`, `CrossOriginOpenerPolicy`, `CrossOriginResourcePolicy`.
+
+The package also exports constants for every standard value: `HSTSFiveMinutes`/`HSTSOneDay`/`HSTSOneWeek`/`HSTSOneYear`/`HSTSTwoYears` (in seconds), `FrameOptions*`, `ReferrerPolicy*`, `COOP*`, `CORP*`.
+
+```go
+import "github.com/dustedcodes/go-pkg/http/middleware/headers"
+
+// Simple:
+h := headers.Security(headers.HSTSOneDay)
+
+// Custom — always start from the defaults:
+opts := headers.DefaultSecurityOptions()
+opts.HSTSMaxAge = headers.HSTSOneYear
+opts.ContentSecurityPolicyReportOnly = "default-src 'self'; report-uri /csp-report"
+opts.PermissionsPolicy = "camera=(), microphone=(), geolocation=()"
+opts.CrossOriginOpenerPolicy = headers.COOPSameOriginAllowPopups
+h = headers.SecurityWithOptions(opts)
+```
+
+**Be aware**
+
+- **HSTS is sticky in browsers.** Roll it out with `HSTSFiveMinutes` → `HSTSOneDay` → `HSTSOneYear`. Only turn on `HSTSIncludeSubDomains` once *every* subdomain, including staging and internal hosts, serves valid HTTPS.
+- `HSTSPreload` is ignored unless `HSTSIncludeSubDomains` is set and `HSTSMaxAge >= HSTSOneYear`, so the library never emits an invalid preload directive. Getting a domain off the preload list takes months.
+- Try a new CSP in `ContentSecurityPolicyReportOnly` first.
+- `COOPSameOrigin` breaks OAuth/SSO and payment pop-ups. Use `COOPSameOriginAllowPopups` if you rely on them.
+- A global `CORPSameOrigin`/`CORPSameSite` blocks cross-origin embedding of your images and scripts, even with CORS headers.
+- If you build a `SecurityOptions{}` by hand instead of starting from `DefaultSecurityOptions()`, you lose `X-Frame-Options` and `Referrer-Policy`.
+
+---
+
+### `http/middleware/healthz`
+
+**Purpose:** Kubernetes-style liveness and readiness endpoints.
+
+| Function | Behaviour |
+|---|---|
+| `LivenessProbe` | `GET`/`HEAD /ping` → `200 pong` |
+| `Probe(path, check)` | `GET`/`HEAD path` → `200` if `check` is nil or returns nil, else `503` |
+
+All probe responses use `Cache-Control: no-store`, and `HEAD` responses have no body. Requests to other paths, or with other methods, pass through to `next`. `Probe` normalises `path`: it trims whitespace, defaults an empty path to `/ping` and adds a missing leading `/`.
+
+```go
+import "github.com/dustedcodes/go-pkg/http/middleware/healthz"
+
+handler := chain.Compose(
+	healthz.LivenessProbe,
+	healthz.Probe("/ready", func(ctx context.Context) error {
+		return db.PingContext(ctx)
+	}),
+)(mux)
+```
+
+**Be aware:** Put the probes **before** host allowlists, HTTPS redirects and auth in your chain. Kubernetes probes hit the pod IP over plain HTTP and would otherwise get redirected or rejected. Use `httplogger.Options.Skip` to keep probes out of request logs.
+
+---
+
+### `http/middleware/proxy`
+
+**Purpose:** Work out the real client IP and protocol when the service runs behind reverse proxies or load balancers, **without letting clients spoof them**.
+
+**How it works**
+
+- You list which **immediate peers** are trusted proxies as `[]netip.Prefix`. Forwarding headers (`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Real-IP`, …) are only honoured if the TCP peer (`r.RemoteAddr`) is inside one of those prefixes. If the list is empty, the headers are never trusted.
+- `X-Forwarded-For` is read **right to left**, skipping hops that are themselves trusted proxies. The first untrusted address is the client. Walking from the left would let a client set `X-Forwarded-For: 1.2.3.4` and pick its own IP.
+- All values of a repeated header are combined before parsing.
+- When the middleware rewrites `r.RemoteAddr`, it stores the **original peer** in the request context (`PeerAddrFromContext`). Later trust checks (e.g. in `redirect`) still see the real proxy and don't trust the rewritten client IP by mistake. That's why `proxy` and `redirect` work in either order.
+
+**API**
+
+| | |
+|---|---|
+| `ParseTrustedProxies(entries...) ([]netip.Prefix, error)` | `"10.0.0.0/8"`, `"::1"`, … → normalised prefixes |
+| `RealIPFromTrusted(trusted, headers...)` | Middleware: sets `r.RemoteAddr` from the first configured header that has a value |
+| `ForwardedHeadersFromTrusted(trusted, proxyCount)` | Middleware: fills `r.URL.Scheme`/`r.URL.Host` and applies `X-Forwarded-Proto`/`X-Forwarded-For` |
+| `IsHTTPS(r, trusted) bool` | TLS, or the **last** `X-Forwarded-Proto` token is `https` from a trusted peer |
+| `IsTrustedRequest(r, trusted) bool` | Original peer is trusted (`false` for nil `r` or an empty list) |
+| `IsTrustedPeer(remoteAddr, trusted) bool` | Same check for a raw address string |
+| `PeerAddr(r)`, `PeerAddrFromContext(ctx)` | The original TCP peer before any rewrite |
+| `ClientIPFromXFF(values, trusted) string` | The right-to-left XFF algorithm on its own |
+
+**Usage**
+
+```go
+import "github.com/dustedcodes/go-pkg/http/middleware/proxy"
+
+trusted, err := proxy.ParseTrustedProxies("10.0.0.0/8") // your load balancer's subnet
+if err != nil {
+	log.Fatal(err)
+}
+
+// Option A — single header (e.g. behind Cloudflare or nginx):
+realIP := proxy.RealIPFromTrusted(trusted, "CF-Connecting-IP", "X-Forwarded-For")
+
+// Option B — standard X-Forwarded-* with up to 2 proxy hops (CDN → LB → app):
+fwd := proxy.ForwardedHeadersFromTrusted(trusted, 2)
+
+handler := fwd(mux)
+// Inside handlers: r.RemoteAddr is the client IP; r.URL.Scheme is "https" when appropriate.
+```
+
+**Be aware**
+
+- **Get the trusted-proxy list right.** Too wide (e.g. `0.0.0.0/0`) and anyone can spoof their IP and scheme. Too narrow and every request looks like it comes from your load balancer.
+- `proxyCount` in `ForwardedHeadersFromTrusted` is the maximum number of trusted hops in front of you, *including* the immediate peer. With `0`, forwarding headers are ignored.
+- In `RealIPFromTrusted`, header priority is strict: once a configured header has a value, lower-priority headers are ignored even if that value is malformed.
+
+---
+
+### `http/middleware/recoverer`
+
+**Purpose:** Turn panics in handlers into controlled error responses instead of dropped connections.
+
+**How it works:** `HandlePanics(fn)` defers a `recover()`, captures `debug.Stack()`, and calls your `PanicHandler(w, r, recovered, stack)`. If `fn` is nil it writes a plain `500`. **`http.ErrAbortHandler` is always re-panicked**, because that's how `net/http` aborts a response on purpose.
+
+```go
+import "github.com/dustedcodes/go-pkg/http/middleware/recoverer"
+
+rec := recoverer.HandlePanics(func(w http.ResponseWriter, r *http.Request, v any, stack []byte) {
+	slogctx.Error(r.Context(), "panic recovered",
+		slog.Any("panic", v), slog.String("stack", string(stack)))
+	http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+})
+```
+
+**Be aware:** Put it as the **outermost** middleware so it covers everything. If the handler had already started writing the response before it panicked, the status can't change any more. Panics in goroutines that a handler spawns are not caught.
+
+---
+
+### `http/middleware/redirect`
+
+**Purpose:** HTTPS enforcement, canonical-host redirects and trailing-slash normalisation, without open redirects.
+
+| Function | Behaviour |
+|---|---|
+| `ForceHTTPSFromTrusted(enable, trusted, hosts...)` | Redirects HTTP → HTTPS for the listed hosts (case-insensitive) |
+| `HostsFromTrusted(enable, trusted, map[string]string)` | Redirects source host → canonical host, e.g. `www.example.com` → `example.com` |
+| `TrailingSlash` | `/about/` → `/about` (relative redirect) |
+
+**How it works**
+
+- Redirect URLs are built with `url.URL` from validated, **configured** host names. The incoming `Host` header is never interpolated, so an attacker can't redirect users to another domain.
+- The status code is `301`/`308`: `GET` and `HEAD` get a permanent redirect, and other methods get `308` so the method and body are kept.
+- HTTPS detection goes through `proxy.IsHTTPS`, so `X-Forwarded-Proto` only counts when it comes from a trusted proxy.
+- `TrailingSlash` issues a **relative** redirect and collapses leading `//`, so `//evil.com/` can't become a protocol-relative open redirect.
+- Configuration is checked at startup. You get `ErrNoAllowedHosts` (enabled but no hosts), `ErrInvalidHost` (host contains a scheme, path, whitespace, …) or `ErrCycle` (`a → b → a` or `a → a`). The host map is cloned.
+
+```go
+import "github.com/dustedcodes/go-pkg/http/middleware/redirect"
+
+forceHTTPS, err := redirect.ForceHTTPSFromTrusted(isProd, trusted, "example.com", "www.example.com")
+if err != nil {
+	log.Fatal(err)
+}
+canonical, err := redirect.HostsFromTrusted(isProd, trusted, map[string]string{
+	"www.example.com": "example.com",
+})
+if err != nil {
+	log.Fatal(err)
+}
+
+handler := chain.Compose(forceHTTPS, canonical, redirect.TrailingSlash)(mux)
+```
+
+**Be aware**
+
+- With `enable == false` you get a pass-through middleware and a `nil` error, even with no hosts. This makes it easy to switch off in development.
+- `ForceHTTPSFromTrusted` only redirects hosts you listed. Requests for other hosts pass through unchanged, so pair it with `firewall.AllowHosts` if you want to reject them.
+- Without a correct trusted-proxy list, a service behind a TLS-terminating proxy will see every request as HTTP and **redirect forever**.
+
+---
+
+## logging
+
+### `logging/handler/logfmt`
+
+**Purpose:** A `log/slog` handler that writes clean `logfmt` for Kubernetes pods whose logs are collected by an OpenTelemetry Collector (e.g. into ClickHouse), with a colourised compact mode for local development.
+
+**How it works**
+
+- Wraps the standard library's `slog.TextHandler`. Output goes to `os.Stdout` by default, at `INFO` level, with **UTC `RFC3339Nano`** timestamps.
+- **Trace correlation:** If the context passed to `InfoContext`/`ErrorContext`/… has an OpenTelemetry span, `trace_id` and `span_id` are added automatically at the top level, even inside `WithGroup`, and never duplicated. Turn this off with `DisableTrace`.
+- `ServiceName`/`ServiceVersion` add static `service.name`/`service.version` attributes.
+- `Color: true` switches to compact, ANSI-coloured output. Control characters in values are escaped so log lines can't be forged.
+- `ParseLevel` accepts `DEBUG`, `INFO`, `WARN`/`WARNING`, `ERROR`, offsets like `INFO+2`, and integers, all case-insensitive. Sentinels: `ErrEmptyLevel`, `ErrInvalidLevel`.
+
+```go
+import "github.com/dustedcodes/go-pkg/logging/handler/logfmt"
+
+logger := logfmt.NewLogger(&logfmt.Options{
+	Level:          logfmt.ParseLevelOrDefault(os.Getenv("LOG_LEVEL"), slog.LevelInfo),
+	ServiceName:    "orders-api",
+	ServiceVersion: version,
+	Color:          os.Getenv("ENV") == "dev",
+})
+slog.SetDefault(logger)
+
+slog.InfoContext(ctx, "order placed", "order.id", id)
+// time=2026-12-09T10:15:30.123456789Z level=INFO msg="order placed" service.name=orders-api ... trace_id=4bf9... span_id=00f0... order.id=42
+```
+
+**Be aware**
+
+- Always use the `...Context(ctx, ...)` logging methods (or `slogctx`) and pass the request context. Without the context, there's no trace correlation.
+- Leave `Color` off in production; collectors expect plain logfmt.
+- `NewHandler(nil)` is valid and gives the production defaults.
+
+---
+
+### `logging/middleware/httplogger`
+
+**Purpose:** HTTP middleware that gives every request its own logger and logs each completed request with OpenTelemetry HTTP semantic-convention attributes.
+
+**How it works**
+
+1. **Request ID:** It reads `X-Request-ID` and keeps it only if it's printable, whitespace-free ASCII of at most 128 characters; otherwise it generates a UUID. The ID is stored in the context (`RequestIDFromContext`) and optionally echoed back (`WriteRequestIDHeader`).
+2. **Request logger:** It creates a logger from `BaseHandler` (or the default handler) with `request.id` attached, and stores it in the context, readable via `slogctx`.
+3. **Completed-request log:** When the handler returns, it logs `"HTTP request completed"` with `http.request.method`, `url.path`, `url.scheme`, `server.address`/`port`, `client.address`/`port`, `network.peer.*`, `network.protocol.*`, `user_agent.original`, `http.request.body.size`, `http.response.status_code`, `http.response.body.size` and `http.server.request.duration`. The level is `ERROR` for 5xx, `WARN` for 4xx and `INFO` otherwise.
+4. **Client address:** Taken from RFC 7239 `Forwarded` / `X-Forwarded-*` headers only when the peer is in `TrustedProxies`, reading right to left. The `Forwarded` parser is strict: a header with malformed quoting is ignored entirely.
+5. The response recorder implements `Unwrap()`, so `http.ResponseController` (flush, hijack, deadlines) still works.
+
+**Options** (zero value = safe production defaults; `DefaultOptions()` returns the same)
+
+| Field | Default | Purpose |
+|---|---|---|
+| `BaseHandler` | `slog.Default().Handler()` | Handler to log through |
+| `AddTrace` | `false` | Pin `trace_id`/`span_id` at request start (see below) |
+| `DisableRequestLogging` | `false` | Keep the context logger but skip the completion log |
+| `Skip` | `nil` | Skip the completion log for matching requests |
+| `IncludeQuery` | `false` | Log `url.query` |
+| `IncludeHeaders` | none | Allowlist of headers to log as `http.request.header.<name>` |
+| `ExcludeHeaders` | none | Extra headers that must never be logged |
+| `TrustedProxies` | none | Peers whose forwarding headers are trusted |
+| `TrustAllProxies` | `false` | Trust forwarding headers from anyone |
+| `WriteRequestIDHeader` | `false` | Echo `X-Request-ID` in the response |
+
+```go
+import (
+	"github.com/dustedcodes/go-pkg/logging/middleware/httplogger"
+	"github.com/dustedcodes/go-pkg/logging/slogctx"
+)
+
+opts := httplogger.DefaultOptions()
+opts.BaseHandler = logfmt.NewHandler(&logfmt.Options{ServiceName: "orders-api"})
+opts.TrustedProxies = trusted
+opts.IncludeHeaders = []string{"X-Tenant-ID"}
+opts.WriteRequestIDHeader = true
+opts.Skip = func(r *http.Request) bool { return r.URL.Path == "/ping" }
+
+handler := httplogger.Middleware(opts)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	slogctx.Info(r.Context(), "loading order") // carries request.id automatically
+	id := httplogger.RequestIDFromContext(r.Context())
+	_ = id
+}))
+```
+
+`ParseForwarded(header string) []ForwardedElement` is also exported if you need to parse RFC 7239 `Forwarded` headers yourself. Its values are untrusted input.
+
+**Be aware**
+
+- `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key` and `X-Auth-Token` are **never** logged, even if you list them in `IncludeHeaders`.
+- Query strings often contain tokens and e-mail addresses. Only enable `IncludeQuery` if you know they're clean.
+- **Leave `AddTrace` off when using `logfmt.Handler`.** That handler already reads the *current* span from each log call's context. `AddTrace` would freeze the request's first span ID onto every log line and break correlation with child spans.
+- `TrustAllProxies` is only safe if the service can't be reached except through your proxies.
+
+---
+
+### `logging/slogctx`
+
+**Purpose:** Carry a `*slog.Logger` in `context.Context` and log through it.
+
+**How it works:** The logger is stored under a private context key. `FromContext` returns `slog.Default()` if the context is nil, has no logger, or holds a nil logger, so it never returns nil. The `Debug`/`Info`/`Warn`/`Error`/`LogAttrs` helpers pass `ctx` on to the handler, which keeps trace correlation working.
+
+| Function | Description |
+|---|---|
+| `WithLogger(ctx, logger)` | Store a logger (nil `ctx` → `Background`, nil logger → reset to default) |
+| `FromContext(ctx)` | Retrieve the logger, never nil |
+| `With(ctx, args...)` / `WithAttrs(ctx, attrs...)` | Derive a context whose logger has extra attributes |
+| `WithGroup(ctx, name)` | Derive a context whose logger starts a group (empty name = no-op) |
+| `Debug`, `Info`, `Warn`, `Error`, `LogAttrs` | Log via the context's logger |
+
+```go
+import "github.com/dustedcodes/go-pkg/logging/slogctx"
+
+func (s *Service) PlaceOrder(ctx context.Context, userID string) error {
+	ctx = slogctx.With(ctx, "user.id", userID) // every log below includes user.id
+	slogctx.Info(ctx, "placing order")
+	if err := s.repo.Save(ctx); err != nil {
+		slogctx.Error(ctx, "save failed", slog.Any("error", err))
+		return err
+	}
+	return nil
+}
+```
+
+---
+
+## security
+
+### `security/aescrypt`
+
+**Purpose:** AES encryption. **AES-GCM** (authenticated) is the recommended mode; AES-CBC exists only for compatibility.
+
+**How it works**
+
+- **GCM:** A random 12-byte nonce is generated for each encryption and prepended to the output (`nonce || ciphertext || tag`). Optional *additional data* (AAD) is authenticated but not encrypted, which lets you bind a ciphertext to a context such as a user ID or purpose. `NewGCM` builds the cipher once; the `*GCM` is safe for concurrent use.
+- **CBC:** A random IV is prepended, with PKCS#7 padding. There's **no integrity protection**.
+- Keys must be 16, 24 or 32 bytes (AES-128/192/256).
+
+**API**
+
+| | |
+|---|---|
+| `NewGCM(key) (*GCM, error)` → `Encrypt(plain, ad)`, `Decrypt(ct, ad)` | Reusable cipher (preferred) |
+| `EncryptGCM(key, plain, ad)`, `DecryptGCM(key, ct, ad)` | One-shot helpers |
+| `EncryptCBC(key, plain)`, `DecryptCBC(key, ct)` | Unauthenticated: you must add a MAC |
+| `BlockSize` | 16 |
+
+Sentinels: `ErrInvalidKeyLength`, `ErrCiphertextTooShort`, `ErrInvalidBlockAlignment`, `ErrDecryptionFailed`, `ErrUninitialized`.
+
+```go
+import (
+	"github.com/dustedcodes/go-pkg/security/aescrypt"
+	"github.com/dustedcodes/go-pkg/security/rng"
+)
+
+key, _ := rng.Bytes(32) // store securely, e.g. in a secret manager
+gcm, err := aescrypt.NewGCM(key)
+if err != nil {
+	return err
+}
+
+ad := []byte("user:42") // binds the ciphertext to this user
+ct, err := gcm.Encrypt([]byte("4111-1111-1111-1111"), ad)
+pt, err := gcm.Decrypt(ct, ad) // errors.Is(err, aescrypt.ErrDecryptionFailed) if tampered or wrong ad
+```
+
+**Be aware**
+
+- **Don't use CBC on its own.** Without a MAC it's open to padding-oracle and bit-flipping attacks. If you must use it, compute an HMAC (`security/sig`) over the CBC output and verify that HMAC *before* calling `DecryptCBC` (Encrypt-then-MAC).
+- Random 96-bit nonces are safe for about 2³² messages per key. Rotate keys well before that on very high-volume systems.
+- Decryption errors are deliberately generic, so they don't reveal anything useful to an attacker.
+
+---
+
+### `security/compare`
+
+**Purpose:** Constant-time comparison of secrets (API keys, MACs, tokens), to prevent timing attacks.
+
+| Function | Empty input |
+|---|---|
+| `Bytes(a, b)` / `Strings(a, b)` | Two empty values are **equal** |
+| `NonEmptyBytes(a, b)` / `NonEmptyStrings(a, b)` | `false` if either is empty |
+
+```go
+import "github.com/dustedcodes/go-pkg/security/compare"
+
+if !compare.NonEmptyStrings(r.Header.Get("X-API-Key"), expectedKey) {
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
+	return
+}
+```
+
+**Be aware:** Use the `NonEmpty*` variants for authentication checks. With `Strings`, a missing header (`""`) compared against an unset config value (`""`) **counts as a match**. Comparing values of different lengths returns early, which leaks the length but not the content; that's acceptable for fixed-length secrets.
+
+---
+
+### `security/passwd`
+
+**Purpose:** Password hashing, verification and password-policy checks.
+
+**How it works**
+
+- **Hashing:** The default is **Argon2id** with 64 MiB memory, 3 iterations, 2 threads and a 32-byte key, plus a random salt. Hashes are stored as one self-describing string:
+
+  ```
+  argon2id/65536/3/2/32.<base64 salt>.<base64 hash>
+  ```
+
+  Because the parameters live inside the hash, you can raise costs later without invalidating existing hashes.
+- **Verification:** Parses the stored string, re-derives the hash with *its* parameters and compares in constant time. The parameters read from a stored hash are bounds-checked (Argon2 memory 1 MiB–1 GiB, time/threads 1–64, key length 16–256; PBKDF2 iterations at most 10 million), so a tampered row in your database can't make the server allocate gigabytes or spin for minutes.
+- **`needsUpgrade`:** `Verify` returns `(ok, needsUpgrade)`. `needsUpgrade` is `true` if the password was correct but the stored hash uses different parameters or an older algorithm (e.g. legacy PBKDF2). That's your cue to re-hash.
+- **Policy:** `Policy(checks...)` combines `CheckFunc` rules. Lengths are counted in **runes**, not bytes.
+
+**API**
+
+| | |
+|---|---|
+| `Hash(pw) (string, error)`, `Verify(pw, hash) (ok, needsUpgrade bool)` | Package-level defaults |
+| `NewHasher()`, `NewHasherWithParams(Argon2Params)` → `(*Hasher).Hash` | Custom cost |
+| `NewVerifier()`, `NewVerifierWithParams(Argon2Params)` → `(*Verifier).Verify` | `needsUpgrade` measured against those params |
+| `DefaultArgon2Params()`, `Argon2Params.Validate()`, `.String()` | Parameter helpers |
+| `DefaultPolicy()` | 8+ runes, at least one upper, lower, digit and special character |
+| `Policy(...)`, `MinLengthCheck`, `MaxLengthCheck`, `UppercaseCheck`, `LowercaseCheck`, `DigitCheck`, `SpecialCharCheck` | Building blocks |
+
+Sentinels: `ErrEmptyPassword`, `ErrUninitialized`.
+
+```go
+import "github.com/dustedcodes/go-pkg/security/passwd"
+
+// Registration
+policy := passwd.Policy(
+	passwd.MinLengthCheck(12),
+	passwd.MaxLengthCheck(128), // bounds hashing cost on public endpoints
+)
+if ok, violations := policy(pw); !ok {
+	return fmt.Errorf("weak password: %s", strings.Join(violations, "; "))
+}
+hash, err := passwd.Hash(pw)
+
+// Login
+ok, needsUpgrade := passwd.Verify(pw, user.PasswordHash)
+if !ok {
+	return ErrInvalidCredentials
+}
+if needsUpgrade {
+	if newHash, err := passwd.Hash(pw); err == nil {
+		_ = repo.UpdatePasswordHash(ctx, user.ID, newHash)
+	}
+}
+```
+
+**Be aware**
+
+- **Each hash costs 64 MiB of RAM and noticeable CPU time.** Rate-limit login and registration endpoints, and set container memory limits with concurrent logins in mind.
+- Always add `MaxLengthCheck` on public endpoints. `DefaultPolicy()` doesn't include one.
+- `Hash("")` returns `ErrEmptyPassword`, and `Verify` always rejects empty passwords.
+- **Always handle `needsUpgrade`.** It's how legacy PBKDF2 hashes and old Argon2 parameters get migrated transparently, without forcing password resets.
+- If you use `NewHasherWithParams`, verify with `NewVerifierWithParams` using the same params. Otherwise `needsUpgrade` will flag every hash.
+
+---
+
+### `security/pkcs7`
+
+**Purpose:** PKCS#7 padding (RFC 5652) for block ciphers. `aescrypt`'s CBC mode uses it internally.
+
+| | |
+|---|---|
+| `Pad(data, blockSize) ([]byte, error)` | Always adds 1..blockSize bytes and returns a **new** slice |
+| `Unpad(data, blockSize) ([]byte, error)` | Validates and strips the padding **in constant time** and returns a clone |
+
+`blockSize` must be in `1..255`. Sentinels: `ErrInvalidPadding`, `ErrInvalidBlockSize`.
+
+```go
+padded, _ := pkcs7.Pad([]byte("hello"), 16) // 16 bytes
+plain, err := pkcs7.Unpad(padded, 16)       // "hello"
+```
+
+**Be aware:** Constant-time unpadding reduces padding-oracle risk, but it doesn't make unauthenticated CBC safe. See `aescrypt`.
+
+---
+
+### `security/rng`
+
+**Purpose:** Convenience helpers over `crypto/rand` for secrets, IDs and nonces.
+
+| Function | Output |
+|---|---|
+| `Bytes(n)` | `n` random bytes (error if `n < 0`) |
+| `Hex(n)` | `n` random bytes as lowercase hex (`2n` characters) |
+| `Base64URL(n)` | `n` random bytes as unpadded URL-safe base64 |
+| `Int(max)` | Uniform integer in `[0, max)` (error if `max <= 0`), with no modulo bias |
+
+```go
+import "github.com/dustedcodes/go-pkg/security/rng"
+
+sessionID, err := rng.Base64URL(32) // 256 bits, safe in URLs and cookies
+csrf, err := rng.Hex(16)
+idx, err := rng.Int(len(choices))
+```
+
+**Be aware:** The length argument is in **bytes of entropy**, not output characters. Use at least 16 bytes (128 bits) for anything security-sensitive.
+
+---
+
+### `security/sig`
+
+**Purpose:** Sign and verify messages with HMAC, e.g. webhook signatures, signed cookies or Encrypt-then-MAC.
+
+**How it works:** `New(hashFactory, key)` / `NewSHA256(key)` check the key (non-empty) and hash factory (non-nil) **once at startup** and clone the key. A `*Signer` is safe for concurrent use. Verification uses `hmac.Equal` (constant time). On a nil or zero-value `Signer`, signing returns `ErrUninitialized` and verifying returns `false`; neither panics.
+
+| | |
+|---|---|
+| `Sign(msg) ([]byte, error)`, `SignHex(msg) (string, error)` | Compute the MAC |
+| `SignReader(r) ([]byte, error)` | Stream a large body into the MAC |
+| `Verify(msg, sig) bool`, `VerifyHex(msg, hexSig) bool` | Constant-time check |
+
+Sentinels: `ErrEmptyKey`, `ErrNilHasher`, `ErrNilReader`, `ErrUninitialized`.
+
+```go
+import "github.com/dustedcodes/go-pkg/security/sig"
+
+signer, err := sig.NewSHA256(webhookSecret)
+if err != nil {
+	log.Fatal(err)
+}
+
+// Verifying an incoming webhook
+body, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+if !signer.VerifyHex(body, r.Header.Get("X-Signature")) {
+	http.Error(w, "bad signature", http.StatusUnauthorized)
+	return
+}
+
+// Signing with SHA-512
+s512, err := sig.New(sha512.New, key)
+```
+
+**Be aware:** HMAC proves integrity and authenticity, but it doesn't stop **replay**. Include a timestamp or nonce in the signed message and check it.
+
+---
+
+### `security/token`
+
+**Purpose:** Opaque, encrypted, authenticated, expiring tokens: password-reset links, e-mail verification, magic-login links, short-lived session payloads. Comparable to a JWE, but much simpler and with fewer ways to misconfigure.
+
+**How it works**
+
+- **Wire format (v2):**
+
+  ```
+  v2.<keyID>.<base64url( nonce || AES-GCM( base64url(data) "." expiryRFC3339Nano ) || tag )>
+  ```
+
+  The payload and expiry are **encrypted**, so clients can't read them, and **authenticated**, so they can't be changed.
+- **Kind binding:** The AAD is `"v2.<keyID>.<kind>"`. A token issued as `"password-reset"` won't validate as `"email-verify"`, even with the same key.
+- **Key rotation:** The generator signs with one key ID. The validator holds a key ring (`map[keyID]key`) and picks the key using the ID in the token. To rotate, add the new key to every validator, switch the generator to it, and remove the old key once its tokens have expired. No downtime is needed.
+- **Legacy v1:** Pass `LegacyKeys{EncryptionKey, SigningKey}` to `NewValidator` to keep accepting old v1 tokens (AES-CBC + HMAC-SHA256) during a migration. `Validated.IsLegacy` tells you to re-issue them.
+- **Strict parsing:** Base64 decoding is strict (`RawURLEncoding.Strict()`), CR/LF is rejected, and `.` isn't allowed in `kind` or key IDs. Key IDs must match `[A-Za-z0-9_-]+`.
+
+**API**
+
+| | |
+|---|---|
+| `NewGenerator(keyID, key) (*Generator, error)` | `key` is 16/24/32 bytes |
+| `(*Generator).Generate(kind, data, ttl) (string, error)` | `ttl > 0` |
+| `NewValidator(keys map[string][]byte, legacy ...LegacyKeys) (*Validator, error)` | At most one `LegacyKeys` |
+| `(*Validator).Validate(kind, tok) (*Validated, error)` | Returns `Data`, `ValidUntil`, `KeyID`, `Version`, `IsLegacy` |
+
+Sentinels: `ErrExpired`, `ErrInvalid`, `ErrUnknownKeyID`, `ErrInvalidKind`, `ErrInvalidTTL`, `ErrLegacyDisabled`, `ErrUninitialized`.
+
+```go
+import "github.com/dustedcodes/go-pkg/security/token"
+
+gen, err := token.NewGenerator("2026-12", currentKey)
+if err != nil {
+	log.Fatal(err)
+}
+val, err := token.NewValidator(map[string][]byte{
+	"2026-06": previousKey, // still accepted until outstanding tokens expire
+	"2026-12": currentKey,
+})
+if err != nil {
+	log.Fatal(err)
+}
+
+// Issue
+tok, err := gen.Generate("password-reset", []byte(user.ID), 30*time.Minute)
+link := "https://example.com/reset?t=" + url.QueryEscape(tok)
+
+// Redeem
+vt, err := val.Validate("password-reset", r.URL.Query().Get("t"))
+switch {
+case errors.Is(err, token.ErrExpired):
+	http.Error(w, "link expired", http.StatusGone)
+	return
+case err != nil:
+	http.Error(w, "invalid link", http.StatusBadRequest)
+	return
+}
+userID := string(vt.Data)
+```
+
+**Be aware**
+
+- Tokens are **stateless**: there's no built-in revocation or one-time-use. For password resets and similar flows, record that a token has been used, or bind it to state that changes on use (e.g. include the current password-hash version in `data`).
+- Use a **distinct `kind`** per purpose. It's what stops a token issued for one flow from being accepted by another.
+- Key IDs are visible in the token. Don't put anything sensitive in them.
+- `LegacyKeys` keeps the older, weaker v1 format working. Remove it once the migration window is over.
+
+---
+
+## testing/assert
+
+**Purpose:** Minimal generic assertions for tests, without a third-party testing dependency.
+
+| Function | Fails when | Stops the test? |
+|---|---|---|
+| `Equal(tb, expected, actual)` | `expected != actual` | No (`Errorf`) |
+| `NotEqual(tb, unexpected, actual)` | equal | No |
+| `SliceEqual(tb, expected, actual)` | slices differ | No |
+| `True(tb, cond)` / `False(tb, cond)` | condition is wrong | No |
+| `Error(tb, err)` | `err == nil` | No |
+| `ErrorIs(tb, err, target)` | `!errors.Is(err, target)` | No |
+| `NoError(tb, err)` | `err != nil` | **Yes** (`Fatalf`) |
+
+All helpers call `tb.Helper()`, so failures point at your test line. They accept `testing.TB` and work in benchmarks and fuzz tests too.
+
+```go
+import "github.com/dustedcodes/go-pkg/testing/assert"
+
+func TestDecode(t *testing.T) {
+	n, err := base62.Decode("Z")
+	assert.NoError(t, err)
+	assert.Equal(t, 35, n)
+
+	_, err = base62.Decode("!")
+	assert.ErrorIs(t, err, base62.ErrInvalidInput)
+}
+```
+
+---
+
+## Putting it together: a production HTTP server
+
+A realistic wiring of the packages above, with comments on **why** the order matters.
+
+```go
+package main
+
+import (
+	"context"
+	"embed"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/dustedcodes/go-pkg/config/dotenv"
+	"github.com/dustedcodes/go-pkg/config/env"
+	"github.com/dustedcodes/go-pkg/http/middleware/assets"
+	"github.com/dustedcodes/go-pkg/http/middleware/chain"
+	"github.com/dustedcodes/go-pkg/http/middleware/firewall"
+	"github.com/dustedcodes/go-pkg/http/middleware/headers"
+	"github.com/dustedcodes/go-pkg/http/middleware/healthz"
+	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
+	"github.com/dustedcodes/go-pkg/http/middleware/recoverer"
+	"github.com/dustedcodes/go-pkg/http/middleware/redirect"
+	"github.com/dustedcodes/go-pkg/logging/handler/logfmt"
+	"github.com/dustedcodes/go-pkg/logging/middleware/httplogger"
+	"github.com/dustedcodes/go-pkg/logging/slogctx"
+)
+
+//go:embed public
+var publicFS embed.FS
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("fatal", slog.Any("error", err))
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	if err := dotenv.LoadOptional(".env"); err != nil {
+		return err
+	}
+
+	isProd := env.TrimmedString("ENV", "dev") == "prod"
+	trusted, err := env.Prefixes("TRUSTED_PROXIES", nil) // empty ⇒ forwarding headers ignored
+	if err != nil {
+		return err
+	}
+	hosts := env.Strings("PUBLIC_HOSTS", ",", []string{"localhost"})
+
+	logHandler := logfmt.NewHandler(&logfmt.Options{
+		Level:       logfmt.ParseLevelOrDefault(os.Getenv("LOG_LEVEL"), slog.LevelInfo),
+		ServiceName: "my-service",
+		Color:       !isProd,
+	})
+	slog.SetDefault(slog.New(logHandler))
+
+	public, err := fs.Sub(publicFS, "public")
+	if err != nil {
+		return err
+	}
+	staticAssets, err := assets.NewFS(public, assets.Options{
+		CacheControl: "public, max-age=31536000, immutable",
+	})
+	if err != nil {
+		return err
+	}
+
+	forceHTTPS, err := redirect.ForceHTTPSFromTrusted(isProd, trusted, hosts...)
+	if err != nil {
+		return err
+	}
+
+	logOpts := httplogger.DefaultOptions()
+	logOpts.BaseHandler = logHandler
+	logOpts.TrustedProxies = trusted
+	logOpts.WriteRequestIDHeader = true
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		slogctx.Info(r.Context(), "rendering home")
+		w.Write([]byte("hello"))
+	})
+
+	handler := chain.Compose(
+		recoverer.HandlePanics(nil),                 // 1. catch everything below
+		healthz.LivenessProbe,                       // 2. probes before host/HTTPS checks
+		healthz.Probe("/ready", func(context.Context) error { return nil }),
+		proxy.ForwardedHeadersFromTrusted(trusted, 1), // 3. resolve client IP/scheme
+		httplogger.Middleware(logOpts),              // 4. log with the real client IP
+		firewall.AllowHosts(hosts, nil),             // 5. reject unknown Host headers
+		forceHTTPS,                                  // 6. HTTP → HTTPS
+		headers.Security(headers.HSTSOneDay),        // 7. security headers
+		firewall.LimitRequestSize(1<<20),            // 8. cap request bodies at 1 MiB
+		staticAssets.Handler,                        // 9. serve CSS/JS/static files
+	)(mux)
+
+	srv := &http.Server{
+		Addr:              ":" + env.TrimmedString("PORT", "8080"),
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	return srv.ListenAndServe()
+}
+```
+
+### Checklist before going to production
+
+- [ ] `TRUSTED_PROXIES` contains **only** your load balancer / ingress CIDRs.
+- [ ] `firewall.AllowHosts` and `redirect.*` host lists match your real domains. Remember that both fail closed.
+- [ ] HSTS starts short and is increased gradually; `includeSubDomains` only once every subdomain serves HTTPS.
+- [ ] `assets.Options.DevMode` and `htmlview.Options.HotReload` are `false`.
+- [ ] Login and registration endpoints are rate-limited (Argon2id costs 64 MiB per hash) and use `passwd.MaxLengthCheck`.
+- [ ] `needsUpgrade` from `passwd.Verify` is acted on.
+- [ ] Token, encryption and HMAC keys come from a secret store, are 32 bytes from `rng.Bytes`, and you have a rotation plan (token key IDs).
+- [ ] `httplogger` `IncludeQuery` / `IncludeHeaders` don't expose secrets or personal data.
+- [ ] `logfmt` `Color` is off in production.
+
+---
+
+## Reporting security issues
+
+See [SECURITY.md](SECURITY.md). Please report vulnerabilities privately; don't open a public issue.

@@ -94,6 +94,8 @@ Keep external dependencies as few as possible to minimize supply-chain risk, mai
   - Any `//nolint` directive must have no space before `nolint`, specify the exact linter name(s), and include a clear justification comment (e.g., `//nolint:gosec // reason`).
 - **Concurrency**: All HTTP middlewares and `slog.Handler` implementations must be goroutine-safe and verified under `go test -race`.
 - **Documentation**: Every package must have a package doc comment and every exported type, function, method, and constant must have a godoc comment. Keep `README.md` and `SECURITY.md` updated when adding or changing public APIs or defaults.
+- **`DOCUMENTATION.md` must stay in sync**: Any change to a library (new package, new or changed exported API, changed defaults, behaviour, or security caveats) must update that package's section in `DOCUMENTATION.md` (purpose, how it works, API table, usage examples, and "Be aware" notes) in the same commit. Usage examples must compile against the current API.
+- **Good test coverage is mandatory for every change**: New or changed library code must ship with tests covering happy paths, error and malformed inputs, security boundaries, and concurrency where applicable (see Section 5). Do not reduce existing coverage.
 
 ---
 
