@@ -598,7 +598,7 @@ am, err := assets.New("./public", assets.Options{DevMode: true, Logger: slog.Def
 
 - **Bundle order is alphabetical by path.** If one CSS or JS file depends on another, name them so they sort correctly (e.g. `00-reset.css`, `10-layout.css`).
 - **Bundle paths change on every content change.** Always read them through `CSSPath()`/`JSPath()`; never hard-code them.
-- `DevMode` re-walks and re-minifies the directory **on every request**. Never enable it in production. It also has no effect with an `embed.FS`.
+- `DevMode` re-walks and re-minifies the directory **on every request** for disk-backed `New`. Never enable it in production. It is ignored by `NewFS`.
 - Every `.css`/`.js` file under the root goes into the bundle. Keep source maps, vendor bundles you don't want merged, and test files elsewhere.
 
 ---

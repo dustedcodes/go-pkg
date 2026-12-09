@@ -55,7 +55,7 @@ type Options struct {
 	// CacheControl sets the Cache-Control response header when DevMode is false.
 	CacheControl string
 	// DevMode reloads and re-minifies assets on each request and disables Cache-Control.
-	// Only useful for disk-backed middlewares; leave false in production and with embed.FS.
+	// Only applies to disk-backed middlewares created with New; ignored by NewFS.
 	DevMode bool
 	// Logger receives asset indexing and reload messages when non-nil.
 	Logger *slog.Logger
@@ -114,6 +114,7 @@ func New(dirPath string, opts Options) (*Middleware, error) {
 }
 
 // NewFS initializes an fs.FS-backed asset middleware (such as embed.FS) using structured Options.
+// Options.DevMode is ignored by NewFS so embedded filesystems are never re-minified per request.
 // Returned errors wrap ErrNilFS or ErrBuild.
 func NewFS(fsys fs.FS, opts Options) (*Middleware, error) {
 	if fsys == nil {
@@ -126,7 +127,6 @@ func NewFS(fsys fs.FS, opts Options) (*Middleware, error) {
 		extraMIMETypes: normalizeExtraMIMETypes(opts.ExtraMIMETypes),
 		fsys:           fsys,
 		cacheDirective: opts.CacheControl,
-		devMode:        opts.DevMode,
 		logger:         opts.Logger,
 	}
 	if err := m.initAssets(); err != nil {

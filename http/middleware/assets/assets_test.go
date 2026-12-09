@@ -218,6 +218,20 @@ func TestAssets_FSAndEmptyJSBundle(t *testing.T) {
 	if recMiss.Code != http.StatusNotFound {
 		t.Fatalf("missing path status = %d, want 404", recMiss.Code)
 	}
+
+	// DevMode is ignored by NewFS: bundle paths stay content-hashed and Cache-Control is preserved.
+	mwDev, err := NewFS(fsys, Options{DevMode: true, CacheControl: "public, max-age=3600"})
+	if err != nil {
+		t.Fatalf("NewFS(DevMode) failed: %v", err)
+	}
+	if mwDev.CSSPath() == "/output.dev.css" || mwDev.CSSPath() != mw.CSSPath() {
+		t.Fatalf("NewFS(DevMode) CSSPath = %q, want content-hashed %q", mwDev.CSSPath(), mw.CSSPath())
+	}
+	recDevCSS := httptest.NewRecorder()
+	mwDev.Handler(nil).ServeHTTP(recDevCSS, httptest.NewRequest(http.MethodGet, mwDev.CSSPath(), nil))
+	if recDevCSS.Code != http.StatusOK || recDevCSS.Header().Get("Cache-Control") != "public, max-age=3600" {
+		t.Fatalf("NewFS(DevMode) response: code=%d cc=%q", recDevCSS.Code, recDevCSS.Header().Get("Cache-Control"))
+	}
 }
 
 func TestAssets_RejectsSymlinkEscapeAndHandlesZeroValueMiddleware(t *testing.T) {
