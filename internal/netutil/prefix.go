@@ -3,7 +3,6 @@ package netutil
 
 import (
 	"errors"
-	"net"
 	"net/netip"
 	"strings"
 )
@@ -31,20 +30,28 @@ func NormalizePrefix(p netip.Prefix) netip.Prefix {
 }
 
 // ParseAddr trims whitespace and parses a bare IP, bracketed IPv6 ("[::1]"), or host:port
-// ("[::1]:443", "10.0.0.1:80") into an unmapped netip.Addr. It returns (addr, true) on success
-// or (netip.Addr{}, false) if raw is not a valid address.
+// ("[::1]:443", "10.0.0.1:80") into an unmapped netip.Addr without an IPv6 zone. It returns
+// (addr, true) on success or (netip.Addr{}, false) if raw is not a valid address.
 func ParseAddr(raw string) (netip.Addr, bool) {
 	host := strings.TrimSpace(raw)
 	if host == "" {
 		return netip.Addr{}, false
 	}
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-		host = host[1 : len(host)-1]
+	if ap, err := netip.ParseAddrPort(host); err == nil {
+		if ap.Addr().Zone() != "" {
+			return netip.Addr{}, false
+		}
+		return ap.Addr().Unmap(), true
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		addr, err := netip.ParseAddr(host[1 : len(host)-1])
+		if err != nil || !addr.Is6() || addr.Zone() != "" {
+			return netip.Addr{}, false
+		}
+		return addr.Unmap(), true
 	}
 	addr, err := netip.ParseAddr(host)
-	if err != nil {
+	if err != nil || addr.Zone() != "" {
 		return netip.Addr{}, false
 	}
 	return addr.Unmap(), true
@@ -66,7 +73,7 @@ func ParsePrefix(raw string) (netip.Prefix, error) {
 		return NormalizePrefix(p), nil
 	}
 	addr, err := netip.ParseAddr(s)
-	if err != nil {
+	if err != nil || addr.Zone() != "" {
 		return netip.Prefix{}, ErrInvalidIP
 	}
 	addr = addr.Unmap()

@@ -35,11 +35,30 @@ func TestParsePrefixAndAddr(t *testing.T) {
 		{"10.1.2.3:443", "10.1.2.3"},
 		{" [::ffff:10.1.2.3]:443 ", "10.1.2.3"},
 		{"[::1]", "::1"},
+		{"[::ffff:10.1.2.3]", "10.1.2.3"},
 		{"2001:db8::1", "2001:db8::1"},
 	} {
 		addr, ok := ParseAddr(tc.raw)
 		if !ok || addr.String() != tc.want {
 			t.Errorf("ParseAddr(%q) = (%v, %v), want %q", tc.raw, addr, ok, tc.want)
+		}
+	}
+
+	for _, invalid := range []string{
+		"",
+		"   ",
+		"not-an-ip",
+		"10.0.0.1:",
+		"10.0.0.1:notaport",
+		"10.0.0.1:99999",
+		"[10.0.0.1]",
+		"[10.0.0.1]:80",
+		"fe80::1%eth0",
+		"[fe80::1%eth0]",
+		"[fe80::1%eth0]:443",
+	} {
+		if addr, ok := ParseAddr(invalid); ok {
+			t.Errorf("ParseAddr(%q) = (%v, true), want false", invalid, addr)
 		}
 	}
 
@@ -50,7 +69,9 @@ func TestParsePrefixAndAddr(t *testing.T) {
 		{"", ErrEmptyEntry},
 		{"   ", ErrEmptyEntry},
 		{"secret-bad/99", ErrInvalidCIDR},
+		{"fe80::1%eth0/128", ErrInvalidCIDR},
 		{"secret-bad-ip", ErrInvalidIP},
+		{"fe80::1%eth0", ErrInvalidIP},
 	} {
 		_, err := ParsePrefix(tc.raw)
 		if !errors.Is(err, tc.want) {
