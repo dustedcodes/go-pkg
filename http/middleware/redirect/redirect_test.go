@@ -233,6 +233,23 @@ func TestHostsFromTrusted_Validation(t *testing.T) {
 	if _, err := HostsFromTrusted(nil, map[string]string{"a.example.com": "b.example.com", "b.example.com": "a.example.com"}); !errors.Is(err, ErrCycle) {
 		t.Errorf("cycle err = %v, want ErrCycle", err)
 	}
+	// Case-colliding source keys with conflicting targets -> ErrInvalidHost.
+	if _, err := HostsFromTrusted(nil, map[string]string{
+		"WWW.example.com": "a.example.com",
+		"www.example.com": "b.example.com",
+	}); !errors.Is(err, ErrInvalidHost) {
+		t.Errorf("conflicting case-colliding keys err = %v, want ErrInvalidHost", err)
+	}
+	// Destination host is normalized to lowercase.
+	mwUpperDst, err := HostsFromTrusted(nil, map[string]string{"www.example.com": "Example.COM"})
+	if err != nil {
+		t.Fatalf("HostsFromTrusted uppercase dst: %v", err)
+	}
+	recUpper := httptest.NewRecorder()
+	mwUpperDst(nil).ServeHTTP(recUpper, httptest.NewRequest(http.MethodGet, "https://www.example.com/p", nil))
+	if got := recUpper.Header().Get("Location"); got != "https://example.com/p" {
+		t.Errorf("Location = %q, want https://example.com/p", got)
+	}
 	// ForceHTTPSFromTrusted rejects invalid hosts (scheme, path, bad port, unclosed bracket, percent, non-ASCII).
 	for _, badHost := range []string{
 		"https://example.com",

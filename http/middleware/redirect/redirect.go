@@ -3,10 +3,10 @@ package redirect
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/dustedcodes/go-pkg/http/middleware/chain"
@@ -83,7 +83,7 @@ func ForceHTTPSFromTrusted(
 	trustedProxies []netip.Prefix,
 	hosts ...string,
 ) (chain.Middleware, error) {
-	trusted := slices.Clone(trustedProxies)
+	trusted := netutil.NormalizePrefixes(trustedProxies)
 	allowHosts := make(map[string]string, len(hosts))
 	for _, h := range hosts {
 		if normalized := strings.ToLower(strings.TrimSpace(h)); normalized != "" {
@@ -165,22 +165,25 @@ func HostsFromTrusted(
 	if len(hosts) == 0 {
 		return nil, ErrNoAllowedHosts
 	}
-	trusted := slices.Clone(trustedProxies)
+	trusted := netutil.NormalizePrefixes(trustedProxies)
 	normalized := make(map[string]string, len(hosts))
 	for src, dst := range hosts {
 		k := strings.ToLower(strings.TrimSpace(src))
-		v := strings.TrimSpace(dst)
+		v := strings.ToLower(strings.TrimSpace(dst))
 		if !netutil.IsValidHost(k) || !netutil.IsValidHost(v) {
 			return nil, ErrInvalidHost
 		}
-		if strings.EqualFold(k, v) {
+		if k == v {
 			return nil, ErrCycle
+		}
+		if prev, exists := normalized[k]; exists && prev != v {
+			return nil, fmt.Errorf("%w: conflicting redirect for %q", ErrInvalidHost, k)
 		}
 		normalized[k] = v
 	}
 	for start := range normalized {
 		visited := map[string]struct{}{start: {}}
-		curr := strings.ToLower(normalized[start])
+		curr := normalized[start]
 		for {
 			nextHost, ok := normalized[curr]
 			if !ok {
@@ -190,7 +193,7 @@ func HostsFromTrusted(
 				return nil, ErrCycle
 			}
 			visited[curr] = struct{}{}
-			curr = strings.ToLower(nextHost)
+			curr = nextHost
 		}
 	}
 	return func(next http.Handler) http.Handler {

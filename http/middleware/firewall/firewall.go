@@ -37,12 +37,7 @@ func AllowPrefixes(
 	allowed []netip.Prefix,
 	onDeny http.Handler,
 ) chain.Middleware {
-	prefixes := make([]netip.Prefix, 0, len(allowed))
-	for _, p := range allowed {
-		if n := netutil.NormalizePrefix(p); n.IsValid() {
-			prefixes = append(prefixes, n)
-		}
-	}
+	prefixes := netutil.NormalizePrefixes(allowed)
 
 	deny := onDeny
 	if deny == nil {

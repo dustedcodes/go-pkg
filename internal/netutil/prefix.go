@@ -31,6 +31,18 @@ func NormalizePrefix(p netip.Prefix) netip.Prefix {
 	return p
 }
 
+// NormalizePrefixes returns a newly allocated slice containing each valid prefix in
+// prefixes normalized via NormalizePrefix, dropping invalid entries.
+func NormalizePrefixes(prefixes []netip.Prefix) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(prefixes))
+	for _, p := range prefixes {
+		if n := NormalizePrefix(p); n.IsValid() {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // ParseAddr trims whitespace and parses a bare IP, bracketed IPv6 ("[::1]"), or host:port
 // ("[::1]:443", "10.0.0.1:80") into an unmapped netip.Addr without an IPv6 zone. It returns
 // (addr, true) on success or (netip.Addr{}, false) if raw is not a valid address.

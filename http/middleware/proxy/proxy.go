@@ -93,16 +93,6 @@ func ParseTrustedProxies(entries ...string) ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
-func normalizePrefixes(prefixes []netip.Prefix) []netip.Prefix {
-	out := make([]netip.Prefix, 0, len(prefixes))
-	for _, p := range prefixes {
-		if n := netutil.NormalizePrefix(p); n.IsValid() {
-			out = append(out, n)
-		}
-	}
-	return out
-}
-
 // IsTrustedPeer reports whether remoteAddr (a bare IP, bracketed IPv6, or host:port)
 // falls within any prefix in trustedProxies. It fails closed when trustedProxies is empty.
 func IsTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
@@ -219,7 +209,7 @@ func RealIPFromTrusted(
 	trustedProxies []netip.Prefix,
 	headersToCheck ...string,
 ) chain.Middleware {
-	trusted := normalizePrefixes(trustedProxies)
+	trusted := netutil.NormalizePrefixes(trustedProxies)
 	headers := slices.Clone(headersToCheck)
 	return func(next http.Handler) http.Handler {
 		if next == nil {
@@ -270,7 +260,7 @@ func ForwardedHeadersFromTrusted(
 	trustedProxies []netip.Prefix,
 	proxyCount int,
 ) chain.Middleware {
-	trusted := normalizePrefixes(trustedProxies)
+	trusted := netutil.NormalizePrefixes(trustedProxies)
 	return func(next http.Handler) http.Handler {
 		if next == nil {
 			next = http.NotFoundHandler()

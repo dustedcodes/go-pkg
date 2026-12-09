@@ -2,6 +2,7 @@ package netutil
 
 import (
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -120,5 +121,17 @@ func TestIsValidHost(t *testing.T) {
 		if IsValidHost(invalid) {
 			t.Errorf("IsValidHost(%q) = true, want false", invalid)
 		}
+	}
+}
+
+func TestNormalizePrefixes(t *testing.T) {
+	in := []netip.Prefix{
+		{},
+		netip.MustParsePrefix("10.1.2.3/8"),
+		netip.MustParsePrefix("::ffff:192.168.1.5/112"),
+	}
+	got := NormalizePrefixes(in)
+	if len(got) != 2 || got[0].String() != "10.0.0.0/8" || got[1].String() != "192.168.0.0/16" {
+		t.Fatalf("NormalizePrefixes = %v, want [10.0.0.0/8 192.168.0.0/16]", got)
 	}
 }
