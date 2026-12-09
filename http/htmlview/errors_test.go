@@ -88,6 +88,12 @@ func TestRenderSentinelErrors(t *testing.T) {
 		t.Errorf("Render() error = %v, want ErrExecuteTemplate", err)
 	}
 
+	// With HotReload, removing the layout definition surfaces as ErrLayoutNotDefined.
+	fsys["layout.html"] = &fstest.MapFile{Data: []byte(`{{define "other"}}ok{{end}}`)}
+	if _, err := wr.Render("home", nil); !errors.Is(err, ErrLayoutNotDefined) {
+		t.Errorf("Render() error = %v, want ErrLayoutNotDefined", err)
+	}
+
 	// With HotReload, a template broken after New surfaces as ErrParseTemplate.
 	fsys["layout.html"] = &fstest.MapFile{Data: []byte(`{{define "layout"}}{{.Broken{{end}}`)}
 	if _, err := wr.Render("home", nil); !errors.Is(err, ErrParseTemplate) {

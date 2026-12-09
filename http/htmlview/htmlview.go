@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	"path"
 	"path/filepath"
 	"slices"
 )
@@ -67,6 +68,9 @@ func (wr *Writer) parseTemplate(files []string) (*template.Template, error) {
 		return nil, ErrEmptyTemplateFiles
 	}
 	baseName := filepath.Base(files[0])
+	if wr.fsys != nil {
+		baseName = path.Base(files[0])
+	}
 	t := template.New(baseName)
 	if len(wr.funcs) > 0 {
 		t = t.Funcs(wr.funcs)
@@ -83,8 +87,8 @@ func (wr *Writer) isReady() bool {
 
 // Render executes the template registered under key with model into memory and returns
 // the rendered HTML bytes without writing to any http.ResponseWriter. Returned errors wrap
-// ErrUninitialized (nil or zero-value receiver), ErrTemplateNotFound, ErrParseTemplate (HotReload only),
-// or ErrExecuteTemplate.
+// ErrUninitialized (nil or zero-value receiver), ErrTemplateNotFound,
+// ErrParseTemplate / ErrLayoutNotDefined (HotReload only), or ErrExecuteTemplate.
 func (wr *Writer) Render(key string, model any) ([]byte, error) {
 	if !wr.isReady() {
 		return nil, ErrUninitialized
@@ -101,6 +105,9 @@ func (wr *Writer) Render(key string, model any) ([]byte, error) {
 		t, err = wr.parseTemplate(files)
 		if err != nil {
 			return nil, fmt.Errorf("%w %q: %w", ErrParseTemplate, key, err)
+		}
+		if t.Lookup(wr.layoutName) == nil {
+			return nil, fmt.Errorf("%w: template %q does not define %q", ErrLayoutNotDefined, key, wr.layoutName)
 		}
 	} else {
 		var ok bool
