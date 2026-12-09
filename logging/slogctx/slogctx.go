@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"runtime"
+	"slices"
 	"time"
 )
 
@@ -55,7 +56,7 @@ func WithAttrs(ctx context.Context, attrs ...slog.Attr) context.Context {
 	if len(attrs) == 0 {
 		return ctx
 	}
-	return WithLogger(ctx, slog.New(FromContext(ctx).Handler().WithAttrs(attrs)))
+	return WithLogger(ctx, slog.New(FromContext(ctx).Handler().WithAttrs(slices.Clone(attrs))))
 }
 
 // WithGroup returns a derived context whose logger starts a new attribute group.

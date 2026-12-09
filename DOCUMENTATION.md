@@ -119,7 +119,7 @@ vars, err := dotenv.Parse(strings.NewReader("PORT=8080\n# comment\nexport NAME='
 | `Int`, `Int64` | fallback | |
 | `Float64(key, fallback)` | fallback | Rejects `NaN` and `±Inf` |
 | `Duration(key, fallback)` | fallback | `time.ParseDuration` syntax, e.g. `30s` |
-| `Strings(key, sep, fallback) []string` | fallback | Splits on `sep` (default `,`), trims, drops empties |
+| `Strings(key, sep, fallback) []string` | clone of fallback | Splits on `sep` (default `,`), trims, drops empties |
 | `Prefixes(key, fallback) ([]netip.Prefix, error)` | clone of fallback | Comma-separated CIDRs and/or bare IPs |
 
 Sentinels: `ErrNotSet`, `ErrInvalidValue`.

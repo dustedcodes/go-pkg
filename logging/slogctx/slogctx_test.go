@@ -89,3 +89,39 @@ func TestContextLoggingAndGroupHelpers(t *testing.T) {
 		}
 	}
 }
+
+type mutatingAttrHandler struct {
+	retained []slog.Attr
+}
+
+func (h *mutatingAttrHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *mutatingAttrHandler) Handle(context.Context, slog.Record) error {
+	return nil
+}
+
+func (h *mutatingAttrHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	attrs[0] = slog.String("mutated", "by-handler")
+	return &mutatingAttrHandler{retained: attrs}
+}
+
+func (h *mutatingAttrHandler) WithGroup(string) slog.Handler { return h }
+
+func TestWithAttrsClonesCallerSlice(t *testing.T) {
+	callerAttrs := []slog.Attr{slog.String("k", "orig")}
+	ctx := WithLogger(context.Background(), slog.New(&mutatingAttrHandler{}))
+	ctx = WithAttrs(ctx, callerAttrs...)
+
+	if callerAttrs[0].Key != "k" || callerAttrs[0].Value.String() != "orig" {
+		t.Fatalf("caller attrs slice was mutated by handler: %+v", callerAttrs[0])
+	}
+
+	// Mutating callerAttrs afterwards must not affect the handler's retained slice.
+	callerAttrs[0] = slog.String("k", "after")
+	mh, ok := FromContext(ctx).Handler().(*mutatingAttrHandler)
+	if !ok {
+		t.Fatal("expected *mutatingAttrHandler")
+	}
+	if mh.retained[0].Key != "mutated" {
+		t.Fatalf("handler's retained slice was affected by caller mutation: %+v", mh.retained[0])
+	}
+}

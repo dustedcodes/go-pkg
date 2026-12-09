@@ -101,6 +101,19 @@ func TestErrorReturningHelpersAndNoSecretLeak(t *testing.T) {
 		t.Fatalf("Strings = %#v", gotSlice)
 	}
 
+	fallbackStrings := []string{"default"}
+	gotFallbackStrings := Strings("UNSET_STRINGS_KEY", ",", fallbackStrings)
+	gotFallbackStrings[0] = "mutated"
+	if fallbackStrings[0] != "default" {
+		t.Fatalf("Strings fallback slice was mutated: %#v", fallbackStrings)
+	}
+	t.Setenv("TEST_EMPTY_ITEMS", " , , ")
+	gotEmptyFallback := Strings("TEST_EMPTY_ITEMS", ",", fallbackStrings)
+	gotEmptyFallback[0] = "mutated"
+	if fallbackStrings[0] != "default" {
+		t.Fatalf("Strings empty-items fallback slice was mutated: %#v", fallbackStrings)
+	}
+
 	fallbackPrefixes := []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
 	if gotFallback, fbErr := Prefixes("UNSET_PREFIXES_KEY", fallbackPrefixes); fbErr != nil || len(gotFallback) != 1 || gotFallback[0] != fallbackPrefixes[0] {
 		t.Fatalf("Prefixes fallback = (%v, %v)", gotFallback, fbErr)

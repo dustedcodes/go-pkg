@@ -147,14 +147,15 @@ func Duration(key string, fallback time.Duration) (time.Duration, error) {
 }
 
 // Strings splits the environment variable key by sep (default ","), trims whitespace from
-// each item, and omits empty entries. Returns fallback if key is unset or contains no non-empty items.
+// each item, and omits empty entries. Returns a clone of fallback if key is unset or contains
+// no non-empty items.
 func Strings(key, sep string, fallback []string) []string {
 	if sep == "" {
 		sep = ","
 	}
 	val, ok := os.LookupEnv(key)
 	if !ok || strings.TrimSpace(val) == "" {
-		return fallback
+		return slices.Clone(fallback)
 	}
 	var out []string
 	for part := range strings.SplitSeq(val, sep) {
@@ -163,7 +164,7 @@ func Strings(key, sep string, fallback []string) []string {
 		}
 	}
 	if len(out) == 0 {
-		return fallback
+		return slices.Clone(fallback)
 	}
 	return out
 }
