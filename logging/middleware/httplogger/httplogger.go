@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -128,6 +129,18 @@ func (r *responseRecorder) Write(b []byte) (int, error) {
 	n, err := r.ResponseWriter.Write(b)
 	r.bytesWritten += int64(n)
 	return n, err
+}
+
+// FlushError forwards Flush via http.ResponseController and records an implicit
+// 200 OK header if the underlying writer supports flushing and no final status
+// has been written yet.
+func (r *responseRecorder) FlushError() error {
+	err := http.NewResponseController(r.ResponseWriter).Flush()
+	if !errors.Is(err, http.ErrNotSupported) && !r.wroteHeader {
+		r.statusCode = http.StatusOK
+		r.wroteHeader = true
+	}
+	return err
 }
 
 // Unwrap exposes the underlying http.ResponseWriter so http.ResponseController

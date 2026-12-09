@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -338,32 +339,132 @@ func TestRequestScopedTraceCorrelationWithLogfmt(t *testing.T) {
 	}
 }
 
+type nonFlusherWriter struct {
+	header http.Header
+	code   int
+}
+
+func (w *nonFlusherWriter) Header() http.Header         { return w.header }
+func (w *nonFlusherWriter) Write(b []byte) (int, error) { return len(b), nil }
+func (w *nonFlusherWriter) WriteHeader(code int)        { w.code = code }
+
+type statusTrackingWriter struct {
+	header      http.Header
+	code        int
+	wroteHeader bool
+	flushed     bool
+}
+
+func (w *statusTrackingWriter) Header() http.Header { return w.header }
+func (w *statusTrackingWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return len(b), nil
+}
+
+func (w *statusTrackingWriter) WriteHeader(code int) {
+	if w.wroteHeader {
+		return
+	}
+	if code >= 100 && code <= 199 && code != http.StatusSwitchingProtocols {
+		return
+	}
+	w.code = code
+	w.wroteHeader = true
+}
+
+func (w *statusTrackingWriter) Flush() {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	w.flushed = true
+}
+
 func TestResponseRecorder1xxDuplicateAndUnwrap(t *testing.T) {
-	var buf bytes.Buffer
-	mw := Middleware(Options{
-		BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
+	t.Run("1xx informational followed by final status and Flush", func(t *testing.T) {
+		var buf bytes.Buffer
+		mw := Middleware(Options{
+			BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
+		})
+
+		handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusEarlyHints)
+			w.WriteHeader(http.StatusCreated)
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("ok"))
+			rc := http.NewResponseController(w)
+			if err := rc.Flush(); err != nil {
+				t.Errorf("Flush via ResponseController failed: %v", err)
+			}
+		}))
+
+		w := &statusTrackingWriter{header: make(http.Header)}
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/hints", nil))
+
+		if w.code != http.StatusCreated || !w.flushed {
+			t.Errorf("writer code=%d flushed=%v, want 201 and true", w.code, w.flushed)
+		}
+		out := buf.String()
+		if !strings.Contains(out, "http.response.status_code=201") {
+			t.Errorf("expected status 201, got %q", out)
+		}
+		if !strings.Contains(out, "level=INFO") {
+			t.Errorf("expected INFO level for 201, got %q", out)
+		}
 	})
 
-	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		rc := http.NewResponseController(w)
-		if err := rc.Flush(); err != nil {
-			t.Errorf("Flush via ResponseController failed: %v", err)
+	t.Run("Pre-header Flush commits implicit 200 OK matching wire response", func(t *testing.T) {
+		var buf bytes.Buffer
+		mw := Middleware(Options{
+			BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
+		})
+
+		handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			rc := http.NewResponseController(w)
+			if err := rc.Flush(); err != nil {
+				t.Errorf("Flush via ResponseController failed: %v", err)
+			}
+			// Subsequent WriteHeader is ignored on the wire after Flush committed 200 OK.
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte("ok"))
+		}))
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/flush", nil))
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("rec.Code = %d, want 200", rec.Code)
 		}
-		w.WriteHeader(http.StatusEarlyHints)
-		w.WriteHeader(http.StatusCreated)
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte("ok"))
-	}))
+		out := buf.String()
+		if !strings.Contains(out, "http.response.status_code=200") {
+			t.Errorf("expected logged status 200 matching wire response, got %q", out)
+		}
+	})
 
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/hints", nil))
+	t.Run("Non-flushable writer returns ErrNotSupported without committing header", func(t *testing.T) {
+		var buf bytes.Buffer
+		mw := Middleware(Options{
+			BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
+		})
 
-	out := buf.String()
-	if !strings.Contains(out, "http.response.status_code=201") {
-		t.Errorf("expected status 201, got %q", out)
-	}
-	if !strings.Contains(out, "level=INFO") {
-		t.Errorf("expected INFO level for 201, got %q", out)
-	}
+		handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if err := http.NewResponseController(w).Flush(); !errors.Is(err, http.ErrNotSupported) {
+				t.Errorf("Flush() err = %v, want http.ErrNotSupported", err)
+			}
+			w.WriteHeader(http.StatusAccepted)
+		}))
+
+		w := &nonFlusherWriter{header: make(http.Header)}
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/noflush", nil))
+
+		if w.code != http.StatusAccepted {
+			t.Errorf("w.code = %d, want 202", w.code)
+		}
+		if !strings.Contains(buf.String(), "http.response.status_code=202") {
+			t.Errorf("expected logged status 202, got %q", buf.String())
+		}
+	})
 }
 
 func TestRequestScopedConcurrent(t *testing.T) {
