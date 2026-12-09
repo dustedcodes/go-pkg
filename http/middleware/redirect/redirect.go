@@ -10,8 +10,8 @@ import (
 	"strings"
 
 	"github.com/dustedcodes/go-pkg/http/middleware/chain"
-
 	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
+	"github.com/dustedcodes/go-pkg/internal/netutil"
 )
 
 const (
@@ -27,21 +27,6 @@ var (
 	// ErrCycle is returned when a host redirect map contains a self-redirect or cycle.
 	ErrCycle = errors.New("redirect: host map contains a redirect cycle")
 )
-
-func isValidHost(host string) bool {
-	if host == "" {
-		return false
-	}
-	if strings.Contains(host, "://") || strings.ContainsAny(host, `/\?#@`) {
-		return false
-	}
-	for i := range len(host) {
-		if host[i] <= 0x20 || host[i] == 0x7f {
-			return false
-		}
-	}
-	return true
-}
 
 func redirectStatus(method string) int {
 	if method == http.MethodGet || method == http.MethodHead {
@@ -102,7 +87,7 @@ func ForceHTTPSFromTrusted(
 	allowHosts := make(map[string]string, len(hosts))
 	for _, h := range hosts {
 		if normalized := strings.ToLower(strings.TrimSpace(h)); normalized != "" {
-			if !isValidHost(normalized) {
+			if !netutil.IsValidHost(normalized) {
 				return nil, ErrInvalidHost
 			}
 			allowHosts[normalized] = normalized
@@ -179,7 +164,7 @@ func HostsFromTrusted(
 	for src, dst := range hosts {
 		k := strings.ToLower(strings.TrimSpace(src))
 		v := strings.TrimSpace(dst)
-		if !isValidHost(k) || !isValidHost(v) {
+		if !netutil.IsValidHost(k) || !netutil.IsValidHost(v) {
 			return nil, ErrInvalidHost
 		}
 		if strings.EqualFold(k, v) {

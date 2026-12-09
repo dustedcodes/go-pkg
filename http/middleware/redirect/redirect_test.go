@@ -233,8 +233,18 @@ func TestHostsFromTrusted_Validation(t *testing.T) {
 	if _, err := HostsFromTrusted(nil, map[string]string{"a.example.com": "b.example.com", "b.example.com": "a.example.com"}); !errors.Is(err, ErrCycle) {
 		t.Errorf("cycle err = %v, want ErrCycle", err)
 	}
-	// ForceHTTPSFromTrusted rejects invalid host with scheme/path.
-	if _, err := ForceHTTPSFromTrusted(nil, "https://example.com"); !errors.Is(err, ErrInvalidHost) {
-		t.Errorf("ForceHTTPS invalid host err = %v, want ErrInvalidHost", err)
+	// ForceHTTPSFromTrusted rejects invalid hosts (scheme, path, bad port, unclosed bracket, percent, non-ASCII).
+	for _, badHost := range []string{
+		"https://example.com",
+		":8080",
+		"[::1",
+		"example.com:notaport",
+		"example.com:99999",
+		"example.com%2fevil.com",
+		"example\u0085.com",
+	} {
+		if _, err := ForceHTTPSFromTrusted(nil, badHost); !errors.Is(err, ErrInvalidHost) {
+			t.Errorf("ForceHTTPS invalid host %q err = %v, want ErrInvalidHost", badHost, err)
+		}
 	}
 }

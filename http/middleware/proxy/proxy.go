@@ -176,25 +176,6 @@ func IsHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
 	return strings.EqualFold(lastHeaderToken(r.Header.Values("X-Forwarded-Proto")), https)
 }
 
-func isValidForwardedHost(host string) bool {
-	if host == "" {
-		return false
-	}
-	for i := range len(host) {
-		if host[i] <= 0x20 || host[i] == 0x7f {
-			return false
-		}
-	}
-	if strings.Contains(host, "://") || strings.ContainsAny(host, `/\?#@`) {
-		return false
-	}
-	u, err := url.Parse("https://" + host)
-	if err != nil || u.Host != host || u.Hostname() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-		return false
-	}
-	return true
-}
-
 // ClientIPFromXFF extracts the client IP from one or more X-Forwarded-For header values
 // by walking right-to-left and skipping entries that fall within trustedProxies.
 // Entries may be bare IPs, host:port, or bracketed IPv6. If all entries are within
@@ -340,7 +321,7 @@ func ForwardedHeadersFromTrusted(
 				if host == "" {
 					host = lastHeaderToken(r.Header.Values("X-Forwarded-Host"))
 				}
-				if isValidForwardedHost(host) {
+				if netutil.IsValidHost(host) {
 					r.URL.Host = host
 				}
 

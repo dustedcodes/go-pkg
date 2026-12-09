@@ -82,3 +82,43 @@ func TestParsePrefixAndAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestIsValidHost(t *testing.T) {
+	for _, valid := range []string{
+		"example.com",
+		"example.com:8080",
+		"127.0.0.1",
+		"127.0.0.1:443",
+		"[::1]",
+		"[2001:db8::1]:8443",
+		"localhost",
+	} {
+		if !IsValidHost(valid) {
+			t.Errorf("IsValidHost(%q) = false, want true", valid)
+		}
+	}
+
+	for _, invalid := range []string{
+		"",
+		":8080",
+		"[::1",
+		"example.com:notaport",
+		"example.com:99999",
+		"example.com:80:443",
+		"https://example.com",
+		"example.com/path",
+		`example.com\path`,
+		"example.com?q=1",
+		"example.com#frag",
+		"user@example.com",
+		"example.com%2fevil.com",
+		"example.com bad",
+		"example.com\r\n",
+		"example.com\u0085",
+		"example.com\u00a0",
+	} {
+		if IsValidHost(invalid) {
+			t.Errorf("IsValidHost(%q) = true, want false", invalid)
+		}
+	}
+}

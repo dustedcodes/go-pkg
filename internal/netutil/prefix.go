@@ -4,6 +4,8 @@ package netutil
 import (
 	"errors"
 	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -78,4 +80,31 @@ func ParsePrefix(raw string) (netip.Prefix, error) {
 	}
 	addr = addr.Unmap()
 	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}
+
+// IsValidHost reports whether host is a syntactically valid HTTP host or host:port
+// suitable for URL construction (no scheme, path, query, fragment, userinfo, percent-encoding,
+// whitespace, or non-ASCII / control characters; non-empty hostname; optional uint16 port).
+func IsValidHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	for i := range len(host) {
+		if host[i] <= 0x20 || host[i] >= 0x7f {
+			return false
+		}
+	}
+	if strings.Contains(host, "://") || strings.ContainsAny(host, `/\?#@%`) {
+		return false
+	}
+	u, err := url.Parse("https://" + host)
+	if err != nil || u.Host != host || u.Hostname() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return false
+	}
+	if p := u.Port(); p != "" {
+		if _, err := strconv.ParseUint(p, 10, 16); err != nil {
+			return false
+		}
+	}
+	return true
 }
