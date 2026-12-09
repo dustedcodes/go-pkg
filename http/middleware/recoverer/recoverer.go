@@ -19,6 +19,9 @@ type PanicHandler func(w http.ResponseWriter, r *http.Request, recovered any, st
 // http.ErrAbortHandler is always re-panicked so net/http can abort the connection cleanly.
 func HandlePanics(fn PanicHandler) chain.Middleware {
 	return func(next http.Handler) http.Handler {
+		if next == nil {
+			next = http.NotFoundHandler()
+		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				defer func() {

@@ -119,3 +119,26 @@ func TestAllowHosts_CaseInsensitiveAndFailClosed(t *testing.T) {
 		t.Fatalf("custom unauthorized status = %d, want 400", recCustom.Code)
 	}
 }
+
+func TestNilNextFallsBackToNotFound(t *testing.T) {
+	rec := httptest.NewRecorder()
+	LimitRequestSize(1024)(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("LimitRequestSize(nil) status = %d, want 404", rec.Code)
+	}
+
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req2.RemoteAddr = "10.0.0.1:1234"
+	AllowPrefixes([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, nil)(nil).ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusNotFound {
+		t.Errorf("AllowPrefixes(nil) status = %d, want 404", rec2.Code)
+	}
+
+	rec3 := httptest.NewRecorder()
+	req3 := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	AllowHosts([]string{"example.com"}, nil)(nil).ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusNotFound {
+		t.Errorf("AllowHosts(nil) status = %d, want 404", rec3.Code)
+	}
+}

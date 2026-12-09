@@ -159,6 +159,9 @@ func SecurityWithOptions(opts SecurityOptions) chain.Middleware {
 	}
 
 	return func(next http.Handler) http.Handler {
+		if next == nil {
+			next = http.NotFoundHandler()
+		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				h := w.Header()

@@ -53,3 +53,13 @@ func TestHandlePanics_RePanicsErrAbortHandler(t *testing.T) {
 
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 }
+
+func TestHandlePanics_NilNextFallsBackToNotFound(t *testing.T) {
+	rec := httptest.NewRecorder()
+	HandlePanics(func(http.ResponseWriter, *http.Request, any, []byte) {
+		t.Fatal("PanicHandler must not be called for nil next")
+	})(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("HandlePanics(fn)(nil) status = %d, want 404", rec.Code)
+	}
+}

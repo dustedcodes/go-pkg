@@ -248,3 +248,31 @@ func TestHostsFromTrusted_Validation(t *testing.T) {
 		}
 	}
 }
+
+func TestNilNextFallsBackToNotFound(t *testing.T) {
+	httpsMW, err := ForceHTTPSFromTrusted(nil, "example.com")
+	if err != nil {
+		t.Fatalf("ForceHTTPSFromTrusted: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	httpsMW(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://example.com/", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("ForceHTTPSFromTrusted(nil) status = %d, want 404", rec.Code)
+	}
+
+	rec2 := httptest.NewRecorder()
+	TrailingSlash(nil).ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "http://example.com/about", nil))
+	if rec2.Code != http.StatusNotFound {
+		t.Errorf("TrailingSlash(nil) status = %d, want 404", rec2.Code)
+	}
+
+	hostsMW, err := HostsFromTrusted(nil, map[string]string{"www.example.com": "example.com"})
+	if err != nil {
+		t.Fatalf("HostsFromTrusted: %v", err)
+	}
+	rec3 := httptest.NewRecorder()
+	hostsMW(nil).ServeHTTP(rec3, httptest.NewRequest(http.MethodGet, "https://example.com/", nil))
+	if rec3.Code != http.StatusNotFound {
+		t.Errorf("HostsFromTrusted(nil) status = %d, want 404", rec3.Code)
+	}
+}

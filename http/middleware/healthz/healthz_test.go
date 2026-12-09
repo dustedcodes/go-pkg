@@ -64,4 +64,11 @@ func TestProbe_CustomPathReadinessAndNoStore(t *testing.T) {
 	if recNorm.Code != http.StatusOK || recNorm.Body.String() != "ok" {
 		t.Fatalf("normalized probe: code=%d body=%q", recNorm.Code, recNorm.Body.String())
 	}
+
+	// Nil next falls back to 404 for non-probe routes without panicking.
+	recNil := httptest.NewRecorder()
+	LivenessProbe(nil).ServeHTTP(recNil, httptest.NewRequest(http.MethodGet, "/other", nil))
+	if recNil.Code != http.StatusNotFound {
+		t.Fatalf("LivenessProbe(nil) /other: code=%d, want 404", recNil.Code)
+	}
 }

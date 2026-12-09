@@ -19,6 +19,9 @@ func LimitRequestSize(
 ) chain.Middleware {
 	limit := max(maxSize, 0)
 	return func(next http.Handler) http.Handler {
+		if next == nil {
+			next = http.NotFoundHandler()
+		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -49,6 +52,9 @@ func AllowPrefixes(
 	}
 
 	return func(next http.Handler) http.Handler {
+		if next == nil {
+			next = http.NotFoundHandler()
+		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				if len(prefixes) == 0 {
@@ -93,6 +99,9 @@ func AllowHosts(
 	}
 
 	return func(next http.Handler) http.Handler {
+		if next == nil {
+			next = http.NotFoundHandler()
+		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				if len(allowed) == 0 {

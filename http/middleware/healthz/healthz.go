@@ -33,6 +33,9 @@ func Probe(path string, check func(context.Context) error) chain.Middleware {
 		okBody = "pong"
 	}
 	return func(next http.Handler) http.Handler {
+		if next == nil {
+			next = http.NotFoundHandler()
+		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == path && (r.Method == http.MethodGet || r.Method == http.MethodHead) {

@@ -227,3 +227,14 @@ func TestHSTSMaxAgeFormatsWholeSeconds(t *testing.T) {
 		}
 	}
 }
+
+func TestNilNextFallsBackToNotFound(t *testing.T) {
+	rec := httptest.NewRecorder()
+	Security(0)(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("Security(0)(nil) status = %d, want 404", rec.Code)
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("expected security headers on 404 response")
+	}
+}

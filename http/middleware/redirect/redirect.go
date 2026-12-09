@@ -97,6 +97,9 @@ func ForceHTTPSFromTrusted(
 		return nil, ErrNoAllowedHosts
 	}
 	return func(next http.Handler) http.Handler {
+		if next == nil {
+			next = http.NotFoundHandler()
+		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				reqHost := strings.ToLower(strings.TrimSpace(r.Host))
@@ -115,6 +118,9 @@ func ForceHTTPSFromTrusted(
 // TrailingSlash redirects requests with a trailing slash (other than "/")
 // to a safe relative path without the trailing slash.
 func TrailingSlash(next http.Handler) http.Handler {
+	if next == nil {
+		next = http.NotFoundHandler()
+	}
 	return http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
 			p := r.URL.Path
@@ -188,6 +194,9 @@ func HostsFromTrusted(
 		}
 	}
 	return func(next http.Handler) http.Handler {
+		if next == nil {
+			next = http.NotFoundHandler()
+		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				reqHost := strings.ToLower(strings.TrimSpace(r.Host))
