@@ -18,7 +18,7 @@ type HashFactory func() hash.Hash
 var (
 	// ErrEmptyKey indicates that an HMAC signing key is empty.
 	ErrEmptyKey = errors.New("sig: signing key must not be empty")
-	// ErrNilHasher indicates that a nil HashFactory was provided.
+	// ErrNilHasher indicates that a nil HashFactory (or one returning a nil hash.Hash) was provided.
 	ErrNilHasher = errors.New("sig: hash factory must not be nil")
 	// ErrNilReader indicates that a nil io.Reader was passed to SignReader.
 	ErrNilReader = errors.New("sig: reader must not be nil")
@@ -38,7 +38,7 @@ type Signer struct {
 // New constructs a Signer for the given hash factory and non-empty HMAC key.
 // The key slice is cloned so later mutations by the caller do not affect the Signer.
 func New(hasher HashFactory, key []byte) (*Signer, error) {
-	if hasher == nil {
+	if hasher == nil || hasher() == nil {
 		return nil, ErrNilHasher
 	}
 	if len(key) == 0 {
