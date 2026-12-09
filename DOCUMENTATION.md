@@ -1033,9 +1033,9 @@ if !compare.NonEmptyStrings(r.Header.Get("X-API-Key"), expectedKey) {
   ```
 
   Because the parameters live inside the hash, you can raise costs later without invalidating existing hashes.
-- **Verification:** Parses the stored string, re-derives the hash with *its* parameters and compares in constant time. The parameters read from a stored hash are bounds-checked (Argon2 memory 1 MiB–1 GiB, time/threads 1–64, key length 16–256; PBKDF2 iterations at most 10 million), so a tampered row in your database can't make the server allocate gigabytes or spin for minutes.
-- **Result:** `Verify` returns `(needsUpgrade bool, err error)`, following the `bcrypt.CompareHashAndPassword` idiom: a `nil` error means the password matched, anything else is a failed login. The error tells you why: `ErrMismatch` (wrong password), `ErrInvalidHash` (stored hash is malformed or uses an unsupported/out-of-bounds strategy), `ErrEmptyPassword`, `ErrHash` (key derivation failed, e.g. PBKDF2 in FIPS mode) or `ErrUninitialized` (nil `*Hasher` or `*Verifier`; zero-value `Hasher{}` and `Verifier{}` are valid and use default Argon2id). Errors never contain the password or the stored hash.
-- **`needsUpgrade`:** `true` only when the password matched but the stored hash uses different parameters or an older algorithm (e.g. legacy PBKDF2). That's your cue to re-hash.
+- **Verification:** Parses the stored string, re-derives the hash with *its* parameters and compares in constant time. The parameters read from a stored hash are bounds-checked (Argon2 memory 1 MiB–1 GiB, time/threads 1–64, key length 16–256), so a tampered row in your database can't make the server allocate gigabytes or spin for minutes.
+- **Result:** `Verify` returns `(needsUpgrade bool, err error)`, following the `bcrypt.CompareHashAndPassword` idiom: a `nil` error means the password matched, anything else is a failed login. The error tells you why: `ErrMismatch` (wrong password), `ErrInvalidHash` (stored hash is malformed or uses an unsupported/out-of-bounds strategy), `ErrEmptyPassword`, `ErrHash` (key derivation failed) or `ErrUninitialized` (nil `*Hasher` or `*Verifier`; zero-value `Hasher{}` and `Verifier{}` are valid and use default Argon2id). Errors never contain the password or the stored hash.
+- **`needsUpgrade`:** `true` only when the password matched but the stored hash uses different Argon2id parameters than the verifier's target. That's your cue to re-hash.
 - **Policy:** A `CheckFunc` is `func(password string) error`, returning `nil` when the rule is satisfied. `Policy(checks...)` runs every check and returns `nil` or all violations joined with `errors.Join`. Each built-in violation wraps a sentinel (`ErrTooShort`, `ErrTooLong`, `ErrTooFewUppercase`, `ErrTooFewLowercase`, `ErrTooFewDigits`, `ErrTooFewSpecialChars`) for `errors.Is`, and its `Error()` text is a message fit to show the user. `Violations(err)` splits the result back into the individual violations. Lengths are counted in **runes**, not bytes.
 
 **API**
@@ -1089,7 +1089,7 @@ if needsUpgrade {
 - `Hash` and `Verify` reject passwords longer than `MaxPasswordBytes` (4096 bytes) with `ErrPasswordTooLong` before any hashing, so oversized input can't burn CPU. `DefaultPolicy()` caps length at 1024 runes, which always fits; add your own `MaxLengthCheck` (e.g. 128) to custom policies on public endpoints for friendlier error messages.
 - `Hash("")` returns `ErrEmptyPassword`, and `Verify` always rejects empty passwords.
 - **Treat every non-nil `Verify` error as a failed login** and return the same response for all of them. Distinguishing `ErrMismatch` from `ErrInvalidHash` is for your logs, not for the user.
-- **Always handle `needsUpgrade`.** It's how legacy PBKDF2 hashes and old Argon2 parameters get migrated transparently, without forcing password resets.
+- **Always handle `needsUpgrade`.** It's how hashes with older Argon2id parameters get migrated transparently when you raise cost settings, without forcing password resets.
 - If you use `NewHasherWithParams`, verify with `NewVerifierWithParams` using the same params. Otherwise `needsUpgrade` will flag every hash.
 
 ---

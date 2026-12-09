@@ -23,7 +23,7 @@ func Test_createPasswordHashingStrategy_WithUnknownStrategy_ReturnsError(t *test
 }
 
 func Test_createPasswordHashingStrategy_WithKnownStrategy_ReturnsHashFunc(t *testing.T) {
-	for _, s := range []string{"pbkdf2/hmacsha256/1/1", defaultStrategy} {
+	for _, s := range []string{"argon2id/1024/1/1/16", defaultStrategy} {
 		fn, err := createPasswordHashingStrategy(s)
 		if fn == nil {
 			t.Errorf("expected hash function for strategy %q", s)
@@ -37,15 +37,16 @@ func Test_createPasswordHashingStrategy_WithKnownStrategy_ReturnsHashFunc(t *tes
 func Test_createPasswordHashingStrategy_RejectsInvalidBounds(t *testing.T) {
 	bad := []string{
 		"",
-		"pbkdf2/hmacsha256/0/10",
-		"pbkdf2/hmacsha256/10/0",
-		"pbkdf2/hmacsha256/10/-5",
-		"pbkdf2/hmacsha256/10/!!!",
-		"pbkdf2/hmacsha256/10/ZZZZZZ", // exceeds max iterations
-		"argon2id/100/3/2/32",         // memory too low
-		"argon2id/65536/0/2/32",       // time too low
-		"argon2id/65536/3/0/32",       // threads too low
-		"argon2id/65536/3/2/8",        // keyLen too small
+		"pbkdf2/hmacsha256/1S/RS", // legacy PBKDF2 no longer supported
+		"argon2id/65536/3/2",      // missing keyLen
+		"argon2id/100/3/2/32",     // memory too low
+		"argon2id/2000000/3/2/32", // memory too high
+		"argon2id/65536/0/2/32",   // time too low
+		"argon2id/65536/65/2/32",  // time too high
+		"argon2id/65536/3/0/32",   // threads too low
+		"argon2id/65536/3/65/32",  // threads too high
+		"argon2id/65536/3/2/8",    // keyLen too small
+		"argon2id/65536/3/2/512",  // keyLen too large
 	}
 	for _, s := range bad {
 		if _, err := createPasswordHashingStrategy(s); err == nil {
@@ -109,113 +110,38 @@ func Test_DefaultArgon2id_RoundTrip(t *testing.T) {
 	assert.Equal(t, false, needsUpgrade)
 }
 
-func Test_ComputePasswordHash_WithPBKDF2_ReturnsCorrectHash(t *testing.T) {
-	salt := []byte{
-		118, 14, 90, 134, 133, 121, 243,
-		223, 197, 125, 68, 206, 135, 80,
-		102, 59, 160, 137, 69, 105, 121,
-		201, 143, 199, 144, 250, 99, 44,
-		46, 202, 71, 35,
-	}
-	generateSaltMock := func(int) ([]byte, error) { return salt, nil }
-	expected := "pbkdf2/hmacsha256/1S/RS.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.bq49IfnqhTqO0Lqf9s1FAR8GxnG53Ra+IYGdHa6ghu/F8H1zH4qSVTPlP2Nlh1ixkoLaYvvcyhYmbABg+h8Cw+3XIOk1No45h9MAlNs+24YMpk9aTa+F+tNE"
-	strategy := "pbkdf2/hmacsha256/1S/RS"
-	computeHash, err := createPBKDF2Func(strategy)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	hasher := newHasher(generateSaltMock, computeHash, strategy)
-	actual, err := hasher.Hash("Just4Now!2019")
-	if err != nil {
-		t.Fatalf("Hash failed: %v", err)
-	}
-
-	assert.Equal(t, expected, actual)
-}
-
-func Test_ComputePasswordHash_WithPBKDF2and5Iterations_ReturnsCorrectHash(t *testing.T) {
-	salt := []byte{
-		118, 14, 90, 134, 133, 121, 243,
-		223, 197, 125, 68, 206, 135, 80,
-		102, 59, 160, 137, 69, 105, 121,
-		201, 143, 199, 144, 250, 99, 44,
-		46, 202, 71, 35,
-	}
-	generateSaltMock := func(_ int) ([]byte, error) { return salt, nil }
-	expected := "pbkdf2/hmacsha256/1S/5.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.z0OcRkumNrQwYzNk++JjqHPf3M53nfUdRXwG9AvvxWbXDwlIfKQqNpwNfiBtZoFHgxu7vfwZWTsrOIVJjtE7Vf8W6Yda+5kghh8471AMpsbMkm4pQD71Oa/8"
-	strategy := "pbkdf2/hmacsha256/1S/5"
-	computeHash, err := createPBKDF2Func(strategy)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	hasher := newHasher(generateSaltMock, computeHash, strategy)
-	actual, err := hasher.Hash("Just4Now!2019")
-	if err != nil {
-		t.Fatalf("Hash failed: %v", err)
-	}
-
-	assert.Equal(t, expected, actual)
-}
-
-func Test_ComputePasswordHash_WithPBKDF2andSmallHashLengthAndLowIterations_ReturnsCorrectHash(t *testing.T) {
-	salt := []byte{
-		118, 14, 90, 134, 133, 121, 243, 223,
-		197, 125, 68, 206, 135, 80, 102, 59,
-		160, 137, 69, 105, 121, 201, 143, 199,
-		144, 250, 99, 44, 46, 202, 71, 35,
-	}
-	generateSaltMock := func(int) ([]byte, error) { return salt, nil }
-	expected := "pbkdf2/hmacsha256/A/9.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.4xR4SWrsQI+InQ=="
-	strategy := "pbkdf2/hmacsha256/A/9"
-	computeHash, err := createPBKDF2Func(strategy)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	hasher := newHasher(generateSaltMock, computeHash, strategy)
-	actual, err := hasher.Hash("Just4Now!2019")
-	if err != nil {
-		t.Fatalf("Hash failed: %v", err)
-	}
-
-	assert.Equal(t, expected, actual)
-}
-
-func Test_ValidatePassword_WithLegacyPBKDF2_ValidatesAndRequestsUpgrade(t *testing.T) {
+func Test_ValidatePassword_WithLegacyPBKDF2_ReturnsInvalidHash(t *testing.T) {
 	password := "Just4Now!2019"
 	pwdHash := "pbkdf2/hmacsha256/12/G8.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.jLyCcDQoSCRAZGQ6epILRXydRYeg6kT+6GsGTuJQe9+iqkxl9cnLrMPtBig4ZuwmEhjP/uye0s0YIw6sS/xcJg=="
 
 	verifier := NewVerifier()
 	requiresUpgrade, err := verifier.Verify(password, pwdHash)
-	if err != nil {
-		t.Fatalf("Verify failed: %v", err)
-	}
-	assert.Equal(t, true, requiresUpgrade)
-}
-
-func Test_ValidatePassword_WithWrongPassword_ReturnsFalse(t *testing.T) {
-	password := "wrong-PassWord"
-	pwdHash := "pbkdf2/hmacsha256/1S/RS.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.jLyCcDQoSCRAZGQ6epILRXydRYeg6kT+6GsGTuJQe9+iqkxl9cnLrMPtBig4ZuwmEhjP/uye0s0YIw6sS/xcJg=="
-
-	verifier := NewVerifier()
-	requiresUpgrade, err := verifier.Verify(password, pwdHash)
-	if !errors.Is(err, ErrMismatch) {
-		t.Errorf("Verify err = %v, want ErrMismatch", err)
-	}
+	assert.ErrorIs(t, err, ErrInvalidHash)
 	assert.Equal(t, false, requiresUpgrade)
 }
 
-func Test_ValidatePassword_WithCorrectPasswordAndOutdatedHash_ReturnsTrueAndTrue(t *testing.T) {
+func Test_ValidatePassword_WithWrongPassword_ReturnsErrMismatch(t *testing.T) {
+	fastHasher, err := NewHasherWithParams(Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 32})
+	assert.NoError(t, err)
+	pwdHash, err := fastHasher.Hash("Just4Now!2019")
+	assert.NoError(t, err)
+
+	verifier := NewVerifier()
+	requiresUpgrade, err := verifier.Verify("wrong-PassWord", pwdHash)
+	assert.ErrorIs(t, err, ErrMismatch)
+	assert.Equal(t, false, requiresUpgrade)
+}
+
+func Test_ValidatePassword_WithCorrectPasswordAndOutdatedParams_RequestsUpgrade(t *testing.T) {
 	password := "Just4Now!2019"
-	pwdHash := "pbkdf2/hmacsha256/A/9.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.4xR4SWrsQI+InQ=="
+	oldHasher, err := NewHasherWithParams(Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 32})
+	assert.NoError(t, err)
+	pwdHash, err := oldHasher.Hash(password)
+	assert.NoError(t, err)
 
 	verifier := NewVerifier()
 	requiresUpgrade, err := verifier.Verify(password, pwdHash)
-	if err != nil {
-		t.Fatalf("Verify failed: %v", err)
-	}
+	assert.NoError(t, err)
 	assert.Equal(t, true, requiresUpgrade)
 }
 
@@ -358,7 +284,7 @@ func FuzzVerify(f *testing.F) {
 			}
 			return
 		}
-		// Avoid DoS-sized valid Argon2/PBKDF2 parameters during rapid fuzzing while still testing strategy parsing.
+		// Avoid DoS-sized valid Argon2 parameters during rapid fuzzing while still testing strategy parsing.
 		if _, stratErr := createPasswordHashingStrategy(parsed.strategy); stratErr != nil {
 			if password != "" {
 				if up, verErr := v.Verify(password, stored); up || !errors.Is(verErr, ErrInvalidHash) {
@@ -367,7 +293,7 @@ func FuzzVerify(f *testing.F) {
 			}
 			return
 		}
-		if strings.HasPrefix(parsed.strategy, "argon2id/1024/1/1/") || strings.HasPrefix(parsed.strategy, "pbkdf2/sha256/100/") {
+		if strings.HasPrefix(parsed.strategy, "argon2id/1024/1/1/") {
 			_, _ = v.Verify(password, stored)
 		}
 	})

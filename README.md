@@ -148,7 +148,7 @@ Cryptographic and authentication helpers:
 - `security/aescrypt` — AES-GCM authenticated encryption (`NewGCM`, `EncryptGCM`/`DecryptGCM`, recommended) and explicit AES-CBC helpers (`EncryptCBC`/`DecryptCBC`).
 - `security/compare` — Constant-time byte comparison (`crypto/subtle`).
 - `security/pkcs7` — PKCS#7 padding and constant-time unpadding.
-- `security/passwd` — Password hashing (`Hash`/`Verify`, `Hasher`/`Verifier`; defaults to **Argon2id** with configurable `Argon2Params`, `ErrMismatch`/`ErrInvalidHash` sentinels, and automatic upgrade detection for legacy PBKDF2 hashes) and rune-aware, error-returning password policy checks (`Policy`, `CheckFunc`, `Violations`).
+- `security/passwd` — Password hashing (`Hash`/`Verify`, `Hasher`/`Verifier`; **Argon2id** with configurable `Argon2Params`, `ErrMismatch`/`ErrInvalidHash` sentinels, and automatic upgrade detection when parameters change) and rune-aware, error-returning password policy checks (`Policy`, `CheckFunc`, `Violations`).
 - `security/rng` — Cryptographically secure random byte, hex, Base64URL, and uniform integer generation (`Bytes`, `Hex`, `Base64URL`, `Int`).
 - `security/sig` — HMAC signing and constant-time verification via `Signer` (`New`, `NewSHA256`, `Sign`, `SignHex`, `SignReader`, `Verify`, `VerifyHex`).
 - `security/token` — Authenticated, encrypted, expiring tokens (`NewGenerator` / `NewValidator` for versioned AES-GCM tokens with zero-downtime key rotation via key IDs).

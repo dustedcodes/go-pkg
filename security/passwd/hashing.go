@@ -2,8 +2,6 @@
 package passwd
 
 import (
-	"crypto/pbkdf2"
-	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -11,7 +9,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/dustedcodes/go-pkg/encoding/base62"
 	"github.com/dustedcodes/go-pkg/security/compare"
 	"github.com/dustedcodes/go-pkg/security/rng"
 	"golang.org/x/crypto/argon2"
@@ -57,10 +54,7 @@ const (
 	defaultStrategy = "argon2id/65536/3/2/32"
 
 	// Bounds to prevent CPU or memory DoS from malformed stored strategies.
-	minHashLen       = 1
 	maxHashLen       = 256
-	minPBKDF2Iter    = 1
-	maxPBKDF2Iter    = 10_000_000
 	minArgon2MemKiB  = 1024      // 1 MiB
 	maxArgon2MemKiB  = 1_048_576 // 1 GiB
 	minArgon2Time    = 1
@@ -73,7 +67,6 @@ const (
 // supportedStrategies maps algorithm identifiers to their hashFuncFactory.
 var supportedStrategies = map[string]hashFuncFactory{
 	"argon2id": createArgon2idFunc,
-	"pbkdf2":   createPBKDF2Func,
 }
 
 // createArgon2idFunc creates the Argon2id key derivation function from a strategy
@@ -112,46 +105,6 @@ func createArgon2idFunc(strategy string) (hashFunc, error) {
 	return func(password, salt []byte) ([]byte, error) {
 		return argon2.IDKey(password, salt, t, m, p, l), nil
 	}, nil
-}
-
-// createPBKDF2Func creates the legacy PBKDF2 key stretching function from a strategy.
-func createPBKDF2Func(strategy string) (hashFunc, error) {
-	errInvalidStrategy := errors.New("invalid strategy, cannot create PBKDF2 hashing function")
-
-	// PBKDF2 has 4 required parameters:
-	// 1. Identifier string (pbkdf2)
-	// 2. The underlying hashing algorithm (e.g. hmacsha256)
-	// 3. The length of the resulting hash (base62 encoded)
-	// 4. The number of iterations to stretch the key (base62 encoded)
-	const expectedArgs = 4
-	args := strings.Split(strategy, "/")
-	if len(args) != expectedArgs || args[0] != "pbkdf2" {
-		return nil, errInvalidStrategy
-	}
-
-	hashFuncName, encHashLength, encIterations := args[1], args[2], args[3]
-
-	// Currently only HMAC-SHA256 supported:
-	if hashFuncName != "hmacsha256" {
-		return nil, errInvalidStrategy
-	}
-
-	hashLength, err := base62.Decode(encHashLength)
-	if err != nil || hashLength < minHashLen || hashLength > maxHashLen {
-		return nil, errInvalidStrategy
-	}
-
-	iterations, err := base62.Decode(encIterations)
-	if err != nil || iterations < minPBKDF2Iter || iterations > maxPBKDF2Iter {
-		return nil, errInvalidStrategy
-	}
-
-	// pbkdf2.Key can fail (e.g. in FIPS 140-3 mode for short keys or salts),
-	// so the error is returned to the caller instead of panicking.
-	computeHash := func(password, salt []byte) ([]byte, error) {
-		return pbkdf2.Key(sha256.New, string(password), salt, iterations, hashLength)
-	}
-	return computeHash, nil
 }
 
 // defaultHashFunc parses defaultStrategy once and caches the result, so NewHasher, zero-value

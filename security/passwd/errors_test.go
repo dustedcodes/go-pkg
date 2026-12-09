@@ -71,6 +71,7 @@ func TestVerifyErrorSentinels(t *testing.T) {
 		{"malformed hash", "Correct-Horse-1!", "not-a-hash", ErrInvalidHash},
 		{"empty hash", "Correct-Horse-1!", "", ErrInvalidHash},
 		{"unsupported strategy", "Correct-Horse-1!", "md5/1.YWJj.YWJj", ErrInvalidHash},
+		{"removed pbkdf2 strategy", "Correct-Horse-1!", "pbkdf2/hmacsha256/1S/RS.YWJj.YWJj", ErrInvalidHash},
 		{"out-of-bounds strategy", "Correct-Horse-1!", "argon2id/9999999/3/2/32.YWJj.YWJj", ErrInvalidHash},
 	}
 	for _, tc := range cases {
