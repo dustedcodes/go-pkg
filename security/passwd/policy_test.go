@@ -86,6 +86,32 @@ func Test_Violations_ListsEachFailedRuleInOrder(t *testing.T) {
 	if len(single) != 1 || single[0].Error() != "Password must have at least 2 digits" {
 		t.Errorf("Violations(single) = %v", single)
 	}
+
+	// Mutating the returned slice must not affect subsequent calls.
+	got[0] = errors.New("mutated")
+	again := Violations(err)
+	if !errors.Is(again[0], ErrTooShort) {
+		t.Errorf("mutating Violations result corrupted err: got %v, want ErrTooShort", again[0])
+	}
+
+	// Nested policies and manually nested errors.Join are flattened in order.
+	composed := Policy(CheckFunc(DefaultPolicy()), MaxLengthCheck(2))
+	nestedErr := composed("abc")
+	nested := Violations(nestedErr)
+	wantNested := []error{ErrTooShort, ErrTooFewUppercase, ErrTooFewDigits, ErrTooFewSpecialChars, ErrTooLong}
+	if len(nested) != len(wantNested) {
+		t.Fatalf("composed Violations = %v, want %d entries", nested, len(wantNested))
+	}
+	for i := range wantNested {
+		if !errors.Is(nested[i], wantNested[i]) {
+			t.Errorf("composed violation %d = %v, want %v", i, nested[i], wantNested[i])
+		}
+	}
+
+	manualNested := errors.Join(DefaultPolicy()("abc"), MaxLengthCheck(2)("abc"))
+	if flat := Violations(manualNested); len(flat) != len(wantNested) {
+		t.Fatalf("manual nested Violations = %v, want %d entries", flat, len(wantNested))
+	}
 }
 
 func Test_MinLengthCheck_CountsRunesNotBytes(t *testing.T) {

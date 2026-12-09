@@ -43,17 +43,30 @@ func (v *violation) Error() string { return v.msg }
 func (v *violation) Unwrap() error { return v.rule }
 
 // Violations returns the individual rule violations contained in an error returned by
-// a PolicyFunc or CheckFunc, in check order. Each violation's Error method returns a
-// message suitable for showing to end users. It returns nil if err is nil.
+// a PolicyFunc or CheckFunc, in check order, flattening any nested joined errors.
+// Each violation's Error method returns a message suitable for showing to end users.
+// It returns nil if err is nil, and always returns a fresh slice.
 func Violations(err error) []error {
 	if err == nil {
 		return nil
 	}
+	var out []error
+	collectViolations(err, &out)
+	return out
+}
+
+func collectViolations(err error, out *[]error) {
+	if err == nil {
+		return
+	}
 	var joined interface{ Unwrap() []error }
 	if errors.As(err, &joined) {
-		return joined.Unwrap()
+		for _, sub := range joined.Unwrap() {
+			collectViolations(sub, out)
+		}
+		return
 	}
-	return []error{err}
+	*out = append(*out, err)
 }
 
 type matchFunc = func(rune) bool
@@ -152,7 +165,7 @@ func Policy(checks ...CheckFunc) PolicyFunc {
 		var violations []error
 		for _, f := range nonNil {
 			if err := f(password); err != nil {
-				violations = append(violations, err)
+				violations = append(violations, Violations(err)...)
 			}
 		}
 		return errors.Join(violations...)
