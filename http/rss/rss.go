@@ -62,18 +62,27 @@ func NewImage(url, title, link string) *Image {
 
 // SetWidth specifies the width of the image in pixels.
 func (i *Image) SetWidth(width int) *Image {
+	if i == nil {
+		return nil
+	}
 	i.Width = width
 	return i
 }
 
 // SetHeight specifies the height of the image in pixels.
 func (i *Image) SetHeight(height int) *Image {
+	if i == nil {
+		return nil
+	}
 	i.Height = height
 	return i
 }
 
 // SetDescription specifies the text included in the title attribute of the image link.
 func (i *Image) SetDescription(description string) *Image {
+	if i == nil {
+		return nil
+	}
 	i.Description = description
 	return i
 }
@@ -128,18 +137,27 @@ type Item struct {
 
 // SetTitle sets the title of the item.
 func (i *Item) SetTitle(title string) *Item {
+	if i == nil {
+		return nil
+	}
 	i.Title = title
 	return i
 }
 
 // SetDescription sets the item synopsis.
 func (i *Item) SetDescription(description string) *Item {
+	if i == nil {
+		return nil
+	}
 	i.Description = description
 	return i
 }
 
 // SetLink sets the URL of the item.
 func (i *Item) SetLink(link string) *Item {
+	if i == nil {
+		return nil
+	}
 	i.Link = link
 	return i
 }
@@ -156,18 +174,27 @@ func NewItem(title, description string) *Item {
 // SetAuthor sets the email address (and optional name) of the author of the item.
 // If email is empty, Author is cleared to avoid emitting malformed RFC 822 values.
 func (i *Item) SetAuthor(email, name string) *Item {
+	if i == nil {
+		return nil
+	}
 	i.Author = formatContact(email, name)
 	return i
 }
 
 // SetComments sets the URL of a page for comments relating to the item.
 func (i *Item) SetComments(comments string) *Item {
+	if i == nil {
+		return nil
+	}
 	i.Comments = comments
 	return i
 }
 
 // SetGUID sets a string that uniquely identifies the item.
 func (i *Item) SetGUID(value string, isPermaLink bool) *Item {
+	if i == nil {
+		return nil
+	}
 	i.GUID = &GUID{
 		Value:       value,
 		IsPermaLink: isPermaLink,
@@ -177,6 +204,9 @@ func (i *Item) SetGUID(value string, isPermaLink bool) *Item {
 
 // SetEnclosure describes a media object that is attached to the item.
 func (i *Item) SetEnclosure(url string, length int64, mimeType string) *Item {
+	if i == nil {
+		return nil
+	}
 	i.Enclosure = &Enclosure{
 		URL:      url,
 		Length:   length,
@@ -188,12 +218,18 @@ func (i *Item) SetEnclosure(url string, length int64, mimeType string) *Item {
 // SetPubDate indicates when the item was published, formatted in pubDate's location
 // (pass t.UTC() or t.In(loc) to choose a timezone). A zero time.Time clears PubDate.
 func (i *Item) SetPubDate(pubDate time.Time) *Item {
+	if i == nil {
+		return nil
+	}
 	i.PubDate = formatTime(pubDate)
 	return i
 }
 
 // AddCategory includes the item in a category with an optional taxonomy domain.
 func (i *Item) AddCategory(value, domain string) *Item {
+	if i == nil {
+		return nil
+	}
 	i.Categories = append(i.Categories, Category{
 		Domain: domain,
 		Value:  value,
@@ -246,12 +282,18 @@ func NewChannel(title, link, description string) *Channel {
 
 // SetLanguage sets the language the channel is written in.
 func (c *Channel) SetLanguage(language string) *Channel {
+	if c == nil {
+		return nil
+	}
 	c.Language = language
 	return c
 }
 
 // SetCopyright sets the copyright notice for content in the channel.
 func (c *Channel) SetCopyright(copyright string) *Channel {
+	if c == nil {
+		return nil
+	}
 	c.Copyright = copyright
 	return c
 }
@@ -259,6 +301,9 @@ func (c *Channel) SetCopyright(copyright string) *Channel {
 // SetManagingEditor sets the email address for the person responsible for editorial content.
 // If email is empty, ManagingEditor is cleared.
 func (c *Channel) SetManagingEditor(email, name string) *Channel {
+	if c == nil {
+		return nil
+	}
 	c.ManagingEditor = formatContact(email, name)
 	return c
 }
@@ -266,6 +311,9 @@ func (c *Channel) SetManagingEditor(email, name string) *Channel {
 // SetWebMaster sets the email address for the person responsible for technical issues.
 // If email is empty, WebMaster is cleared.
 func (c *Channel) SetWebMaster(email, name string) *Channel {
+	if c == nil {
+		return nil
+	}
 	c.WebMaster = formatContact(email, name)
 	return c
 }
@@ -273,6 +321,9 @@ func (c *Channel) SetWebMaster(email, name string) *Channel {
 // SetPubDate indicates when the channel was last updated, formatted in pubDate's location.
 // A zero time.Time clears PubDate.
 func (c *Channel) SetPubDate(pubDate time.Time) *Channel {
+	if c == nil {
+		return nil
+	}
 	c.PubDate = formatTime(pubDate)
 	return c
 }
@@ -280,24 +331,36 @@ func (c *Channel) SetPubDate(pubDate time.Time) *Channel {
 // SetLastBuildDate indicates the last time the content of the channel changed,
 // formatted in lastBuildDate's location. A zero time.Time clears LastBuildDate.
 func (c *Channel) SetLastBuildDate(lastBuildDate time.Time) *Channel {
+	if c == nil {
+		return nil
+	}
 	c.LastBuildDate = formatTime(lastBuildDate)
 	return c
 }
 
 // SetGenerator indicates the program used to generate the channel.
 func (c *Channel) SetGenerator(generator string) *Channel {
+	if c == nil {
+		return nil
+	}
 	c.Generator = generator
 	return c
 }
 
 // SetDocs indicates the documentation of the format used in the RSS file.
 func (c *Channel) SetDocs(docs string) *Channel {
+	if c == nil {
+		return nil
+	}
 	c.Docs = docs
 	return c
 }
 
 // AddCategory appends a category with an optional taxonomy domain to the channel.
 func (c *Channel) AddCategory(value, domain string) *Channel {
+	if c == nil {
+		return nil
+	}
 	c.Categories = append(c.Categories, Category{
 		Domain: domain,
 		Value:  value,
@@ -307,18 +370,27 @@ func (c *Channel) AddCategory(value, domain string) *Channel {
 
 // SetTTL specifies the number of minutes a channel can be cached before refreshing.
 func (c *Channel) SetTTL(ttl int) *Channel {
+	if c == nil {
+		return nil
+	}
 	c.TTL = ttl
 	return c
 }
 
 // SetImage specifies an image that can be displayed with the channel.
 func (c *Channel) SetImage(image *Image) *Channel {
+	if c == nil {
+		return nil
+	}
 	c.Image = image
 	return c
 }
 
 // AddItem adds an item to the channel.
 func (c *Channel) AddItem(item *Item) *Channel {
+	if c == nil {
+		return nil
+	}
 	c.Items = append(c.Items, item)
 	return c
 }
@@ -361,12 +433,20 @@ func (f *Feed) toXML(indent bool) ([]byte, error) {
 	return xml.Marshal(&feedCopy)
 }
 
-// ErrEncode is returned by ToXML when the RSS feed cannot be encoded as XML.
-var ErrEncode = errors.New("rss: failed encoding XML")
+var (
+	// ErrEncode is returned by ToXML when the RSS feed cannot be encoded as XML.
+	ErrEncode = errors.New("rss: failed encoding XML")
+	// ErrUninitialized is returned by ToXML when called on a nil Feed.
+	ErrUninitialized = errors.New("rss: feed is nil")
+)
 
 // ToXML returns the XML representation of the RSS feed.
 // If f.Version is empty, it defaults to "2.0" without mutating f.
+// Returns ErrUninitialized when f is nil.
 func (f *Feed) ToXML(opts XMLOptions) ([]byte, error) {
+	if f == nil {
+		return nil, ErrUninitialized
+	}
 	data, err := f.toXML(opts.Indent)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrEncode, err)

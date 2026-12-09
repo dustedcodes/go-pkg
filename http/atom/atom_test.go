@@ -1,6 +1,7 @@
 package atom
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -102,5 +103,41 @@ func Test_AtomFeed_ZeroDefaults(t *testing.T) {
 	}
 	if !strings.Contains(xmlStr, `<subtitle type="html">&lt;b&gt;Hi&lt;/b&gt;</subtitle>`) {
 		t.Errorf("expected html subtitle in %q", xmlStr)
+	}
+}
+
+func Test_NilReceiversDoNotPanic(t *testing.T) {
+	var f *Feed
+	if _, err := f.ToXML(XMLOptions{}); !errors.Is(err, ErrUninitialized) {
+		t.Errorf("nil Feed.ToXML err = %v, want ErrUninitialized", err)
+	}
+	if f.SetAuthor(nil).AddLink(nil).AddCategory(nil).AddContributor(nil).SetGenerator(nil).
+		SetIcon("x").SetLogo("x").SetRights(nil).SetSubtitle(nil).AddEntry(nil) != nil {
+		t.Error("fluent methods on nil *Feed must return nil")
+	}
+	var e *Entry
+	if e.SetAuthor(nil).SetContent(nil).AddLink(nil).SetSummary(nil).AddCategory(nil).
+		AddContributor(nil).SetPublished(time.Now()).SetRights(nil).SetSource(nil) != nil {
+		t.Error("fluent methods on nil *Entry must return nil")
+	}
+	var l *Link
+	if l.SetRel("self").SetType("text").SetHrefLang("en").SetTitle("t").SetLength(1) != nil {
+		t.Error("fluent methods on nil *Link must return nil")
+	}
+	var p *Person
+	if p.SetEmail("a@b.c").SetURI("https://example.com") != nil {
+		t.Error("fluent methods on nil *Person must return nil")
+	}
+	var c *Category
+	if c.SetScheme("s").SetLabel("l") != nil {
+		t.Error("fluent methods on nil *Category must return nil")
+	}
+	var g *Generator
+	if g.SetURI("u").SetVersion("1") != nil {
+		t.Error("fluent methods on nil *Generator must return nil")
+	}
+	var s *Source
+	if s.SetTitle("t").SetUpdated(time.Now()) != nil {
+		t.Error("fluent methods on nil *Source must return nil")
 	}
 }

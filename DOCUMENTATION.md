@@ -265,7 +265,7 @@ case errors.Is(err, base62.ErrOverflow):
 
 **Key types:** `Feed`, `Entry`, `Text` (`NewText` for plain text, `NewHTML` for escaped HTML), `Person`, `Link`, `Category`, `Generator`, `Source`, `XMLOptions`.
 **Constants:** `ContentType` (`application/atom+xml; charset=utf-8`), `RelAlternate`, `RelSelf`, `RelEnclosure`, `RelRelated`, `RelVia`.
-**Sentinels:** `ErrEncode` (returned by `ToXML` if XML encoding fails).
+**Sentinels:** `ErrEncode` (returned by `ToXML` if XML encoding fails), `ErrUninitialized` (returned by `ToXML` on a nil `*Feed`).
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/atom"
@@ -309,7 +309,7 @@ w.Write(body)
 **Key types:** `Feed`, `Channel`, `Item`, `Image`, `GUID`, `Enclosure`, `Category`, `XMLOptions`.
 **Constructors:** `NewFeed`, `NewChannel`, `NewImage`, `NewItem(title, description)`. RSS 2.0 requires an item to have a title or a description; pass `""` for the one you don't need.
 **Constants:** `ContentType` (`application/rss+xml; charset=utf-8`), `TimeFormat`.
-**Sentinels:** `ErrEncode` (returned by `ToXML` if XML encoding fails).
+**Sentinels:** `ErrEncode` (returned by `ToXML` if XML encoding fails), `ErrUninitialized` (returned by `ToXML` on a nil `*Feed`).
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/rss"
@@ -345,7 +345,7 @@ body, err := rss.NewFeed(ch).ToXML(rss.XMLOptions{Indent: true})
 
 **API:** `NewURLSet()`, `(*URLSet).AddURL`, `(*URLSet).ToXML(XMLOptions)`, `NewURL(loc)`, `(*URL).SetLastMod(time.Time)`, `(*URL).SetChangeFreq(string)`, `(*URL).SetPriority(float64)`.
 **Constants:** `ContentType`, `ChangeFreqAlways` … `ChangeFreqNever`.
-**Sentinels:** `ErrEncode` (returned by `ToXML` if XML encoding fails).
+**Sentinels:** `ErrEncode` (returned by `ToXML` if XML encoding fails), `ErrUninitialized` (returned by `ToXML` on a nil `*URLSet`).
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/sitemap"
@@ -1033,7 +1033,7 @@ if !compare.NonEmptyStrings(r.Header.Get("X-API-Key"), expectedKey) {
 
   Because the parameters live inside the hash, you can raise costs later without invalidating existing hashes.
 - **Verification:** Parses the stored string, re-derives the hash with *its* parameters and compares in constant time. The parameters read from a stored hash are bounds-checked (Argon2 memory 1 MiB–1 GiB, time/threads 1–64, key length 16–256; PBKDF2 iterations at most 10 million), so a tampered row in your database can't make the server allocate gigabytes or spin for minutes.
-- **Result:** `Verify` returns `(needsUpgrade bool, err error)`, following the `bcrypt.CompareHashAndPassword` idiom: a `nil` error means the password matched, anything else is a failed login. The error tells you why: `ErrMismatch` (wrong password), `ErrInvalidHash` (stored hash is malformed or uses an unsupported/out-of-bounds strategy), `ErrEmptyPassword`, `ErrHash` (key derivation failed, e.g. PBKDF2 in FIPS mode) or `ErrUninitialized` (nil `*Verifier`). Errors never contain the password or the stored hash.
+- **Result:** `Verify` returns `(needsUpgrade bool, err error)`, following the `bcrypt.CompareHashAndPassword` idiom: a `nil` error means the password matched, anything else is a failed login. The error tells you why: `ErrMismatch` (wrong password), `ErrInvalidHash` (stored hash is malformed or uses an unsupported/out-of-bounds strategy), `ErrEmptyPassword`, `ErrHash` (key derivation failed, e.g. PBKDF2 in FIPS mode) or `ErrUninitialized` (nil `*Hasher` or `*Verifier`; zero-value `Hasher{}` and `Verifier{}` are valid and use default Argon2id). Errors never contain the password or the stored hash.
 - **`needsUpgrade`:** `true` only when the password matched but the stored hash uses different parameters or an older algorithm (e.g. legacy PBKDF2). That's your cue to re-hash.
 - **Policy:** A `CheckFunc` is `func(password string) error`, returning `nil` when the rule is satisfied. `Policy(checks...)` runs every check and returns `nil` or all violations joined with `errors.Join`. Each built-in violation wraps a sentinel (`ErrTooShort`, `ErrTooLong`, `ErrTooFewUppercase`, `ErrTooFewLowercase`, `ErrTooFewDigits`, `ErrTooFewSpecialChars`) for `errors.Is`, and its `Error()` text is a message fit to show the user. `Violations(err)` splits the result back into the individual violations. Lengths are counted in **runes**, not bytes.
 

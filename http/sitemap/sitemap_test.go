@@ -1,6 +1,7 @@
 package sitemap
 
 import (
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -64,5 +65,19 @@ func TestURLSet_DefaultsZeroTimeAndPriority(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`) {
 		t.Fatalf("missing default xmlns in %q", string(data))
+	}
+}
+
+func TestNilReceiversDoNotPanic(t *testing.T) {
+	var set *URLSet
+	if _, err := set.ToXML(XMLOptions{}); !errors.Is(err, ErrUninitialized) {
+		t.Errorf("nil URLSet.ToXML err = %v, want ErrUninitialized", err)
+	}
+	if set.AddURL(nil) != nil {
+		t.Error("AddURL on nil *URLSet must return nil")
+	}
+	var u *URL
+	if u.SetLastMod(time.Now()).SetChangeFreq(ChangeFreqDaily).SetPriority(0.5) != nil {
+		t.Error("fluent methods on nil *URL must return nil")
 	}
 }

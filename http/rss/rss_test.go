@@ -1,6 +1,7 @@
 package rss
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -117,5 +118,28 @@ func Test_RSS_DefaultsContactAndZeroTime(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `<rss version="2.0">`) {
 		t.Errorf("expected default version 2.0 in %q", string(data))
+	}
+}
+
+func Test_NilReceiversDoNotPanic(t *testing.T) {
+	var f *Feed
+	if _, err := f.ToXML(XMLOptions{}); !errors.Is(err, ErrUninitialized) {
+		t.Errorf("nil Feed.ToXML err = %v, want ErrUninitialized", err)
+	}
+	var c *Channel
+	if c.SetLanguage("en").SetCopyright("c").SetManagingEditor("a@b", "n").SetWebMaster("a@b", "n").
+		SetPubDate(time.Now()).SetLastBuildDate(time.Now()).SetGenerator("g").SetDocs("d").
+		AddCategory("v", "d").SetTTL(10).SetImage(nil).AddItem(nil) != nil {
+		t.Error("fluent methods on nil *Channel must return nil")
+	}
+	var item *Item
+	if item.SetTitle("t").SetDescription("d").SetLink("l").SetAuthor("a@b", "n").
+		SetComments("c").SetGUID("g", true).SetEnclosure("u", 1, "m").SetPubDate(time.Now()).
+		AddCategory("v", "d") != nil {
+		t.Error("fluent methods on nil *Item must return nil")
+	}
+	var img *Image
+	if img.SetWidth(10).SetHeight(10).SetDescription("d") != nil {
+		t.Error("fluent methods on nil *Image must return nil")
 	}
 }

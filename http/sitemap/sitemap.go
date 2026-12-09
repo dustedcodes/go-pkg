@@ -46,6 +46,9 @@ func NewURL(loc string) *URL {
 // SetLastMod sets the last modification date of the URL (YYYY-MM-DD).
 // A zero time.Time clears LastMod so it is omitted from XML output.
 func (u *URL) SetLastMod(lastMod time.Time) *URL {
+	if u == nil {
+		return nil
+	}
 	if lastMod.IsZero() {
 		u.LastMod = ""
 	} else {
@@ -57,6 +60,9 @@ func (u *URL) SetLastMod(lastMod time.Time) *URL {
 // SetChangeFreq sets the change frequency of the URL.
 // Use the ChangeFreq* constants (ChangeFreqAlways through ChangeFreqNever).
 func (u *URL) SetChangeFreq(changeFreq string) *URL {
+	if u == nil {
+		return nil
+	}
 	u.ChangeFreq = changeFreq
 	return u
 }
@@ -64,6 +70,9 @@ func (u *URL) SetChangeFreq(changeFreq string) *URL {
 // SetPriority sets the priority of the URL from a float64 clamped to [0.0, 1.0].
 // NaN and +/-Inf clear Priority so it is omitted from XML output.
 func (u *URL) SetPriority(priority float64) *URL {
+	if u == nil {
+		return nil
+	}
 	if math.IsNaN(priority) || math.IsInf(priority, 0) {
 		u.Priority = ""
 		return u
@@ -90,6 +99,9 @@ func NewURLSet() *URLSet {
 
 // AddURL appends a URL entry to the URLSet.
 func (u *URLSet) AddURL(url *URL) *URLSet {
+	if u == nil {
+		return nil
+	}
 	u.URLs = append(u.URLs, url)
 	return u
 }
@@ -114,12 +126,20 @@ func (u *URLSet) toXML(indent bool) ([]byte, error) {
 	return xml.Marshal(&setCopy)
 }
 
-// ErrEncode is returned by ToXML when the sitemap cannot be encoded as XML.
-var ErrEncode = errors.New("sitemap: failed encoding XML")
+var (
+	// ErrEncode is returned by ToXML when the sitemap cannot be encoded as XML.
+	ErrEncode = errors.New("sitemap: failed encoding XML")
+	// ErrUninitialized is returned by ToXML when called on a nil URLSet.
+	ErrUninitialized = errors.New("sitemap: urlset is nil")
+)
 
 // ToXML returns the XML representation of the sitemap.
 // If u.XMLNS is empty, it defaults to "http://www.sitemaps.org/schemas/sitemap/0.9" without mutating u.
+// Returns ErrUninitialized when u is nil.
 func (u *URLSet) ToXML(opts XMLOptions) ([]byte, error) {
+	if u == nil {
+		return nil, ErrUninitialized
+	}
 	data, err := u.toXML(opts.Indent)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrEncode, err)

@@ -45,30 +45,45 @@ func NewLink(href string) *Link {
 
 // SetRel sets the rel attribute of the link (see RelAlternate, RelEnclosure, RelRelated, RelSelf, RelVia).
 func (l *Link) SetRel(rel string) *Link {
+	if l == nil {
+		return nil
+	}
 	l.Rel = rel
 	return l
 }
 
 // SetType indicates the media type of the resource.
 func (l *Link) SetType(t string) *Link {
+	if l == nil {
+		return nil
+	}
 	l.Type = t
 	return l
 }
 
 // SetHrefLang indicates the language of the referenced resource.
 func (l *Link) SetHrefLang(lang string) *Link {
+	if l == nil {
+		return nil
+	}
 	l.HrefLang = lang
 	return l
 }
 
 // SetTitle sets human-readable information about the link.
 func (l *Link) SetTitle(title string) *Link {
+	if l == nil {
+		return nil
+	}
 	l.Title = title
 	return l
 }
 
 // SetLength sets the length of the resource, in bytes.
 func (l *Link) SetLength(length int64) *Link {
+	if l == nil {
+		return nil
+	}
 	l.Length = length
 	return l
 }
@@ -90,12 +105,18 @@ func NewPerson(name string) *Person {
 
 // SetEmail sets the email address of the person.
 func (p *Person) SetEmail(email string) *Person {
+	if p == nil {
+		return nil
+	}
 	p.Email = email
 	return p
 }
 
 // SetURI sets a homepage URI for the person.
 func (p *Person) SetURI(uri string) *Person {
+	if p == nil {
+		return nil
+	}
 	p.URI = uri
 	return p
 }
@@ -117,12 +138,18 @@ func NewCategory(term string) *Category {
 
 // SetScheme sets the categorization scheme via a URI.
 func (c *Category) SetScheme(scheme string) *Category {
+	if c == nil {
+		return nil
+	}
 	c.Scheme = scheme
 	return c
 }
 
 // SetLabel sets a human-readable label for display.
 func (c *Category) SetLabel(label string) *Category {
+	if c == nil {
+		return nil
+	}
 	c.Label = label
 	return c
 }
@@ -144,12 +171,18 @@ func NewGenerator(text string) *Generator {
 
 // SetURI sets the URI of the generating agent.
 func (g *Generator) SetURI(uri string) *Generator {
+	if g == nil {
+		return nil
+	}
 	g.URI = uri
 	return g
 }
 
 // SetVersion sets the version of the generating agent.
 func (g *Generator) SetVersion(version string) *Generator {
+	if g == nil {
+		return nil
+	}
 	g.Version = version
 	return g
 }
@@ -171,6 +204,9 @@ func NewSource(id string) *Source {
 
 // SetTitle sets the human-readable title of the source.
 func (s *Source) SetTitle(title string) *Source {
+	if s == nil {
+		return nil
+	}
 	s.Title = title
 	return s
 }
@@ -178,6 +214,9 @@ func (s *Source) SetTitle(title string) *Source {
 // SetUpdated sets the last time the source was modified.
 // A zero time.Time clears the field so it is omitted from XML output.
 func (s *Source) SetUpdated(updated time.Time) *Source {
+	if s == nil {
+		return nil
+	}
 	if updated.IsZero() {
 		s.Updated = ""
 	} else {
@@ -243,36 +282,54 @@ func NewEntry(id string, title *Text, updated time.Time) *Entry {
 
 // SetAuthor sets the author of the entry.
 func (e *Entry) SetAuthor(author *Person) *Entry {
+	if e == nil {
+		return nil
+	}
 	e.Author = author
 	return e
 }
 
 // SetContent sets the content of the entry.
 func (e *Entry) SetContent(content *Text) *Entry {
+	if e == nil {
+		return nil
+	}
 	e.Content = content
 	return e
 }
 
 // AddLink adds a link to the entry.
 func (e *Entry) AddLink(link *Link) *Entry {
+	if e == nil {
+		return nil
+	}
 	e.Links = append(e.Links, link)
 	return e
 }
 
 // SetSummary sets a summary of the entry.
 func (e *Entry) SetSummary(summary *Text) *Entry {
+	if e == nil {
+		return nil
+	}
 	e.Summary = summary
 	return e
 }
 
 // AddCategory adds a category to the entry.
 func (e *Entry) AddCategory(category *Category) *Entry {
+	if e == nil {
+		return nil
+	}
 	e.Categories = append(e.Categories, category)
 	return e
 }
 
 // AddContributor adds a contributor to the entry.
 func (e *Entry) AddContributor(contributor *Person) *Entry {
+	if e == nil {
+		return nil
+	}
 	e.Contributors = append(e.Contributors, contributor)
 	return e
 }
@@ -280,6 +337,9 @@ func (e *Entry) AddContributor(contributor *Person) *Entry {
 // SetPublished sets the time the entry was published.
 // A zero time.Time clears the field so it is omitted from XML output.
 func (e *Entry) SetPublished(published time.Time) *Entry {
+	if e == nil {
+		return nil
+	}
 	if published.IsZero() {
 		e.Published = ""
 	} else {
@@ -290,12 +350,18 @@ func (e *Entry) SetPublished(published time.Time) *Entry {
 
 // SetRights sets the rights of the entry.
 func (e *Entry) SetRights(rights *Text) *Entry {
+	if e == nil {
+		return nil
+	}
 	e.Rights = rights
 	return e
 }
 
 // SetSource sets the source of the entry.
 func (e *Entry) SetSource(source *Source) *Entry {
+	if e == nil {
+		return nil
+	}
 	e.Source = source
 	return e
 }
@@ -346,60 +412,90 @@ func NewFeed(id string, title *Text, updated time.Time) *Feed {
 
 // SetAuthor sets the author of the feed.
 func (f *Feed) SetAuthor(author *Person) *Feed {
+	if f == nil {
+		return nil
+	}
 	f.Author = author
 	return f
 }
 
 // AddLink adds a link to the feed.
 func (f *Feed) AddLink(link *Link) *Feed {
+	if f == nil {
+		return nil
+	}
 	f.Links = append(f.Links, link)
 	return f
 }
 
 // AddCategory adds a category to the feed.
 func (f *Feed) AddCategory(category *Category) *Feed {
+	if f == nil {
+		return nil
+	}
 	f.Categories = append(f.Categories, category)
 	return f
 }
 
 // AddContributor adds a contributor to the feed.
 func (f *Feed) AddContributor(contributor *Person) *Feed {
+	if f == nil {
+		return nil
+	}
 	f.Contributors = append(f.Contributors, contributor)
 	return f
 }
 
 // SetGenerator sets the generator of the feed.
 func (f *Feed) SetGenerator(generator *Generator) *Feed {
+	if f == nil {
+		return nil
+	}
 	f.Generator = generator
 	return f
 }
 
 // SetIcon sets the icon of the feed.
 func (f *Feed) SetIcon(icon string) *Feed {
+	if f == nil {
+		return nil
+	}
 	f.Icon = icon
 	return f
 }
 
 // SetLogo sets the logo of the feed.
 func (f *Feed) SetLogo(logo string) *Feed {
+	if f == nil {
+		return nil
+	}
 	f.Logo = logo
 	return f
 }
 
 // SetRights sets the rights of the feed.
 func (f *Feed) SetRights(rights *Text) *Feed {
+	if f == nil {
+		return nil
+	}
 	f.Rights = rights
 	return f
 }
 
 // SetSubtitle sets the subtitle of the feed.
 func (f *Feed) SetSubtitle(subtitle *Text) *Feed {
+	if f == nil {
+		return nil
+	}
 	f.Subtitle = subtitle
 	return f
 }
 
 // AddEntry adds an entry to the feed.
 func (f *Feed) AddEntry(entry *Entry) *Feed {
+	if f == nil {
+		return nil
+	}
 	f.Entries = append(f.Entries, entry)
 	return f
 }
@@ -424,12 +520,20 @@ func (f *Feed) toXML(indent bool) ([]byte, error) {
 	return xml.Marshal(&feedCopy)
 }
 
-// ErrEncode is returned by ToXML when the Atom feed cannot be encoded as XML.
-var ErrEncode = errors.New("atom: failed encoding XML")
+var (
+	// ErrEncode is returned by ToXML when the Atom feed cannot be encoded as XML.
+	ErrEncode = errors.New("atom: failed encoding XML")
+	// ErrUninitialized is returned by ToXML when called on a nil Feed.
+	ErrUninitialized = errors.New("atom: feed is nil")
+)
 
 // ToXML returns the XML representation of the Atom feed.
 // If f.XMLNS is empty, it defaults to "http://www.w3.org/2005/Atom" without mutating f.
+// Returns ErrUninitialized when f is nil.
 func (f *Feed) ToXML(opts XMLOptions) ([]byte, error) {
+	if f == nil {
+		return nil, ErrUninitialized
+	}
 	data, err := f.toXML(opts.Indent)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrEncode, err)
