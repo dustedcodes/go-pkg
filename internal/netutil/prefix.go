@@ -11,11 +11,11 @@ import (
 
 var (
 	// ErrEmptyEntry indicates that an IP or CIDR string is empty after trimming.
-	ErrEmptyEntry = errors.New("empty IP or CIDR entry")
+	ErrEmptyEntry = errors.New("netutil: empty IP or CIDR entry")
 	// ErrInvalidCIDR indicates that a CIDR prefix string could not be parsed.
-	ErrInvalidCIDR = errors.New("invalid CIDR prefix")
+	ErrInvalidCIDR = errors.New("netutil: invalid CIDR prefix")
 	// ErrInvalidIP indicates that an IP address string could not be parsed.
-	ErrInvalidIP = errors.New("invalid IP address")
+	ErrInvalidIP = errors.New("netutil: invalid IP address")
 )
 
 // NormalizePrefix masks p and converts IPv4-mapped IPv6 prefixes (e.g., ::ffff:10.0.0.0/104)
