@@ -11,9 +11,11 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -61,7 +63,8 @@ type Options struct {
 	Logger *slog.Logger
 	// ExtraMIMETypes registers additional file extensions (e.g., ".pdf": "application/pdf")
 	// to be indexed and served as static files, or overrides built-in MIME mappings.
-	// Extension keys are normalized to lowercase with a leading dot.
+	// Extension keys are normalized to lowercase with a leading dot. ".css" and ".js"
+	// are always bundled and minified and are ignored here.
 	ExtraMIMETypes map[string]string
 }
 
@@ -88,7 +91,10 @@ func New(dirPath string, opts Options) (*Middleware, error) {
 	if trimmed == "" {
 		return nil, fmt.Errorf("%w: must not be empty", ErrInvalidDirPath)
 	}
-	cleaned := filepath.Clean(trimmed)
+	cleaned, err := filepath.Abs(filepath.Clean(trimmed))
+	if err != nil {
+		return nil, fmt.Errorf("%w %q: %w", ErrInvalidDirPath, trimmed, err)
+	}
 	info, err := os.Stat(cleaned)
 	if err != nil {
 		return nil, fmt.Errorf("%w %q: %w", ErrInvalidDirPath, cleaned, err)
@@ -140,14 +146,17 @@ func normalizeExtraMIMETypes(extra map[string]string) map[string]string {
 		return nil
 	}
 	out := make(map[string]string, len(extra))
-	for ext, ct := range extra {
+	for _, ext := range slices.Sorted(maps.Keys(extra)) {
 		e := strings.ToLower(strings.TrimSpace(ext))
-		v := strings.TrimSpace(ct)
+		v := strings.TrimSpace(extra[ext])
 		if e == "" || v == "" {
 			continue
 		}
 		if !strings.HasPrefix(e, ".") {
 			e = "." + e
+		}
+		if e == ".css" || e == ".js" {
+			continue
 		}
 		out[e] = v
 	}
@@ -312,6 +321,10 @@ func (m *Middleware) serveStaticFile(w http.ResponseWriter, r *http.Request, ass
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
+	if info.IsDir() {
+		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
+		return
+	}
 
 	if !m.devMode && m.cacheDirective != "" {
 		w.Header().Set("Cache-Control", m.cacheDirective)
@@ -334,6 +347,10 @@ func (m *Middleware) serveStaticFromFS(w http.ResponseWriter, r *http.Request, a
 	info, err := f.Stat()
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	if info.IsDir() {
+		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
 		return
 	}
 

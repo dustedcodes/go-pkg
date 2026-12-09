@@ -259,3 +259,64 @@ func TestAssets_RejectsSymlinkEscapeAndHandlesZeroValueMiddleware(t *testing.T) 
 		t.Fatal("expected New to reject CSS symlink escaping asset directory")
 	}
 }
+
+func TestAssets_DirSymlink404_RelativeDirPathAndExtraMIMETypes(t *testing.T) {
+	// Symlink to a directory with a static extension returns 404 rather than EISDIR.
+	dir := t.TempDir()
+	subDir := filepath.Join(dir, "realdir")
+	if err := os.Mkdir(subDir, 0o750); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.css"), []byte("body { color: #000000; }"), 0o600); err != nil {
+		t.Fatalf("write css: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "doc.pdf"), []byte("%PDF-1.4"), 0o600); err != nil {
+		t.Fatalf("write pdf: %v", err)
+	}
+	if err := os.Symlink(subDir, filepath.Join(dir, "fake.txt")); err == nil {
+		mw, err := New(dir, Options{})
+		if err != nil {
+			t.Fatalf("New failed: %v", err)
+		}
+		rec := httptest.NewRecorder()
+		mw.Handler(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/fake.txt", nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("symlink-to-dir static asset status = %d, want 404", rec.Code)
+		}
+	}
+
+	// ExtraMIMETypes ignores .css/.js (preserving bundling) and normalizes custom extensions.
+	mwExtra, err := New(dir, Options{
+		ExtraMIMETypes: map[string]string{
+			".css": "text/plain",
+			"js":   "text/plain",
+			"PDF":  "application/pdf",
+		},
+	})
+	if err != nil {
+		t.Fatalf("New(ExtraMIMETypes) failed: %v", err)
+	}
+	if mwExtra.CSSPath() == "" {
+		t.Error("expected .css to remain bundled even when listed in ExtraMIMETypes")
+	}
+	recPDF := httptest.NewRecorder()
+	mwExtra.Handler(nil).ServeHTTP(recPDF, httptest.NewRequest(http.MethodGet, "/doc.pdf", nil))
+	if recPDF.Code != http.StatusOK || recPDF.Header().Get("Content-Type") != "application/pdf" {
+		t.Errorf("doc.pdf response: code=%d ct=%q", recPDF.Code, recPDF.Header().Get("Content-Type"))
+	}
+
+	// Relative dirPath resolves to an absolute path and survives os.Chdir.
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	t.Chdir(dir)
+	mwRel, err := New(".", Options{})
+	if err != nil {
+		t.Fatalf("New(\".\") failed: %v", err)
+	}
+	t.Chdir(origWD)
+	if !filepath.IsAbs(mwRel.dirPath) {
+		t.Errorf("dirPath = %q, want absolute path", mwRel.dirPath)
+	}
+}
