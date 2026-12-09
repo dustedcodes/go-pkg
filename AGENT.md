@@ -142,7 +142,7 @@ Testing expectations:
 
 ## 6. Commit Messages & Automated Releases
 
-**All commit messages MUST adhere strictly to [Conventional Commits v1.0.0](https://www.conventionalcommits.org/).**
+Write every commit message as a [Conventional Commit (v1.0.0)](https://www.conventionalcommits.org/): CI rejects pull requests whose commits fail `cog verify`, and Cocogitto derives the next release version from the commit types below.
 
 Format:
 ```text
