@@ -16,10 +16,7 @@ var (
 	ErrOverflow = errors.New("base36: integer overflow")
 )
 
-func classifyParseError(str string, err error) error {
-	if str == "" {
-		return ErrEmptyInput
-	}
+func classifyParseError(err error) error {
 	if errors.Is(err, strconv.ErrRange) {
 		return ErrOverflow
 	}
@@ -52,7 +49,7 @@ func Decode(str string) (int, error) {
 	}
 	v, err := strconv.ParseInt(str, 36, 0)
 	if err != nil {
-		return 0, classifyParseError(str, err)
+		return 0, classifyParseError(err)
 	}
 	return int(v), nil
 }
@@ -68,7 +65,7 @@ func DecodeInt64(str string) (int64, error) {
 	}
 	v, err := strconv.ParseInt(str, 36, 64)
 	if err != nil {
-		return 0, classifyParseError(str, err)
+		return 0, classifyParseError(err)
 	}
 	return v, nil
 }
@@ -76,9 +73,12 @@ func DecodeInt64(str string) (int64, error) {
 // DecodeUint64 decodes a case-insensitive Base36 string into an unsigned 64-bit integer.
 // It returns ErrEmptyInput, ErrInvalidInput, or ErrOverflow without echoing raw input.
 func DecodeUint64(str string) (uint64, error) {
+	if str == "" {
+		return 0, ErrEmptyInput
+	}
 	v, err := strconv.ParseUint(str, 36, 64)
 	if err != nil {
-		return 0, classifyParseError(str, err)
+		return 0, classifyParseError(err)
 	}
 	return v, nil
 }

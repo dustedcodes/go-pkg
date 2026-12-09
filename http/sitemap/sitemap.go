@@ -52,7 +52,7 @@ func (u *URL) SetLastMod(lastMod time.Time) *URL {
 	if lastMod.IsZero() {
 		u.LastMod = ""
 	} else {
-		u.LastMod = lastMod.Format("2006-01-02")
+		u.LastMod = lastMod.Format(time.DateOnly)
 	}
 	return u
 }

@@ -255,7 +255,8 @@ func (p Argon2Params) String() string {
 }
 
 var (
-	// ErrEmptyPassword is returned by Hash / (*Hasher).Hash when the provided password is empty.
+	// ErrEmptyPassword is returned by Hash / (*Hasher).Hash and Verify / (*Verifier).Verify
+	// when the provided password is empty.
 	ErrEmptyPassword = errors.New("passwd: password must not be empty")
 	// ErrUninitialized is returned when a nil *Hasher or *Verifier is used.
 	ErrUninitialized = errors.New("passwd: nil Hasher or Verifier")
@@ -446,6 +447,9 @@ func (v *Verifier) verifyPassword(password string, hash *passwordHash) (needsUpg
 func (v *Verifier) Verify(password, passwordHash string) (needsUpgrade bool, err error) {
 	if v == nil {
 		return false, ErrUninitialized
+	}
+	if password == "" {
+		return false, ErrEmptyPassword
 	}
 	parseHash := v.parseHash
 	if parseHash == nil {

@@ -23,12 +23,14 @@ func KeysDescending[K cmp.Ordered, V any](m map[K]V) []K {
 
 // KeysByValue sorts map keys by sortKey(value) in ascending order,
 // deterministically breaking ties by ascending key order.
+// sortKey must be non-nil when m is non-empty.
 func KeysByValue[K cmp.Ordered, V any, S cmp.Ordered](m map[K]V, sortKey func(V) S) []K {
 	return keysByValue(m, sortKey, false)
 }
 
 // KeysByValueDescending sorts map keys by sortKey(value) in descending order,
 // deterministically breaking ties by ascending key order.
+// sortKey must be non-nil when m is non-empty.
 func KeysByValueDescending[K cmp.Ordered, V any, S cmp.Ordered](m map[K]V, sortKey func(V) S) []K {
 	return keysByValue(m, sortKey, true)
 }

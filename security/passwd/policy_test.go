@@ -136,6 +136,12 @@ func Test_MaxLengthCheckAndNilPolicySkip(t *testing.T) {
 	if err := p("123456789"); !errors.Is(err, ErrTooLong) {
 		t.Errorf("expected 9-rune password to fail MaxLengthCheck(8), got %v", err)
 	}
+	if err := MinLengthCheck(1)(""); err == nil || err.Error() != "Password does not meet the minimum length of 1 character" {
+		t.Errorf("MinLengthCheck(1) message = %v", err)
+	}
+	if err := MaxLengthCheck(1)("ab"); err == nil || err.Error() != "Password must not exceed 1 character" {
+		t.Errorf("MaxLengthCheck(1) message = %v", err)
+	}
 }
 
 func Test_Policy_AcceptsCustomCheck(t *testing.T) {

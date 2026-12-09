@@ -130,7 +130,7 @@ func MinLengthCheck(minLength int) CheckFunc {
 		if utf8.RuneCountInString(password) < minLength {
 			return &violation{
 				rule: ErrTooShort,
-				msg:  fmt.Sprintf("Password does not meet the minimum length of %d characters", minLength),
+				msg:  fmt.Sprintf("Password does not meet the minimum length of %d %s", minLength, pluralize("character", minLength)),
 			}
 		}
 		return nil
@@ -145,7 +145,7 @@ func MaxLengthCheck(maxLength int) CheckFunc {
 		if utf8.RuneCountInString(password) > maxLength {
 			return &violation{
 				rule: ErrTooLong,
-				msg:  fmt.Sprintf("Password must not exceed %d characters", maxLength),
+				msg:  fmt.Sprintf("Password must not exceed %d %s", maxLength, pluralize("character", maxLength)),
 			}
 		}
 		return nil

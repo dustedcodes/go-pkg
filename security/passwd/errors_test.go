@@ -67,6 +67,7 @@ func TestVerifyErrorSentinels(t *testing.T) {
 	}{
 		{"mismatch", "wrong", stored, ErrMismatch},
 		{"empty password", "", stored, ErrEmptyPassword},
+		{"empty password with malformed hash", "", "not-a-hash", ErrEmptyPassword},
 		{"malformed hash", "Correct-Horse-1!", "not-a-hash", ErrInvalidHash},
 		{"empty hash", "Correct-Horse-1!", "", ErrInvalidHash},
 		{"unsupported strategy", "Correct-Horse-1!", "md5/1.YWJj.YWJj", ErrInvalidHash},

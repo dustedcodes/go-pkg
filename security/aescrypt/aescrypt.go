@@ -25,7 +25,8 @@ var (
 	ErrCiphertextTooShort = errors.New("aescrypt: ciphertext is too short")
 	// ErrInvalidBlockAlignment indicates that an AES-CBC ciphertext is not a multiple of BlockSize.
 	ErrInvalidBlockAlignment = errors.New("aescrypt: ciphertext is not a multiple of the AES block size")
-	// ErrDecryptionFailed indicates that AES-GCM authentication or decryption failed.
+	// ErrDecryptionFailed indicates that AES-GCM authentication/decryption failed or that
+	// AES-CBC unpadding failed.
 	ErrDecryptionFailed = errors.New("aescrypt: failed to decrypt and authenticate ciphertext")
 	// ErrUninitialized indicates that a nil or zero-value GCM cipher was used without calling NewGCM.
 	ErrUninitialized = errors.New("aescrypt: GCM cipher is not initialized")
