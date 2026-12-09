@@ -41,9 +41,9 @@ func parseEnv(data []byte, source string) ([]envEntry, error) {
 	var entries []envEntry
 	indexByKey := make(map[string]int)
 	lineNum := 0
-	for rawLine := range strings.SplitSeq(string(data), "\n") {
+	for rawLine := range bytes.SplitSeq(data, []byte("\n")) {
 		lineNum++
-		line := strings.TrimSpace(rawLine)
+		line := strings.TrimSpace(string(rawLine))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}

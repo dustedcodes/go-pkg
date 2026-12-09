@@ -15,9 +15,13 @@ var (
 type faultyReadSeeker struct {
 	failSeek bool
 	failRead bool
+	readErr  error
 }
 
 func (f *faultyReadSeeker) Read([]byte) (int, error) {
+	if f.readErr != nil {
+		return 0, f.readErr
+	}
 	if f.failRead {
 		return 0, errReadFailed
 	}
@@ -57,5 +61,11 @@ func TestSentinelErrors(t *testing.T) {
 
 	if _, err := HMACSHA256(bytes.NewReader(nil), nil); !errors.Is(err, ErrEmptyKey) {
 		t.Errorf("HMACSHA256(empty key) error = %v, want ErrEmptyKey", err)
+	}
+
+	// Genuine io.ErrUnexpectedEOF from the underlying reader must surface as ErrRead.
+	_, err := DetectContentType(&faultyReadSeeker{readErr: io.ErrUnexpectedEOF})
+	if !errors.Is(err, ErrRead) || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("DetectContentType(ErrUnexpectedEOF) error = %v, want ErrRead wrapping io.ErrUnexpectedEOF", err)
 	}
 }
