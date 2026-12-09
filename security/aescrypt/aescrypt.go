@@ -1,8 +1,7 @@
-// Package aescrypt provides AES encryption and decryption helpers.
+// Package aescrypt provides authenticated AES-GCM (AEAD) encryption and decryption helpers.
 //
-// Prefer NewGCM or EncryptGCM / DecryptGCM for authenticated encryption (AEAD).
-// EncryptCBC / DecryptCBC use unauthenticated AES-CBC and must be paired with an
-// Encrypt-then-MAC authentication layer.
+// Prefer NewGCM for repeated operations with the same key, or use EncryptGCM / DecryptGCM
+// for one-shot encryption and decryption.
 package aescrypt
 
 import (
@@ -11,27 +10,19 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dustedcodes/go-pkg/security/pkcs7"
 	"github.com/dustedcodes/go-pkg/security/rng"
 )
-
-// BlockSize is the AES block size in bytes (re-exported from crypto/aes).
-const BlockSize = aes.BlockSize
 
 var (
 	// ErrInvalidKeyLength indicates that an AES key is not 16, 24, or 32 bytes long.
 	ErrInvalidKeyLength = errors.New("aescrypt: encryption key must be 16, 24, or 32 bytes long")
 	// ErrCiphertextTooShort indicates that the ciphertext is shorter than the minimum valid length.
 	ErrCiphertextTooShort = errors.New("aescrypt: ciphertext is too short")
-	// ErrInvalidBlockAlignment indicates that an AES-CBC ciphertext is not a multiple of BlockSize.
-	ErrInvalidBlockAlignment = errors.New("aescrypt: ciphertext is not a multiple of the AES block size")
-	// ErrDecryptionFailed indicates that AES-GCM authentication/decryption failed or that
-	// AES-CBC unpadding failed.
+	// ErrDecryptionFailed indicates that AES-GCM authentication or decryption failed.
 	ErrDecryptionFailed = errors.New("aescrypt: failed to decrypt and authenticate ciphertext")
 	// ErrUninitialized indicates that a nil or zero-value GCM cipher was used without calling NewGCM.
 	ErrUninitialized = errors.New("aescrypt: GCM cipher is not initialized")
-	// ErrCipher indicates an internal failure while setting up the cipher, generating a
-	// nonce or IV, or padding the plaintext.
+	// ErrCipher indicates an internal failure while setting up the cipher or generating a nonce.
 	ErrCipher = errors.New("aescrypt: cipher operation failed")
 )
 
@@ -92,77 +83,6 @@ func (g *GCM) Decrypt(ciphertext, additionalData []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrDecryptionFailed, err)
 	}
-	return plain, nil
-}
-
-// EncryptCBC computes an unauthenticated AES-CBC ciphertext with PKCS#7 padding and a
-// random prepended IV. Callers MUST authenticate the returned ciphertext (Encrypt-then-MAC).
-func EncryptCBC(key, plain []byte) ([]byte, error) {
-	if err := validateKeyLength(key); err != nil {
-		return nil, err
-	}
-
-	paddedPlain, err := pkcs7.Pad(plain, aes.BlockSize)
-	if err != nil {
-		return nil, fmt.Errorf("%w (PKCS#7 padding): %w", ErrCipher, err)
-	}
-	encryptedLen := len(paddedPlain)
-
-	ivLen := aes.BlockSize
-	iv, err := rng.Bytes(ivLen)
-	if err != nil {
-		return nil, fmt.Errorf("%w (generating CBC IV): %w", ErrCipher, err)
-	}
-
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, fmt.Errorf("%w (creating AES cipher): %w", ErrCipher, err)
-	}
-
-	mode := cipher.NewCBCEncrypter(block, iv)
-	encrypted := make([]byte, encryptedLen)
-	mode.CryptBlocks(encrypted, paddedPlain)
-
-	result := make([]byte, ivLen+encryptedLen)
-	copy(result[:ivLen], iv)
-	copy(result[ivLen:], encrypted)
-
-	return result, nil
-}
-
-// DecryptCBC reverts an unauthenticated AES-CBC ciphertext (with prepended IV and PKCS#7 padding)
-// into plaintext. Callers MUST verify a MAC over ciphertext before calling DecryptCBC.
-func DecryptCBC(key, ciphertext []byte) ([]byte, error) {
-	if err := validateKeyLength(key); err != nil {
-		return nil, err
-	}
-
-	ivLen := aes.BlockSize
-	if len(ciphertext) < ivLen*2 {
-		return nil, ErrCiphertextTooShort
-	}
-
-	iv := ciphertext[:ivLen]
-	encryptedBytes := ciphertext[ivLen:]
-	encryptedBytesLen := len(encryptedBytes)
-	if encryptedBytesLen%aes.BlockSize != 0 {
-		return nil, ErrInvalidBlockAlignment
-	}
-
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, fmt.Errorf("%w (creating AES cipher): %w", ErrCipher, err)
-	}
-
-	mode := cipher.NewCBCDecrypter(block, iv)
-	paddedPlain := make([]byte, encryptedBytesLen)
-	mode.CryptBlocks(paddedPlain, encryptedBytes)
-
-	plain, err := pkcs7.Unpad(paddedPlain, aes.BlockSize)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrDecryptionFailed, err)
-	}
-
 	return plain, nil
 }
 

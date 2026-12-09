@@ -19,7 +19,7 @@ We aim to acknowledge reports within 48 hours and coordinate a fix and disclosur
 
 ## Security Guidance for Consumers
 
-- **`security/aescrypt`**: Prefer `NewGCM` or `EncryptGCM` / `DecryptGCM` (authenticated AES-GCM). `EncryptCBC` / `DecryptCBC` use unauthenticated AES-CBC and must only be used when paired with Encrypt-then-MAC authentication.
+- **`security/aescrypt`**: Uses authenticated AES-GCM (`NewGCM`, `EncryptGCM` / `DecryptGCM`) with random 96-bit nonces and optional AAD binding.
 - **`security/sig`**: Construct a `Signer` via `New` / `NewSHA256` (which rejects empty signing keys and nil hashers at startup) and use `Sign`/`SignHex`/`SignReader`/`Verify`/`VerifyHex`.
 - **`security/token`**: Use `NewGenerator` / `NewValidator` for versioned AES-GCM tokens with URL-safe key IDs for zero-downtime key rotation and sentinel errors (`ErrExpired`, `ErrInvalid`, `ErrUnknownKeyID`).
 - **`security/passwd`**: Default hashing uses Argon2id (`64 MiB`, `t=3`, `p=2`). Prefer `Hash` / `Verify` (or `(*Hasher).Hash` / `(*Verifier).Verify`), rely on the built-in `MaxPasswordBytes` (4096-byte) cap in `Hash`/`Verify` and on `DefaultPolicy()` (1024 runes) or your own `MaxLengthCheck` on public registration endpoints, treat any non-nil error from `Verify` as a failed login (returning the same response for `ErrMismatch` and `ErrInvalidHash`), and always check `needsUpgrade` on successful login to re-hash passwords with outdated parameters.

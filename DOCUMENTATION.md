@@ -27,7 +27,7 @@ go get github.com/dustedcodes/go-pkg
 - [logging](#logging)
   - [logging/handler/logfmt](#logginghandlerlogfmt) · [logging/middleware/httplogger](#loggingmiddlewarehttplogger) · [logging/slogctx](#loggingslogctx)
 - [security](#security)
-  - [aescrypt](#securityaescrypt) · [compare](#securitycompare) · [passwd](#securitypasswd) · [pkcs7](#securitypkcs7) · [rng](#securityrng) · [sig](#securitysig) · [token](#securitytoken)
+  - [aescrypt](#securityaescrypt) · [compare](#securitycompare) · [passwd](#securitypasswd) · [rng](#securityrng) · [sig](#securitysig) · [token](#securitytoken)
 - [testing/assert](#testingassert)
 - [Putting it together: a production HTTP server](#putting-it-together-a-production-http-server)
 
@@ -954,12 +954,11 @@ func (s *Service) PlaceOrder(ctx context.Context, userID string) error {
 
 ### `security/aescrypt`
 
-**Purpose:** AES encryption. **AES-GCM** (authenticated) is the recommended mode; AES-CBC exists only for compatibility.
+**Purpose:** Authenticated **AES-GCM** (AEAD) encryption and decryption.
 
 **How it works**
 
-- **GCM:** A random 12-byte nonce is generated for each encryption and prepended to the output (`nonce || ciphertext || tag`). Optional *additional data* (AAD) is authenticated but not encrypted, which lets you bind a ciphertext to a context such as a user ID or purpose. `NewGCM` builds the cipher once; the `*GCM` is safe for concurrent use.
-- **CBC:** A random IV is prepended, with PKCS#7 padding. There's **no integrity protection**.
+- A random 12-byte nonce is generated for each encryption and prepended to the output (`nonce || ciphertext || tag`). Optional *additional data* (AAD) is authenticated but not encrypted, which lets you bind a ciphertext to a context such as a user ID or purpose. `NewGCM` builds the cipher once; the `*GCM` is safe for concurrent use.
 - Keys must be 16, 24 or 32 bytes (AES-128/192/256).
 
 **API**
@@ -968,10 +967,8 @@ func (s *Service) PlaceOrder(ctx context.Context, userID string) error {
 |---|---|
 | `NewGCM(key) (*GCM, error)` → `Encrypt(plain, ad)`, `Decrypt(ct, ad)` | Reusable cipher (preferred) |
 | `EncryptGCM(key, plain, ad)`, `DecryptGCM(key, ct, ad)` | One-shot helpers |
-| `EncryptCBC(key, plain)`, `DecryptCBC(key, ct)` | Unauthenticated: you must add a MAC |
-| `BlockSize` | 16 |
 
-Sentinels: `ErrInvalidKeyLength`, `ErrCiphertextTooShort`, `ErrInvalidBlockAlignment`, `ErrDecryptionFailed` (also returned for invalid CBC padding), `ErrUninitialized`, `ErrCipher` (internal failure setting up the cipher, generating a nonce or IV, or padding).
+Sentinels: `ErrInvalidKeyLength`, `ErrCiphertextTooShort`, `ErrDecryptionFailed`, `ErrUninitialized`, `ErrCipher` (internal failure setting up the cipher or generating a nonce).
 
 ```go
 import (
@@ -992,7 +989,6 @@ pt, err := gcm.Decrypt(ct, ad) // errors.Is(err, aescrypt.ErrDecryptionFailed) i
 
 **Be aware**
 
-- **Don't use CBC on its own.** Without a MAC it's open to padding-oracle and bit-flipping attacks. If you must use it, compute an HMAC (`security/sig`) over the CBC output and verify that HMAC *before* calling `DecryptCBC` (Encrypt-then-MAC).
 - Random 96-bit nonces are safe for about 2³² messages per key. Rotate keys well before that on very high-volume systems.
 - Decryption errors are deliberately generic, so they don't reveal anything useful to an attacker.
 
@@ -1091,26 +1087,6 @@ if needsUpgrade {
 - **Treat every non-nil `Verify` error as a failed login** and return the same response for all of them. Distinguishing `ErrMismatch` from `ErrInvalidHash` is for your logs, not for the user.
 - **Always handle `needsUpgrade`.** It's how hashes with older Argon2id parameters get migrated transparently when you raise cost settings, without forcing password resets.
 - If you use `NewHasherWithParams`, verify with `NewVerifierWithParams` using the same params. Otherwise `needsUpgrade` will flag every hash.
-
----
-
-### `security/pkcs7`
-
-**Purpose:** PKCS#7 padding (RFC 5652) for block ciphers. `aescrypt`'s CBC mode uses it internally.
-
-| | |
-|---|---|
-| `Pad(data, blockSize) ([]byte, error)` | Always adds 1..blockSize bytes and returns a **new** slice |
-| `Unpad(data, blockSize) ([]byte, error)` | Validates and strips the padding **in constant time** and returns a clone |
-
-`blockSize` must be in `1..255`. Sentinels: `ErrInvalidPadding`, `ErrInvalidBlockSize`.
-
-```go
-padded, _ := pkcs7.Pad([]byte("hello"), 16) // 16 bytes
-plain, err := pkcs7.Unpad(padded, 16)       // "hello"
-```
-
-**Be aware:** Constant-time unpadding reduces padding-oracle risk, but it doesn't make unauthenticated CBC safe. See `aescrypt`.
 
 ---
 
