@@ -391,7 +391,8 @@ w.Write(body)
 | `ErrEmptyLayoutName`, `ErrEmptyTemplateFiles`, `ErrLayoutNotDefined` | Invalid `Options` passed to `New` |
 | `ErrParseTemplate` | A view's template files couldn't be parsed (in `New`, or on each render with `HotReload`) |
 | `ErrExecuteTemplate` | Executing the template with the model failed |
-| `ErrUninitialized` | `Render`/`WriteView` called on a nil `*Writer`; nothing is written |
+| `ErrUninitialized` | `Render`/`WriteView` called on a nil or zero-value `*Writer`; nothing is written |
+| `ErrNilResponseWriter` | `nil` `http.ResponseWriter` passed to `WriteView` |
 
 **Usage**
 

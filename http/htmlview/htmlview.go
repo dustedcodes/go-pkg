@@ -30,8 +30,10 @@ var (
 	ErrLayoutNotDefined = errors.New("htmlview: template does not define layout")
 	// ErrExecuteTemplate indicates that executing a parsed template with the model failed.
 	ErrExecuteTemplate = errors.New("htmlview: failed executing template")
-	// ErrUninitialized indicates that a nil Writer was used without calling New.
+	// ErrUninitialized indicates that a nil or zero-value Writer was used without calling New.
 	ErrUninitialized = errors.New("htmlview: writer is not initialized")
+	// ErrNilResponseWriter indicates that a nil http.ResponseWriter was passed to WriteView.
+	ErrNilResponseWriter = errors.New("htmlview: response writer must not be nil")
 )
 
 // Options configures a Writer created with New.
@@ -75,12 +77,16 @@ func (wr *Writer) parseTemplate(files []string) (*template.Template, error) {
 	return t.ParseFiles(files...)
 }
 
+func (wr *Writer) isReady() bool {
+	return wr != nil && wr.layoutName != ""
+}
+
 // Render executes the template registered under key with model into memory and returns
 // the rendered HTML bytes without writing to any http.ResponseWriter. Returned errors wrap
-// ErrUninitialized (nil receiver), ErrTemplateNotFound, ErrParseTemplate (HotReload only),
+// ErrUninitialized (nil or zero-value receiver), ErrTemplateNotFound, ErrParseTemplate (HotReload only),
 // or ErrExecuteTemplate.
 func (wr *Writer) Render(key string, model any) ([]byte, error) {
-	if wr == nil {
+	if !wr.isReady() {
 		return nil, ErrUninitialized
 	}
 	var t *template.Template
@@ -117,14 +123,20 @@ func (wr *Writer) Render(key string, model any) ([]byte, error) {
 //
 // If rendering fails, nothing is written to w and callers may safely write an error response.
 // If writing to w fails after headers are committed (excluding http.ErrBodyNotAllowed for
-// HEAD/204/304 responses), the returned error wraps ErrWriteResponse. A nil receiver
-// returns ErrUninitialized without writing to w.
+// HEAD/204/304 responses), the returned error wraps ErrWriteResponse. A nil or zero-value receiver
+// returns ErrUninitialized without writing to w; a nil w returns ErrNilResponseWriter.
 func (wr *Writer) WriteView(
 	w http.ResponseWriter,
 	statusCode int,
 	key string,
 	model any,
 ) error {
+	if !wr.isReady() {
+		return ErrUninitialized
+	}
+	if w == nil {
+		return ErrNilResponseWriter
+	}
 	rendered, err := wr.Render(key, model)
 	if err != nil {
 		return err
