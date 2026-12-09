@@ -17,7 +17,7 @@ Default context, guiding principles, and engineering standards for agentic work 
 
 ## 2. Core Guiding Principles
 
-Every change — new package, refactor, bug fix, or API addition — must follow three primary principles:
+Every change — new package, refactor, bug fix, or API addition — must follow four primary principles:
 
 ### A. Security First
 
@@ -59,6 +59,14 @@ Keep external dependencies as few as possible to minimize supply-chain risk, mai
 - **Prefer the official Go standard library**: Whenever writing new code or extending existing packages, use functionality from the Go standard library (`crypto/pbkdf2`, `crypto/subtle`, `net/netip`, `os.OpenInRoot`, `slices`, `maps`, `cmp`, `log/slog`, `testing/slogtest`, etc.) instead of introducing third-party packages.
 - **Avoid adding new external dependencies**: Treat adding a new module to `go.mod` as a last resort. Only introduce an external dependency when the capability cannot be safely and reasonably built on the standard library and the dependency is well-maintained and trustworthy.
 - **Drop dependencies when the standard library catches up**: When newer Go releases provide standard-library equivalents for existing third-party functionality, migrate to the standard library and remove the external dependency.
+
+### D. Avoid Code Duplication (Single Source of Truth)
+
+Avoid duplicating logic across packages or within a package so bugs, security fixes, and edge cases only have to be solved once and callers never experience subtle behavior drift.
+
+- **One owner per responsibility**: Compose existing packages instead of re-implementing their behavior in another package (e.g., `http/middleware/proxy` owns all reverse-proxy header parsing and trust checks; `http/middleware/redirect` delegates HTTPS checks to `proxy.IsHTTPS`, and `logging/middleware/httplogger` logs the already-resolved request rather than re-parsing forwarding headers).
+- **Share non-public helpers via `internal/`**: When multiple packages genuinely need the same low-level parsing, validation, or normalization logic that does not belong in a public API, extract it into a focused package under `internal/` (such as `internal/netutil`) rather than copying helper functions across packages.
+- **Reuse repo packages and test helpers**: Prefer existing sibling packages (`security/compare`, `http/middleware/proxy`, `testing/assert`, etc.) over duplicating local utilities or ad-hoc assertion helpers.
 
 ---
 
