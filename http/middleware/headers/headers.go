@@ -53,7 +53,10 @@ const (
 )
 
 // SecurityOptions configures the HTTP security headers applied by SecurityWithOptions.
-// Start from DefaultSecurityOptions to preserve baseline headers when adding custom policies.
+// Its zero value provides safe defaults: X-Content-Type-Options: nosniff,
+// X-Frame-Options: SAMEORIGIN, and Referrer-Policy: strict-origin-when-cross-origin.
+// High-impact headers (HSTS, CSP, Permissions-Policy, COOP, and CORP) remain disabled
+// until explicitly configured.
 type SecurityOptions struct {
 	// HSTSMaxAge sets the Strict-Transport-Security max-age. It is truncated to whole
 	// seconds; values below one second omit the header. Use constants such as
@@ -79,12 +82,19 @@ type SecurityOptions struct {
 	HSTSPreload bool
 
 	// FrameOptions sets X-Frame-Options (e.g., FrameOptionsSameOrigin, FrameOptionsDeny).
-	// Empty omits the header.
+	// When empty, it defaults to FrameOptionsSameOrigin unless DisableFrameOptions is true.
 	FrameOptions string
 
+	// DisableFrameOptions omits X-Frame-Options even when FrameOptions is empty.
+	DisableFrameOptions bool
+
 	// ReferrerPolicy sets Referrer-Policy (e.g., ReferrerPolicyStrictOriginWhenCrossOrigin,
-	// ReferrerPolicyNoReferrer). Empty omits the header.
+	// ReferrerPolicyNoReferrer). When empty, it defaults to
+	// ReferrerPolicyStrictOriginWhenCrossOrigin unless DisableReferrerPolicy is true.
 	ReferrerPolicy string
+
+	// DisableReferrerPolicy omits Referrer-Policy even when ReferrerPolicy is empty.
+	DisableReferrerPolicy bool
 
 	// ContentSecurityPolicy sets Content-Security-Policy. Empty omits the header.
 	// Test new policies with ContentSecurityPolicyReportOnly first to avoid blocking
@@ -114,37 +124,22 @@ type SecurityOptions struct {
 	CrossOriginResourcePolicy string
 }
 
-// DefaultSecurityOptions returns a safe baseline SecurityOptions configuration with
-// X-Frame-Options set to SAMEORIGIN and Referrer-Policy set to
-// strict-origin-when-cross-origin. High-impact headers (HSTS, CSP, Permissions-Policy,
-// COOP, and CORP) remain disabled until explicitly enabled.
-//
-// Start from DefaultSecurityOptions when customizing headers with SecurityWithOptions
-// so baseline protections are preserved.
-func DefaultSecurityOptions() SecurityOptions {
-	return SecurityOptions{
-		FrameOptions:   FrameOptionsSameOrigin,
-		ReferrerPolicy: ReferrerPolicyStrictOriginWhenCrossOrigin,
-	}
-}
-
 // Security sets safe default HTTP security response headers on every response:
 // X-Content-Type-Options: nosniff, X-Frame-Options: SAMEORIGIN, and
 // Referrer-Policy: strict-origin-when-cross-origin.
 //
 // Strict-Transport-Security is only set when hstsMaxAge is at least one second and applies
 // only to the current host. To opt into includeSubDomains, preload, or additional
-// headers such as Content-Security-Policy, start from DefaultSecurityOptions and pass
-// the result to SecurityWithOptions.
+// headers such as Content-Security-Policy, pass SecurityOptions to SecurityWithOptions.
 func Security(hstsMaxAge time.Duration) chain.Middleware {
-	opts := DefaultSecurityOptions()
-	opts.HSTSMaxAge = hstsMaxAge
-	return SecurityWithOptions(opts)
+	return SecurityWithOptions(SecurityOptions{HSTSMaxAge: hstsMaxAge})
 }
 
 // SecurityWithOptions sets configurable HTTP security response headers on every response.
-// X-Content-Type-Options: nosniff is always set; all other headers are only set when
-// configured on opts. Headers are applied before calling the next handler so downstream
+// X-Content-Type-Options: nosniff is always set; X-Frame-Options defaults to SAMEORIGIN
+// and Referrer-Policy defaults to strict-origin-when-cross-origin unless explicitly
+// disabled via DisableFrameOptions / DisableReferrerPolicy. All other headers are only set
+// when configured on opts. Headers are applied before calling the next handler so downstream
 // handlers may override or remove individual headers per route.
 func SecurityWithOptions(opts SecurityOptions) chain.Middleware {
 	var hstsValue string
@@ -158,6 +153,20 @@ func SecurityWithOptions(opts SecurityOptions) chain.Middleware {
 		}
 	}
 
+	frameOptions := opts.FrameOptions
+	if opts.DisableFrameOptions {
+		frameOptions = ""
+	} else if frameOptions == "" {
+		frameOptions = FrameOptionsSameOrigin
+	}
+
+	referrerPolicy := opts.ReferrerPolicy
+	if opts.DisableReferrerPolicy {
+		referrerPolicy = ""
+	} else if referrerPolicy == "" {
+		referrerPolicy = ReferrerPolicyStrictOriginWhenCrossOrigin
+	}
+
 	return func(next http.Handler) http.Handler {
 		if next == nil {
 			next = http.NotFoundHandler()
@@ -169,11 +178,11 @@ func SecurityWithOptions(opts SecurityOptions) chain.Middleware {
 					h.Set("Strict-Transport-Security", hstsValue)
 				}
 				h.Set("X-Content-Type-Options", "nosniff")
-				if opts.FrameOptions != "" {
-					h.Set("X-Frame-Options", opts.FrameOptions)
+				if frameOptions != "" {
+					h.Set("X-Frame-Options", frameOptions)
 				}
-				if opts.ReferrerPolicy != "" {
-					h.Set("Referrer-Policy", opts.ReferrerPolicy)
+				if referrerPolicy != "" {
+					h.Set("Referrer-Policy", referrerPolicy)
 				}
 				if opts.ContentSecurityPolicy != "" {
 					h.Set("Content-Security-Policy", opts.ContentSecurityPolicy)

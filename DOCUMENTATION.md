@@ -504,7 +504,7 @@ digest, err := webfile.SHA256(file) // e.g. use as content-addressed storage key
 
 ## http/middleware
 
-Every middleware in this tree uses the standard `func(http.Handler) http.Handler` shape, which `chain.Middleware` names, and works with `net/http`, `http.ServeMux` and any router that accepts standard middleware. Two conventions apply throughout:
+Every middleware in this tree uses the standard `func(http.Handler) http.Handler` shape, which `chain.Middleware` aliases, and works with `net/http`, `http.ServeMux` and any router that accepts standard middleware. Four conventions apply throughout:
 
 - **Middleware without configuration is the middleware itself** (`healthz.LivenessProbe`, `redirect.TrailingSlash`): pass it directly to `chain.Compose`.
 - **Configurable middleware is built by a constructor that returns `chain.Middleware`** (`headers.Security(...)`, `proxy.ForwardedHeadersFromTrusted(...)`, …). Constructors that validate configuration return `(chain.Middleware, error)`.
@@ -641,10 +641,9 @@ root := firewall.AllowHosts([]string{"example.com", "www.example.com"}, nil)(mux
 **How it works:** Headers are set **before** calling the next handler, so individual routes can still override or remove them.
 
 - `Security(hstsMaxAge time.Duration)` sets the safe baseline: `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and `Referrer-Policy: strict-origin-when-cross-origin`. It also sets `Strict-Transport-Security: max-age=N` (the duration truncated to whole seconds), but only if `hstsMaxAge` is at least one second, and without `includeSubDomains`.
-- `SecurityWithOptions(SecurityOptions)` gives full control. `nosniff` is always set; every other header is set only if its field is non-empty.
-- `DefaultSecurityOptions()` returns the same baseline as `Security(0)`, ready for you to extend.
+- `SecurityWithOptions(SecurityOptions)` gives full control while keeping the same safe zero-value defaults (`nosniff`, `SAMEORIGIN`, `strict-origin-when-cross-origin`). Set `DisableFrameOptions: true` or `DisableReferrerPolicy: true` to omit those headers; all other headers are set only when non-empty.
 
-`SecurityOptions` fields: `HSTSMaxAge`, `HSTSIncludeSubDomains`, `HSTSPreload`, `FrameOptions`, `ReferrerPolicy`, `ContentSecurityPolicy`, `ContentSecurityPolicyReportOnly`, `PermissionsPolicy`, `CrossOriginOpenerPolicy`, `CrossOriginResourcePolicy`.
+`SecurityOptions` fields: `HSTSMaxAge`, `HSTSIncludeSubDomains`, `HSTSPreload`, `FrameOptions`, `DisableFrameOptions`, `ReferrerPolicy`, `DisableReferrerPolicy`, `ContentSecurityPolicy`, `ContentSecurityPolicyReportOnly`, `PermissionsPolicy`, `CrossOriginOpenerPolicy`, `CrossOriginResourcePolicy`.
 
 The package also exports constants for every standard value: `HSTSFiveMinutes`/`HSTSOneDay`/`HSTSOneWeek`/`HSTSOneYear`/`HSTSTwoYears` (`time.Duration` values; any other duration such as `90 * 24 * time.Hour` works too), `FrameOptions*`, `ReferrerPolicy*`, `COOP*`, `CORP*`.
 
@@ -654,13 +653,13 @@ import "github.com/dustedcodes/go-pkg/http/middleware/headers"
 // Simple:
 h := headers.Security(headers.HSTSOneDay)
 
-// Custom — always start from the defaults:
-opts := headers.DefaultSecurityOptions()
-opts.HSTSMaxAge = headers.HSTSOneYear
-opts.ContentSecurityPolicyReportOnly = "default-src 'self'; report-uri /csp-report"
-opts.PermissionsPolicy = "camera=(), microphone=(), geolocation=()"
-opts.CrossOriginOpenerPolicy = headers.COOPSameOriginAllowPopups
-h = headers.SecurityWithOptions(opts)
+// Custom — zero-value fields keep safe baseline defaults:
+h = headers.SecurityWithOptions(headers.SecurityOptions{
+	HSTSMaxAge:                      headers.HSTSOneYear,
+	ContentSecurityPolicyReportOnly: "default-src 'self'; report-uri /csp-report",
+	PermissionsPolicy:               "camera=(), microphone=(), geolocation=()",
+	CrossOriginOpenerPolicy:         headers.COOPSameOriginAllowPopups,
+})
 ```
 
 **Be aware**
@@ -670,7 +669,6 @@ h = headers.SecurityWithOptions(opts)
 - Try a new CSP in `ContentSecurityPolicyReportOnly` first.
 - `COOPSameOrigin` breaks OAuth/SSO and payment pop-ups. Use `COOPSameOriginAllowPopups` if you rely on them.
 - A global `CORPSameOrigin`/`CORPSameSite` blocks cross-origin embedding of your images and scripts, even with CORS headers.
-- If you build a `SecurityOptions{}` by hand instead of starting from `DefaultSecurityOptions()`, you lose `X-Frame-Options` and `Referrer-Policy`.
 
 ---
 

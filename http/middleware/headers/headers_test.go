@@ -48,16 +48,15 @@ func TestSecurity(t *testing.T) {
 	}
 }
 
-func TestDefaultSecurityOptions(t *testing.T) {
+func TestSecurityWithOptionsPreservesBaseline(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	opts := DefaultSecurityOptions()
-	opts.ContentSecurityPolicyReportOnly = "default-src 'self'"
-
 	rec := httptest.NewRecorder()
-	SecurityWithOptions(opts)(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	SecurityWithOptions(SecurityOptions{
+		ContentSecurityPolicyReportOnly: "default-src 'self'",
+	})(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	want := map[string]string{
 		"Strict-Transport-Security":           "",
@@ -113,31 +112,49 @@ func TestSecurityWithOptions(t *testing.T) {
 	}
 }
 
-func TestSecurityWithOptionsZeroValue(t *testing.T) {
+func TestSecurityWithOptionsZeroValueAndExplicitDisable(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 
+	// Zero-value SecurityOptions applies safe baseline defaults.
 	rec := httptest.NewRecorder()
 	SecurityWithOptions(SecurityOptions{})(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 
-	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Errorf("X-Content-Type-Options = %q, want %q", got, "nosniff")
+	wantZero := map[string]string{
+		"X-Content-Type-Options":              "nosniff",
+		"X-Frame-Options":                     FrameOptionsSameOrigin,
+		"Referrer-Policy":                     ReferrerPolicyStrictOriginWhenCrossOrigin,
+		"Strict-Transport-Security":           "",
+		"Content-Security-Policy":             "",
+		"Content-Security-Policy-Report-Only": "",
+		"Permissions-Policy":                  "",
+		"Cross-Origin-Opener-Policy":          "",
+		"Cross-Origin-Resource-Policy":        "",
 	}
-	omitted := []string{
-		"Strict-Transport-Security",
-		"X-Frame-Options",
-		"Referrer-Policy",
-		"Content-Security-Policy",
-		"Content-Security-Policy-Report-Only",
-		"Permissions-Policy",
-		"Cross-Origin-Opener-Policy",
-		"Cross-Origin-Resource-Policy",
-	}
-	for _, h := range omitted {
-		if got := rec.Header().Get(h); got != "" {
-			t.Errorf("%s = %q, want empty", h, got)
+	for k, v := range wantZero {
+		if got := rec.Header().Get(k); got != v {
+			t.Errorf("zero value %s = %q, want %q", k, got, v)
 		}
+	}
+
+	// Explicit DisableFrameOptions and DisableReferrerPolicy omit those headers.
+	recDisabled := httptest.NewRecorder()
+	SecurityWithOptions(SecurityOptions{
+		FrameOptions:          FrameOptionsDeny,
+		DisableFrameOptions:   true,
+		ReferrerPolicy:        ReferrerPolicyNoReferrer,
+		DisableReferrerPolicy: true,
+	})(ok).ServeHTTP(recDisabled, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if got := recDisabled.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := recDisabled.Header().Get("X-Frame-Options"); got != "" {
+		t.Errorf("X-Frame-Options = %q, want empty when DisableFrameOptions=true", got)
+	}
+	if got := recDisabled.Header().Get("Referrer-Policy"); got != "" {
+		t.Errorf("Referrer-Policy = %q, want empty when DisableReferrerPolicy=true", got)
 	}
 }
 

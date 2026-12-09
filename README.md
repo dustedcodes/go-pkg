@@ -41,7 +41,7 @@ Utilities and middleware built on top of `net/http`:
 - `http/htmlview` — Buffered HTML template view rendering helpers with optional dev hot reload (`New` with `template.FuncMap` & error returns, `Render`, `WriteView`).
 - `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`), SHA-256 cache buster, `ETag`/conditional requests, race-free `CSSPath`/`JSPath`/`CSSBundle`/`JSBundle` accessors, and static file server confined with `os.OpenRoot`/`os.OpenInRoot` (`New`, `NewFS`, `(*Middleware).Handler`, `Options.ExtraMIMETypes`).
 - `http/middleware/firewall` — Request size limiting (`LimitRequestSize`), fail-closed CIDR allowlisting (`AllowPrefixes`), and fail-closed `Host` allowlisting (`AllowHosts`).
-- `http/middleware/headers` — Security headers middleware (`Security`, `DefaultSecurityOptions`, `SecurityWithOptions`, and header/HSTS `time.Duration` constants, including CSP, CSP-Report-Only, Permissions-Policy, COOP, and CORP).
+- `http/middleware/headers` — Security headers middleware (`Security`, `SecurityWithOptions`, zero-value safe `SecurityOptions`, and header/HSTS `time.Duration` constants, including CSP, CSP-Report-Only, Permissions-Policy, COOP, and CORP).
 - `http/middleware/healthz` — Liveness & readiness probe middleware (`LivenessProbe`, `Probe`) with `Cache-Control: no-store`.
 - `http/middleware/chain` — Middleware chain composition (`Compose`, `Middleware` type alias).
 - `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`RealIPFromTrusted`, `ForwardedHeadersFromTrusted` with RFC 7239 `Forwarded` & `X-Forwarded-*` support, `ParseTrustedProxies`, `ParseForwarded`, `PeerAddr`, `IsTrustedPeer`, `IsTrustedRequest`, `IsHTTPS`, `ClientIPFromXFF`).
