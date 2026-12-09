@@ -3,6 +3,7 @@ package aescrypt
 import (
 	"bytes"
 	"errors"
+	"sync"
 	"testing"
 )
 
@@ -154,4 +155,30 @@ func Test_NewGCM_AndSentinels(t *testing.T) {
 	if _, err := zero.Decrypt(ct, nil); !errors.Is(err, ErrUninitialized) {
 		t.Errorf("zero GCM.Decrypt err = %v, want ErrUninitialized", err)
 	}
+}
+
+func Test_GCM_Concurrent(t *testing.T) {
+	key := bytes.Repeat([]byte{0x88}, 32)
+	g, err := NewGCM(key)
+	if err != nil {
+		t.Fatalf("NewGCM: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for range 10 {
+				ct, encErr := g.Encrypt([]byte("payload"), []byte("aad"))
+				if encErr != nil {
+					t.Errorf("Encrypt: %v", encErr)
+					return
+				}
+				pt, decErr := g.Decrypt(ct, []byte("aad"))
+				if decErr != nil || string(pt) != "payload" {
+					t.Errorf("Decrypt = (%q, %v)", pt, decErr)
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

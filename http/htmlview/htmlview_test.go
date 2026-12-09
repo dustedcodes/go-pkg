@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 )
@@ -167,5 +168,39 @@ func TestNew_WithFuncsRenderAndSentinelErrors(t *testing.T) {
 	headWriter := &errResponseWriter{err: http.ErrBodyNotAllowed}
 	if err := w.WriteView(headWriter, http.StatusNoContent, "home", "hello"); err != nil {
 		t.Fatalf("WriteView with ErrBodyNotAllowed returned %v, want nil", err)
+	}
+}
+
+func TestWriter_ConcurrentRenderAndWriteView(t *testing.T) {
+	fsys := fstest.MapFS{
+		"layout.html": &fstest.MapFile{Data: []byte(`{{define "layout"}}<p>{{.}}</p>{{end}}`)},
+	}
+	for _, hotReload := range []bool{false, true} {
+		wr, err := New(Options{
+			FS:            fsys,
+			HotReload:     hotReload,
+			LayoutName:    "layout",
+			TemplateFiles: map[string][]string{"home": {"layout.html"}},
+		})
+		if err != nil {
+			t.Fatalf("New(hotReload=%v): %v", hotReload, err)
+		}
+
+		var wg sync.WaitGroup
+		for range 16 {
+			wg.Go(func() {
+				for range 10 {
+					out, rErr := wr.Render("home", "ok")
+					if rErr != nil || string(out) != "<p>ok</p>" {
+						t.Errorf("Render = (%q, %v)", string(out), rErr)
+					}
+					rec := httptest.NewRecorder()
+					if wErr := wr.WriteView(rec, http.StatusOK, "home", "ok"); wErr != nil || rec.Body.String() != "<p>ok</p>" {
+						t.Errorf("WriteView = (%q, %v)", rec.Body.String(), wErr)
+					}
+				}
+			})
+		}
+		wg.Wait()
 	}
 }

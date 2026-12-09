@@ -1,6 +1,7 @@
 package dotenv
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,7 +137,21 @@ func FuzzParseEnv(f *testing.F) {
 	f.Add([]byte("NO_EQUALS\n"))
 	f.Add([]byte("QUOTED=''\n"))
 
-	f.Fuzz(func(_ *testing.T, data []byte) {
-		_, _ = parseEnv(data, ".env")
+	f.Fuzz(func(t *testing.T, data []byte) {
+		entries, err := parseEnv(data, ".env")
+		if err != nil {
+			if !errors.Is(err, ErrParse) {
+				t.Fatalf("parseEnv error %v does not wrap ErrParse", err)
+			}
+			return
+		}
+		for _, e := range entries {
+			if e.key == "" {
+				t.Fatal("parseEnv returned empty key")
+			}
+			if strings.IndexByte(e.key, 0) >= 0 || strings.IndexByte(e.val, 0) >= 0 {
+				t.Fatalf("parseEnv returned NUL byte in entry %+v", e)
+			}
+		}
 	})
 }

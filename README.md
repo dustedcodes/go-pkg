@@ -190,7 +190,9 @@ Run fuzz tests on parsers and cryptographic boundaries (one target per invocatio
 ```bash
 go test -fuzz=FuzzUnpad -fuzztime=10s ./security/pkcs7
 go test -fuzz=FuzzDecryptGCM -fuzztime=10s ./security/aescrypt
+go test -fuzz=FuzzVerify -fuzztime=10s ./security/passwd
 go test -fuzz=FuzzValidate -fuzztime=10s ./security/token
+go test -fuzz=FuzzDecode -fuzztime=10s ./encoding/base36
 go test -fuzz=FuzzDecode -fuzztime=10s ./encoding/base62
 go test -fuzz=FuzzProxyParsers -fuzztime=10s ./http/middleware/proxy
 go test -fuzz=FuzzParseForwarded -fuzztime=10s ./http/middleware/proxy

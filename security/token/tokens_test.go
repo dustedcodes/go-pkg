@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -266,4 +267,34 @@ func Test_SentinelErrorsKeyIDValidationAndValidate(t *testing.T) {
 	if _, err := v.Validate("session", unknown); !errors.Is(err, ErrUnknownKeyID) || !errors.Is(err, ErrInvalid) {
 		t.Fatalf("unknown keyID err = %v, want ErrUnknownKeyID & ErrInvalid", err)
 	}
+}
+
+func Test_GeneratorAndValidator_Concurrent(t *testing.T) {
+	key := bytes.Repeat([]byte{0x55}, 32)
+	gen, err := NewGenerator("k1", key)
+	if err != nil {
+		t.Fatalf("NewGenerator: %v", err)
+	}
+	val, err := NewValidator(map[string][]byte{"k1": key})
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for range 10 {
+				tok, genErr := gen.Generate("session", []byte("user"), time.Minute)
+				if genErr != nil {
+					t.Errorf("Generate: %v", genErr)
+					return
+				}
+				vt, valErr := val.Validate("session", tok)
+				if valErr != nil || string(vt.Data) != "user" {
+					t.Errorf("Validate = (%+v, %v)", vt, valErr)
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -309,4 +310,70 @@ func Test_StrictBase64EmptySaltAndCustomArgon2Params(t *testing.T) {
 		t.Fatalf("Verify failed: %v", err)
 	}
 	areEqual(t, true, upgradeDef)
+}
+
+func Test_HasherAndVerifier_Concurrent(t *testing.T) {
+	params := Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 32}
+	h, err := NewHasherWithParams(params)
+	if err != nil {
+		t.Fatalf("NewHasherWithParams: %v", err)
+	}
+	v, err := NewVerifierWithParams(params)
+	if err != nil {
+		t.Fatalf("NewVerifierWithParams: %v", err)
+	}
+	stored, err := h.Hash("concurrent-secret")
+	if err != nil {
+		t.Fatalf("Hash: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if _, hashErr := h.Hash("concurrent-secret"); hashErr != nil {
+				t.Errorf("concurrent Hash failed: %v", hashErr)
+			}
+			if up, verErr := v.Verify("concurrent-secret", stored); verErr != nil || up {
+				t.Errorf("concurrent Verify = (%v, %v), want (false, nil)", up, verErr)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func FuzzVerify(f *testing.F) {
+	fastHasher, _ := NewHasherWithParams(Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 32})
+	validArgon, _ := fastHasher.Hash("seed-password")
+	f.Add("seed-password", validArgon)
+	f.Add("seed-password", "pbkdf2/sha256/100/32.YWJjZGVmZ2hpamtsbW5vcA.YWJjZGVmZ2hpamtsbW5vcA")
+	f.Add("seed-password", "")
+	f.Add("", validArgon)
+	f.Add("seed-password", "argon2id/9999999/3/2/32.YWJj.YWJj")
+	f.Add("seed-password", "argon2id/1024/1/1/32..YWJj")
+	f.Add("seed-password", "unknown/1/2/3.YWJj.YWJj")
+
+	v := NewVerifier()
+	f.Fuzz(func(t *testing.T, password, stored string) {
+		parsed, err := parsePasswordHash(stored)
+		if err != nil {
+			if password != "" {
+				if up, verErr := v.Verify(password, stored); up || !errors.Is(verErr, ErrInvalidHash) {
+					t.Fatalf("Verify(%q, malformed) = (%v, %v), want (false, ErrInvalidHash)", password, up, verErr)
+				}
+			}
+			return
+		}
+		// Avoid DoS-sized valid Argon2/PBKDF2 parameters during rapid fuzzing while still testing strategy parsing.
+		if _, stratErr := createPasswordHashingStrategy(parsed.strategy); stratErr != nil {
+			if password != "" {
+				if up, verErr := v.Verify(password, stored); up || !errors.Is(verErr, ErrInvalidHash) {
+					t.Fatalf("Verify(%q, bad strategy) = (%v, %v), want (false, ErrInvalidHash)", password, up, verErr)
+				}
+			}
+			return
+		}
+		if strings.HasPrefix(parsed.strategy, "argon2id/1024/1/1/") || strings.HasPrefix(parsed.strategy, "pbkdf2/sha256/100/") {
+			_, _ = v.Verify(password, stored)
+		}
+	})
 }

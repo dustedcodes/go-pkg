@@ -137,7 +137,7 @@ golangci-lint run ./...
 Testing expectations:
 - **Every package must have tests** covering happy paths, error/malformed inputs, security boundaries (e.g., spoofing, tampering, open redirect, nil inputs), and concurrency where applicable.
 - **Test helpers must call `t.Helper()`**.
-- **Fuzz testing**: Parsers and cryptographic verification paths must maintain native `Fuzz*` targets (`security/pkcs7`, `security/aescrypt`, `security/token`, `encoding/base62`, `http/middleware/proxy`, `logging/handler/logfmt`, `config/dotenv`). Run modified fuzz targets with `go test -fuzz=<Target> -fuzztime=2s <pkg>`.
+- **Fuzz testing**: Parsers and cryptographic verification paths must maintain native `Fuzz*` targets (`security/pkcs7`, `security/aescrypt`, `security/passwd`, `security/token`, `encoding/base36`, `encoding/base62`, `http/middleware/proxy`, `logging/handler/logfmt`, `config/dotenv`). Run modified fuzz targets with `go test -fuzz=<Target> -fuzztime=2s <pkg>`.
 
 ---
 

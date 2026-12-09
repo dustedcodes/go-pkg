@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -76,4 +77,32 @@ func Test_Signer_KnownVectorsAndSafety(t *testing.T) {
 	if zero.Verify(msg, mac) || zero.VerifyHex(msg, hexMAC) {
 		t.Error("zero Signer.Verify must return false")
 	}
+}
+
+func Test_Signer_Concurrent(t *testing.T) {
+	s, err := NewSHA256([]byte("concurrent-key"))
+	if err != nil {
+		t.Fatalf("NewSHA256: %v", err)
+	}
+	msg := []byte("hello world")
+	mac, err := s.Sign(msg)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for range 10 {
+				got, signErr := s.Sign(msg)
+				if signErr != nil || !bytes.Equal(got, mac) {
+					t.Errorf("Sign = (%x, %v)", got, signErr)
+				}
+				if !s.Verify(msg, mac) {
+					t.Error("Verify returned false")
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

@@ -83,3 +83,25 @@ func Test_Decode(t *testing.T) {
 		t.Fatalf("DecodeUint64(%q) = (%d, %v)", encU64, gotU64, err)
 	}
 }
+
+func FuzzDecode(f *testing.F) {
+	for _, seed := range []string{"", "0", "-0", "1", "-1", "+1", "RS", "rs", "-RS", "ZZZZZZZZZZZZZZZZZZZZ", "bad!"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		v, err := Decode(s)
+		if err != nil {
+			if !errors.Is(err, ErrEmptyInput) && !errors.Is(err, ErrInvalidInput) && !errors.Is(err, ErrOverflow) {
+				t.Fatalf("Decode(%q) unexpected error: %v", s, err)
+			}
+		} else {
+			enc := Encode(v)
+			v2, err2 := Decode(enc)
+			if err2 != nil || v2 != v {
+				t.Fatalf("round-trip failed: %q -> %d -> %q -> %d (err=%v)", s, v, enc, v2, err2)
+			}
+		}
+		_, _ = DecodeInt64(s)
+		_, _ = DecodeUint64(s)
+	})
+}
