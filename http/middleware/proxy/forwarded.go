@@ -1,6 +1,7 @@
-package httplogger
+package proxy
 
 import (
+	"net/netip"
 	"strings"
 )
 
@@ -165,4 +166,59 @@ func ParseForwarded(header string) []ForwardedElement {
 	}
 
 	return elements
+}
+
+func parseAllForwarded(values []string) []ForwardedElement {
+	var all []ForwardedElement
+	for _, v := range values {
+		all = append(all, ParseForwarded(v)...)
+	}
+	return all
+}
+
+// trustedForwardedSuffix returns the rightmost contiguous slice of elements that were
+// appended by trusted proxies, assuming the immediate TCP peer has already been verified.
+// Starting from the rightmost element (appended by the immediate peer), it steps left
+// only while the current element's "for" parameter is a trusted proxy IP and at most
+// maxHops total elements are included (maxHops < 0 means unbounded).
+//
+// Every element strictly to the left of the returned slice may have been supplied by an
+// untrusted client and must not be used for client IP, host, or protocol extraction.
+func trustedForwardedSuffix(
+	elements []ForwardedElement,
+	trustedProxies []netip.Prefix,
+	maxHops int,
+) []ForwardedElement {
+	if len(elements) == 0 || maxHops == 0 {
+		return nil
+	}
+	idx := len(elements) - 1
+	for hops := 1; idx > 0 && (maxHops < 0 || hops < maxHops); hops++ {
+		f := strings.TrimSpace(elements[idx].For)
+		if f == "" || !IsTrustedPeer(f, trustedProxies) {
+			break
+		}
+		idx--
+	}
+	return elements[idx:]
+}
+
+// forwardedValues extracts the outermost trusted proxy's for, host, and proto values
+// from a slice returned by trustedForwardedSuffix.
+func forwardedValues(trusted []ForwardedElement) (clientFor, host, proto string) {
+	for _, elem := range trusted {
+		if clientFor == "" {
+			clientFor = strings.TrimSpace(elem.For)
+		}
+		if host == "" {
+			host = strings.TrimSpace(elem.Host)
+		}
+		if proto == "" {
+			proto = strings.TrimSpace(elem.Proto)
+		}
+		if clientFor != "" && host != "" && proto != "" {
+			break
+		}
+	}
+	return clientFor, host, proto
 }

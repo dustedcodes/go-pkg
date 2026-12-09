@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/dustedcodes/go-pkg/http/middleware/chain"
-
 	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
 	"github.com/dustedcodes/go-pkg/logging/slogctx"
 	"go.opentelemetry.io/otel/trace"
@@ -41,8 +40,13 @@ var defaultExcludedHeaders = []string{
 
 // Options holds configuration for the Middleware.
 // The zero value provides safe production defaults: completed requests are logged,
-// query strings and arbitrary request headers are omitted, and proxy forwarding headers
-// are ignored unless TrustedProxies (or TrustAllProxies) is explicitly configured.
+// and query strings and arbitrary request headers are omitted.
+//
+// Middleware logs the request's already-resolved client address (r.RemoteAddr), scheme
+// (r.URL.Scheme or r.TLS), server host (r.URL.Host or r.Host), and original immediate TCP
+// peer (proxy.PeerAddr). It never inspects Forwarded or X-Forwarded-* headers directly;
+// when running behind reverse proxies, mount http/middleware/proxy (ForwardedHeadersFromTrusted
+// or RealIPFromTrusted) earlier in the middleware chain so proxy trust is configured once.
 type Options struct {
 	// BaseHandler is the base slog.Handler to use for the request logger.
 	// If nil, the default logger's handler is used.
@@ -68,13 +72,6 @@ type Options struct {
 	// ExcludeHeaders is an additional list of header names to exclude from logging
 	// (sensitive headers such as Authorization and Cookie are always excluded).
 	ExcludeHeaders []string
-	// TrustedProxies restricts which immediate peer CIDRs are trusted for Forwarded,
-	// X-Forwarded-Host, X-Forwarded-Proto, and X-Forwarded-For headers.
-	// When empty (and TrustAllProxies is false), forwarding headers are ignored (fail closed).
-	TrustedProxies []netip.Prefix
-	// TrustAllProxies explicitly opts in to trusting proxy forwarding headers from any peer.
-	// Only enable this when the service is strictly unreachable except through trusted proxies.
-	TrustAllProxies bool
 	// Skip optionally suppresses completed-request logging for matching requests
 	// (e.g., liveness probes such as /ping or /healthz) while still attaching the logger to context.
 	Skip func(r *http.Request) bool
@@ -216,9 +213,11 @@ func buildExcludeMap(excludeHeaders []string) map[string]struct{} {
 func Middleware(opts Options) chain.Middleware {
 	includeMap := buildHeaderSet(opts.IncludeHeaders)
 	excludeMap := buildExcludeMap(opts.ExcludeHeaders)
-	trustedProxies := slices.Clone(opts.TrustedProxies)
 
 	return func(next http.Handler) http.Handler {
+		if next == nil {
+			next = http.NotFoundHandler()
+		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				ctx := r.Context()
@@ -276,11 +275,9 @@ func Middleware(opts Options) chain.Middleware {
 				}
 
 				attrs := requestAttributesWithOptions(r, attrOptions{
-					includeMap:      includeMap,
-					excludeMap:      excludeMap,
-					includeQuery:    opts.IncludeQuery,
-					trustedProxies:  trustedProxies,
-					trustAllProxies: opts.TrustAllProxies,
+					includeMap:   includeMap,
+					excludeMap:   excludeMap,
+					includeQuery: opts.IncludeQuery,
 				})
 				attrs = append(attrs,
 					slog.Int("http.response.status_code", rec.statusCode),
@@ -294,104 +291,30 @@ func Middleware(opts Options) chain.Middleware {
 }
 
 type attrOptions struct {
-	includeMap      map[string]struct{}
-	excludeMap      map[string]struct{}
-	includeQuery    bool
-	trustedProxies  []netip.Prefix
-	trustAllProxies bool
-}
-
-func parseAllForwarded(values []string) []ForwardedElement {
-	var all []ForwardedElement
-	for _, v := range values {
-		all = append(all, ParseForwarded(v)...)
-	}
-	return all
-}
-
-func selectClientFromForwarded(elements []ForwardedElement, trustedProxies []netip.Prefix) string {
-	var firstFor string
-	for _, elem := range slices.Backward(elements) {
-		f := strings.TrimSpace(elem.For)
-		if f == "" {
-			continue
-		}
-		firstFor = f
-		if !proxy.IsTrustedPeer(f, trustedProxies) {
-			return f
-		}
-	}
-	return firstFor
-}
-
-func lastForwardedHost(elements []ForwardedElement) string {
-	for _, elem := range slices.Backward(elements) {
-		if h := strings.TrimSpace(elem.Host); h != "" {
-			return h
-		}
-	}
-	return ""
-}
-
-func lastForwardedProto(elements []ForwardedElement) string {
-	for _, elem := range slices.Backward(elements) {
-		if p := strings.TrimSpace(elem.Proto); p != "" {
-			return p
-		}
-	}
-	return ""
-}
-
-func lastHeaderToken(values []string) string {
-	var last string
-	for _, headerVal := range values {
-		for part := range strings.SplitSeq(headerVal, ",") {
-			if trimmed := strings.TrimSpace(part); trimmed != "" {
-				last = trimmed
-			}
-		}
-	}
-	return last
+	includeMap   map[string]struct{}
+	excludeMap   map[string]struct{}
+	includeQuery bool
 }
 
 func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr {
 	// Log according to OpenTelemetry HTTP Server Semantic Conventions:
 	// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server
 
-	trustForwardHeaders := opts.trustAllProxies || proxy.IsTrustedRequest(r, opts.trustedProxies)
-
-	// Handle Forwarded header (RFC 7239) when forwarding headers are trusted.
-	var forwarded []ForwardedElement
-	if trustForwardHeaders {
-		forwarded = parseAllForwarded(r.Header.Values("Forwarded"))
+	var urlHost, urlScheme, urlPath, urlQuery string
+	if r.URL != nil {
+		urlHost = r.URL.Host
+		urlScheme = strings.ToLower(strings.TrimSpace(r.URL.Scheme))
+		urlPath = r.URL.Path
+		urlQuery = r.URL.RawQuery
 	}
 
-	// Determine Host and Port
-	// Priority: Forwarded > X-Forwarded-Host > Host header
-	host := ""
-	port := -1
+	// Determine Host and Port from resolved r.URL.Host (when populated by proxy middleware),
+	// falling back to r.Host.
+	host, port := firstHostPort(urlHost, r.Host)
 
-	if fwdHost := lastForwardedHost(forwarded); fwdHost != "" {
-		host, port = splitHostPort(fwdHost)
-	}
-
-	if host == "" {
-		if trustForwardHeaders {
-			host, port = firstHostPort(
-				lastHeaderToken(r.Header.Values("X-Forwarded-Host")),
-				r.Host,
-			)
-		} else {
-			host, port = splitHostPort(r.Host)
-		}
-	}
-
-	// Determine Scheme
-	// Priority: Forwarded > X-Forwarded-Proto > TLS > Default (http)
-	scheme := lastForwardedProto(forwarded)
-	if scheme == "" && trustForwardHeaders {
-		scheme = lastHeaderToken(r.Header.Values("X-Forwarded-Proto"))
-	}
+	// Determine Scheme from resolved r.URL.Scheme (when populated by proxy middleware),
+	// falling back to TLS or http.
+	scheme := urlScheme
 	if scheme == "" {
 		if r.TLS != nil {
 			scheme = "https"
@@ -400,9 +323,9 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 		}
 	}
 
-	// Infer port from scheme if missing
+	// Infer port from scheme if missing.
 	if port == -1 {
-		switch strings.ToLower(scheme) {
+		switch scheme {
 		case "https":
 			port = 443
 		case "http":
@@ -410,38 +333,14 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 		}
 	}
 
-	// Determine Client Address
-	// Priority: Forwarded > X-Forwarded-For (right-to-left skipping trusted proxies) > RemoteAddr
-	clientAddress := ""
-	clientPort := -1
-
-	if fwdFor := selectClientFromForwarded(forwarded, opts.trustedProxies); fwdFor != "" {
-		clientAddress, clientPort = splitHostPort(fwdFor)
-	}
-
-	if clientAddress == "" {
-		if trustForwardHeaders {
-			var xffClient string
-			if addr := proxy.ClientIPFromXFF(r.Header.Values("X-Forwarded-For"), opts.trustedProxies); addr.IsValid() {
-				xffClient = addr.String()
-			}
-			clientAddress, clientPort = firstHostPort(xffClient, r.RemoteAddr)
-		} else {
-			clientAddress, clientPort = splitHostPort(r.RemoteAddr)
-		}
-	}
+	// Determine Client Address from r.RemoteAddr (already rewritten by proxy middleware if mounted).
+	clientAddress, clientPort := splitHostPort(r.RemoteAddr)
 
 	networkProtocol := "http"
 	networkProtocolVersion := fmt.Sprintf("%d.%d", r.ProtoMajor, r.ProtoMinor)
 	if protoName, protoVersion, ok := strings.Cut(r.Proto, "/"); ok {
 		networkProtocol = strings.ToLower(protoName)
 		networkProtocolVersion = protoVersion
-	}
-
-	var urlPath, urlQuery string
-	if r.URL != nil {
-		urlPath = r.URL.Path
-		urlQuery = r.URL.RawQuery
 	}
 
 	requestAttrs := make([]slog.Attr, 0, 16)
@@ -512,9 +411,9 @@ func splitHostPort(hostport string) (host string, port int) {
 		return "", -1
 	}
 
-	// Handle bare IPv4 or IPv6 addresses without a port (e.g. from X-Forwarded-For).
+	// Handle bare IPv4 or IPv6 addresses without a port (e.g. rewritten r.RemoteAddr).
 	if addr, err := netip.ParseAddr(hostport); err == nil {
-		return addr.String(), -1
+		return addr.Unmap().String(), -1
 	}
 
 	if !strings.Contains(hostport, ":") {
@@ -526,14 +425,24 @@ func splitHostPort(hostport string) (host string, port int) {
 		if addrEnd < 0 {
 			return "", -1
 		}
+		if addrEnd == len(hostport)-1 {
+			inner := hostport[1:addrEnd]
+			if addr, err := netip.ParseAddr(inner); err == nil {
+				return addr.Unmap().String(), -1
+			}
+			return inner, -1
+		}
 		if !strings.Contains(hostport[addrEnd:], ":") {
-			return hostport[1:addrEnd], -1
+			return "", -1
 		}
 	}
 
 	h, pStr, err := net.SplitHostPort(hostport)
 	if err != nil {
 		return "", -1
+	}
+	if addr, parseErr := netip.ParseAddr(h); parseErr == nil {
+		h = addr.Unmap().String()
 	}
 
 	p, err := strconv.ParseUint(pStr, 10, 16)

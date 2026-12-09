@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -152,7 +153,8 @@ func lastHeaderToken(values []string) string {
 }
 
 // IsHTTPS reports whether r arrived over HTTPS — either directly via TLS or via
-// the last X-Forwarded-Proto token ("https") from a peer within trustedProxies.
+// a trusted RFC 7239 Forwarded proto parameter or the last X-Forwarded-Proto token
+// ("https") from a peer within trustedProxies.
 func IsHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
 	if r == nil {
 		return false
@@ -166,7 +168,31 @@ func IsHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
 	if !IsTrustedRequest(r, trustedProxies) {
 		return false
 	}
+	if trusted := trustedForwardedSuffix(parseAllForwarded(r.Header.Values("Forwarded")), trustedProxies, -1); len(trusted) > 0 {
+		if _, _, proto := forwardedValues(trusted); proto != "" {
+			return strings.EqualFold(proto, https)
+		}
+	}
 	return strings.EqualFold(lastHeaderToken(r.Header.Values("X-Forwarded-Proto")), https)
+}
+
+func isValidForwardedHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	for i := range len(host) {
+		if host[i] <= 0x20 || host[i] == 0x7f {
+			return false
+		}
+	}
+	if strings.Contains(host, "://") || strings.ContainsAny(host, `/\?#@`) {
+		return false
+	}
+	u, err := url.Parse("https://" + host)
+	if err != nil || u.Host != host || u.Hostname() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return false
+	}
+	return true
 }
 
 // ClientIPFromXFF extracts the client IP from one or more X-Forwarded-For header values
@@ -215,6 +241,9 @@ func RealIPFromTrusted(
 	trusted := normalizePrefixes(trustedProxies)
 	headers := slices.Clone(headersToCheck)
 	return func(next http.Handler) http.Handler {
+		if next == nil {
+			next = http.NotFoundHandler()
+		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				if !IsTrustedRequest(r, trusted) {
@@ -239,31 +268,47 @@ func RealIPFromTrusted(
 }
 
 // ForwardedHeadersFromTrusted initializes r.URL.Scheme (from r.TLS) and r.URL.Host
-// (from r.Host) for downstream handlers, and applies X-Forwarded-Proto and X-Forwarded-For
-// overrides ONLY when proxyCount > 0 and the original immediate peer (PeerAddr(r)) is
-// within trustedProxies. If trustedProxies is empty or proxyCount <= 0, forwarding headers
-// are ignored.
+// (from r.Host) for downstream handlers, and applies RFC 7239 Forwarded and legacy
+// X-Forwarded-Proto / X-Forwarded-Host / X-Forwarded-For overrides ONLY when proxyCount > 0
+// and the original immediate peer (PeerAddr(r)) is within trustedProxies. If trustedProxies
+// is empty or proxyCount <= 0, forwarding headers are ignored.
+//
+// RFC 7239 Forwarded takes precedence over legacy X-Forwarded-* headers per parameter
+// (proto, host, for), and only elements appended by trusted proxies (bounded by proxyCount)
+// are consulted so client-injected leftmost hops cannot spoof client IP, host, or scheme.
+// r.Host is intentionally left unchanged so downstream host allowlists and redirects continue
+// matching the request Host header; the resolved forwarded host is placed in r.URL.Host.
 //
 // Set proxyCount to the maximum number of trusted proxies in front of the service (including the
-// immediate peer). For proxyCount >= 2, trailing X-Forwarded-For hops are skipped right-to-left
-// only while they remain within trustedProxies, preventing spoofing when fewer proxies are traversed.
+// immediate peer). For proxyCount >= 2, trailing hops are skipped right-to-left only while they
+// remain within trustedProxies, preventing spoofing when fewer proxies are traversed.
 // When r.RemoteAddr is updated, the original peer address is preserved in r.Context()
-// (via PeerAddrFromContext) so downstream trusted-proxy middlewares such as
-// redirect.ForceHTTPSFromTrusted compose safely in any order.
+// (via PeerAddrFromContext) so downstream middlewares (such as redirect.ForceHTTPSFromTrusted
+// and httplogger.Middleware) see both the resolved client address and the original TCP peer.
 func ForwardedHeadersFromTrusted(
 	trustedProxies []netip.Prefix,
 	proxyCount int,
 ) chain.Middleware {
 	trusted := normalizePrefixes(trustedProxies)
 	return func(next http.Handler) http.Handler {
+		if next == nil {
+			next = http.NotFoundHandler()
+		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				// Populate the URL object for later handlers.
-				r.URL.Scheme = "http"
-				r.URL.Host = r.Host
-				if r.TLS != nil {
-					r.URL.Scheme = https
+				// Clone request URL so we populate Scheme/Host without mutating caller state.
+				rCopy := *r
+				var u url.URL
+				if r.URL != nil {
+					u = *r.URL
 				}
+				u.Scheme = "http"
+				u.Host = r.Host
+				if r.TLS != nil {
+					u.Scheme = https
+				}
+				rCopy.URL = &u
+				r = &rCopy
 
 				// Skip if no trusted proxies are configured or peer is untrusted.
 				if proxyCount <= 0 || !IsTrustedRequest(r, trusted) {
@@ -271,8 +316,42 @@ func ForwardedHeadersFromTrusted(
 					return
 				}
 
-				if IsHTTPS(r, trusted) {
+				// Parse RFC 7239 Forwarded header, keeping only the trusted proxy suffix.
+				trustedFwd := trustedForwardedSuffix(
+					parseAllForwarded(r.Header.Values("Forwarded")),
+					trusted,
+					proxyCount,
+				)
+				fwdFor, fwdHost, fwdProto := forwardedValues(trustedFwd)
+
+				// Scheme priority: Forwarded proto > X-Forwarded-Proto > r.TLS > http.
+				proto := fwdProto
+				if proto == "" {
+					proto = lastHeaderToken(r.Header.Values("X-Forwarded-Proto"))
+				}
+				if strings.EqualFold(proto, https) {
 					r.URL.Scheme = https
+				} else if strings.EqualFold(proto, "http") {
+					r.URL.Scheme = "http"
+				}
+
+				// Host priority: Forwarded host > X-Forwarded-Host > r.Host.
+				host := fwdHost
+				if host == "" {
+					host = lastHeaderToken(r.Header.Values("X-Forwarded-Host"))
+				}
+				if isValidForwardedHost(host) {
+					r.URL.Host = host
+				}
+
+				// Client IP priority: Forwarded for > X-Forwarded-For (bounded by proxyCount).
+				if fwdFor != "" {
+					if addr, ok := netutil.ParseAddr(fwdFor); ok {
+						r = withOriginalPeerAddr(r)
+						r.RemoteAddr = addr.String()
+					}
+					next.ServeHTTP(w, r)
+					return
 				}
 
 				// Combine all X-Forwarded-For header values to prevent multi-header spoofing.

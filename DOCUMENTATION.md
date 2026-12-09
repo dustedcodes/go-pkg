@@ -145,7 +145,7 @@ trusted, err := env.Prefixes("TRUSTED_PROXIES", nil)
 **Be aware**
 
 - `String` and `TrimmedString` differ on purpose: `String` treats an explicit empty value as a real value; `TrimmedString` treats it as unset.
-- `Prefixes` masks host bits (`10.1.2.3/8` becomes `10.0.0.0/8`) and converts IPv4-mapped IPv6 prefixes to native IPv4, so the result is ready to feed straight into `proxy`, `firewall`, `redirect` or `httplogger`.
+- `Prefixes` masks host bits (`10.1.2.3/8` becomes `10.0.0.0/8`) and converts IPv4-mapped IPv6 prefixes to native IPv4, so the result is ready to feed straight into `proxy`, `firewall` or `redirect`.
 
 ---
 
@@ -705,10 +705,10 @@ handler := chain.Compose(
 
 **How it works**
 
-- You list which **immediate peers** are trusted proxies as `[]netip.Prefix`. Forwarding headers (`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Real-IP`, …) are only honoured if the TCP peer (`r.RemoteAddr`) is inside one of those prefixes. If the list is empty, the headers are never trusted.
-- `X-Forwarded-For` is read **right to left**, skipping hops that are themselves trusted proxies. The first untrusted address is the client. Walking from the left would let a client set `X-Forwarded-For: 1.2.3.4` and pick its own IP.
+- You list which **immediate peers** are trusted proxies as `[]netip.Prefix`. Forwarding headers (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, …) are only honoured if the TCP peer (`r.RemoteAddr`) is inside one of those prefixes. If the list is empty, the headers are never trusted.
+- `Forwarded` (RFC 7239) and `X-Forwarded-For` are read **right to left**, stepping left only through hops whose peer/client IP is itself in `trustedProxies` (bounded by `proxyCount`). Elements left of the first untrusted hop are ignored for client IP, host, and scheme alike. The `Forwarded` parser is strict: a header with malformed quoting is ignored entirely.
 - All values of a repeated header are combined before parsing.
-- When the middleware rewrites `r.RemoteAddr`, it stores the **original peer** in the request context (`PeerAddrFromContext`). Later trust checks (e.g. in `redirect`) still see the real proxy and don't trust the rewritten client IP by mistake. That's why `proxy` and `redirect` work in either order.
+- When the middleware rewrites `r.RemoteAddr`, it stores the **original peer** in the request context (`PeerAddrFromContext`). Later trust checks (e.g. in `redirect`) still see the real proxy and don't trust the rewritten client IP by mistake, and `httplogger` logs both the resolved `client.address` and the original `network.peer.address`.
 
 **API**
 
@@ -716,13 +716,14 @@ handler := chain.Compose(
 |---|---|
 | `ParseTrustedProxies(entries...) ([]netip.Prefix, error)` | `"10.0.0.0/8"`, `"::1"`, … → normalised prefixes |
 | `RealIPFromTrusted(trusted, headers...)` | Middleware: sets `r.RemoteAddr` from the first configured header that has a value |
-| `ForwardedHeadersFromTrusted(trusted, proxyCount)` | Middleware: fills `r.URL.Scheme`/`r.URL.Host` and applies `X-Forwarded-Proto`/`X-Forwarded-For` |
-| `IsHTTPS(r, trusted) bool` | TLS, or the **last** `X-Forwarded-Proto` token is `https` from a trusted peer |
+| `ForwardedHeadersFromTrusted(trusted, proxyCount)` | Middleware: populates `r.URL.Scheme`/`r.URL.Host` and rewrites `r.RemoteAddr` from trusted RFC 7239 `Forwarded` or `X-Forwarded-Proto`/`X-Forwarded-Host`/`X-Forwarded-For` (`r.Host` is left untouched) |
+| `IsHTTPS(r, trusted) bool` | TLS, or trusted `Forwarded` `proto=https` / last `X-Forwarded-Proto` token `https` |
 | `IsTrustedRequest(r, trusted) bool` | Original peer is trusted (`false` for nil `r` or an empty list) |
 | `IsTrustedPeer(remoteAddr, trusted) bool` | Same check for a raw address string (bare IP, `ip:port` or `[ipv6]:port`) |
 | `PeerAddr(r) netip.AddrPort` | The original TCP peer before any rewrite. Port `0` means `RemoteAddr` had none; `.Addr().IsValid()` is `false` for nil `r` or a non-IP `RemoteAddr` (e.g. a Unix socket) |
 | `PeerAddrFromContext(ctx) (netip.AddrPort, bool)` | The original peer stored by the middleware; `false` if no rewrite happened |
 | `ClientIPFromXFF(values, trusted) netip.Addr` | The right-to-left XFF algorithm on its own. Returns an invalid `netip.Addr` if there are no entries or the selected entry isn't an IP |
+| `ParseForwarded(header string) []ForwardedElement` | Strict RFC 7239 `Forwarded` header parser. Returned values are untrusted input |
 
 Sentinel: `ErrInvalidPrefix`, returned by `ParseTrustedProxies` for an empty or invalid entry. The error gives the entry's index but never its raw value.
 
@@ -869,7 +870,7 @@ slog.InfoContext(ctx, "order placed", "order.id", id)
 1. **Request ID:** It reads `X-Request-ID` and keeps it only if it's printable, whitespace-free ASCII of at most 128 characters; otherwise it generates a UUID. The ID is stored in the context (`RequestIDFromContext(ctx) (string, bool)`) and optionally echoed back (`WriteRequestIDHeader`).
 2. **Request logger:** It creates a logger from `BaseHandler` (or the default handler) with `request.id` attached, and stores it in the context, readable via `slogctx`.
 3. **Completed-request log:** When the handler returns, it logs `"HTTP request completed"` with `http.request.method`, `url.path`, `url.scheme`, `server.address`/`port`, `client.address`/`port`, `network.peer.*`, `network.protocol.*`, `user_agent.original`, `http.request.body.size`, `http.response.status_code`, `http.response.body.size` and `http.server.request.duration`. The level is `ERROR` for 5xx, `WARN` for 4xx and `INFO` otherwise.
-4. **Client address:** Taken from RFC 7239 `Forwarded` / `X-Forwarded-*` headers only when the peer is in `TrustedProxies`, reading right to left. The `Forwarded` parser is strict: a header with malformed quoting is ignored entirely.
+4. **Client address, host, and scheme:** Logged strictly from the already-resolved request (`r.RemoteAddr`, `r.URL.Host`/`r.Host`, `r.URL.Scheme`/`r.TLS`) alongside the original immediate peer (`proxy.PeerAddr(r)`). `httplogger` never parses `Forwarded` or `X-Forwarded-*` headers directly — mount `http/middleware/proxy` (`ForwardedHeadersFromTrusted` or `RealIPFromTrusted`) earlier in the chain when running behind reverse proxies so proxy trust is configured in one place.
 5. The response recorder implements `Unwrap()`, so `http.ResponseController` (flush, hijack, deadlines) still works.
 
 **Options** (zero value = safe production defaults; `DefaultOptions()` returns the same)
@@ -883,19 +884,19 @@ slog.InfoContext(ctx, "order placed", "order.id", id)
 | `IncludeQuery` | `false` | Log `url.query` |
 | `IncludeHeaders` | none | Allowlist of headers to log as `http.request.header.<name>` |
 | `ExcludeHeaders` | none | Extra headers that must never be logged |
-| `TrustedProxies` | none | Peers whose forwarding headers are trusted |
-| `TrustAllProxies` | `false` | Trust forwarding headers from anyone |
 | `WriteRequestIDHeader` | `false` | Echo `X-Request-ID` in the response |
 
 ```go
 import (
+	"net/http"
+
+	"github.com/dustedcodes/go-pkg/logging/handler/logfmt"
 	"github.com/dustedcodes/go-pkg/logging/middleware/httplogger"
 	"github.com/dustedcodes/go-pkg/logging/slogctx"
 )
 
 opts := httplogger.DefaultOptions()
 opts.BaseHandler = logfmt.NewHandler(logfmt.Options{ServiceName: "orders-api"})
-opts.TrustedProxies = trusted
 opts.IncludeHeaders = []string{"X-Tenant-ID"}
 opts.WriteRequestIDHeader = true
 opts.Skip = func(r *http.Request) bool { return r.URL.Path == "/ping" }
@@ -908,14 +909,12 @@ handler := httplogger.Middleware(opts)(http.HandlerFunc(func(w http.ResponseWrit
 }))
 ```
 
-`ParseForwarded(header string) []ForwardedElement` is also exported if you need to parse RFC 7239 `Forwarded` headers yourself. Its values are untrusted input.
-
 **Be aware**
 
 - `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key` and `X-Auth-Token` are **never** logged, even if you list them in `IncludeHeaders`.
 - Query strings often contain tokens and e-mail addresses. Only enable `IncludeQuery` if you know they're clean.
 - **Leave `AddTrace` off when using `logfmt.Handler`.** That handler already reads the *current* span from each log call's context. `AddTrace` would freeze the request's first span ID onto every log line and break correlation with child spans.
-- `TrustAllProxies` is only safe if the service can't be reached except through your proxies.
+- **Place `http/middleware/proxy` before `httplogger`** in your middleware chain so `client.address`, `url.scheme`, and `server.address` reflect the resolved client values while `network.peer.address` still logs the proxy's TCP peer IP.
 
 ---
 
@@ -1359,7 +1358,6 @@ func run() error {
 
 	logOpts := httplogger.DefaultOptions()
 	logOpts.BaseHandler = logHandler
-	logOpts.TrustedProxies = trusted
 	logOpts.WriteRequestIDHeader = true
 
 	mux := http.NewServeMux()

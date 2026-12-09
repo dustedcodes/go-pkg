@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strings"
@@ -21,26 +22,21 @@ import (
 )
 
 func TestRequestAttributes(t *testing.T) {
-	loopbackTrusted := []netip.Prefix{
-		netip.MustParsePrefix("127.0.0.1/32"),
-		netip.MustParsePrefix("10.0.0.0/8"),
-	}
-
 	tests := []struct {
-		name            string
-		headers         map[string]string
-		remoteAddr      string
-		tls             bool
-		includeHeaders  []string
-		excludeHeaders  []string
-		trustedProxies  []netip.Prefix
-		trustAllProxies bool
-		want            map[string]any
-		forbidKeys      []string
+		name           string
+		headers        map[string]string
+		remoteAddr     string
+		urlScheme      string
+		urlHost        string
+		tls            bool
+		includeHeaders []string
+		excludeHeaders []string
+		want           map[string]any
+		forbidKeys     []string
 	}{
 		{
-			name:       "Basic Request (Fail-Closed Defaults)",
-			headers:    map[string]string{"User-Agent": "Go-Test", "X-Custom": "ignored"},
+			name:       "Basic Request (Fail-Closed Defaults Ignore Raw Forwarding Headers)",
+			headers:    map[string]string{"User-Agent": "Go-Test", "X-Custom": "ignored", "X-Forwarded-For": "1.2.3.4", "X-Forwarded-Host": "evil.com", "X-Forwarded-Proto": "https", "Forwarded": "for=1.2.3.4;host=evil.com;proto=https"},
 			remoteAddr: "127.0.0.1:12345",
 			want: map[string]any{
 				"network.protocol.name":    "http",
@@ -51,6 +47,7 @@ func TestRequestAttributes(t *testing.T) {
 				"user_agent.original":      "Go-Test",
 				"client.address":           "127.0.0.1",
 				"client.port":              int64(12345),
+				"server.address":           "example.com",
 				"server.port":              int64(80),
 			},
 			forbidKeys: []string{"http.request.header.x-custom", "http.request.header.user-agent"},
@@ -68,46 +65,26 @@ func TestRequestAttributes(t *testing.T) {
 			},
 		},
 		{
-			name: "X-Forwarded Headers Walk Right-To-Left And Ignore Spoofed X-Real-IP / Leading Host",
-			headers: map[string]string{
-				"X-Real-IP":         "6.6.6.6",
-				"X-Forwarded-For":   "1.2.3.4, 203.0.113.55, 10.0.0.2",
-				"X-Forwarded-Host":  "evil.com, example.com:8080",
-				"X-Forwarded-Proto": "http, https",
-			},
-			remoteAddr:     "127.0.0.1:12345",
-			trustedProxies: loopbackTrusted,
+			name:       "Resolved URL Scheme, Host, And Rewritten RemoteAddr",
+			remoteAddr: "203.0.113.55",
+			urlScheme:  "HTTPS",
+			urlHost:    "api.example.com:8443",
 			want: map[string]any{
 				"client.address": "203.0.113.55",
-				"server.address": "example.com",
-				"server.port":    int64(8080),
-				"url.scheme":     "https",
-			},
-		},
-		{
-			name: "Forwarded Header (RFC 7239) Walks Right-To-Left",
-			headers: map[string]string{
-				"Forwarded": "for=192.0.2.60;proto=http;by=203.0.113.43, for=198.51.100.17, for=10.0.0.9",
-			},
-			remoteAddr:     "127.0.0.1:12345",
-			trustedProxies: loopbackTrusted,
-			want: map[string]any{
-				"client.address": "198.51.100.17",
-				"url.scheme":     "http",
-				"server.port":    int64(80),
-			},
-		},
-		{
-			name: "Forwarded Header with Host and Port",
-			headers: map[string]string{
-				"Forwarded": "host=api.example.com:8443;proto=https",
-			},
-			remoteAddr:      "127.0.0.1:12345",
-			trustAllProxies: true,
-			want: map[string]any{
 				"server.address": "api.example.com",
 				"server.port":    int64(8443),
 				"url.scheme":     "https",
+			},
+			forbidKeys: []string{"client.port"},
+		},
+		{
+			name:       "IPv4-Mapped IPv6 RemoteAddr Is Unmapped Consistently",
+			remoteAddr: "[::ffff:203.0.113.5]:54321",
+			want: map[string]any{
+				"client.address":       "203.0.113.5",
+				"client.port":          int64(54321),
+				"network.peer.address": "203.0.113.5",
+				"network.peer.port":    int64(54321),
 			},
 		},
 		{
@@ -142,15 +119,16 @@ func TestRequestAttributes(t *testing.T) {
 				req.Header.Set(k, v)
 			}
 			req.RemoteAddr = tt.remoteAddr
+			if tt.urlScheme != "" || tt.urlHost != "" {
+				req.URL = &url.URL{Scheme: tt.urlScheme, Host: tt.urlHost, Path: "/"}
+			}
 			if tt.tls {
 				req.TLS = &tls.ConnectionState{}
 			}
 
 			attrs := requestAttributesWithOptions(req, attrOptions{
-				includeMap:      buildHeaderSet(tt.includeHeaders),
-				excludeMap:      buildExcludeMap(tt.excludeHeaders),
-				trustedProxies:  tt.trustedProxies,
-				trustAllProxies: tt.trustAllProxies,
+				includeMap: buildHeaderSet(tt.includeHeaders),
+				excludeMap: buildExcludeMap(tt.excludeHeaders),
 			})
 			attrMap := make(map[string]any, len(attrs))
 			for _, kv := range attrs {
@@ -423,6 +401,8 @@ func TestSplitHostPort(t *testing.T) {
 		{"example.com", "example.com", -1},
 		{"127.0.0.1:8080", "127.0.0.1", 8080},
 		{"[::1]:80", "::1", 80},
+		{"[::1]", "::1", -1},
+		{"[::1]garbage", "", -1},
 		{"2001:db8::1", "2001:db8::1", -1},
 		{"::1", "::1", -1},
 		{":80", "", 80},
@@ -486,10 +466,10 @@ func httpStatusStr(v int) string {
 	return strings.TrimSpace(slog.IntValue(v).String())
 }
 
-func TestRequestScopedTrustedProxiesFailClosedAndProxyComposition(t *testing.T) {
+func TestRequestScopedProxyComposition(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 
-	t.Run("Empty TrustedProxies fails closed", func(t *testing.T) {
+	t.Run("Standalone httplogger ignores raw forwarding headers", func(t *testing.T) {
 		var buf bytes.Buffer
 		mw := Middleware(Options{
 			BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
@@ -525,11 +505,10 @@ func TestRequestScopedTrustedProxiesFailClosedAndProxyComposition(t *testing.T) 
 		}
 	})
 
-	t.Run("Trusted proxy forwarding headers resist leftmost spoofing and compose after proxy middleware", func(t *testing.T) {
+	t.Run("Composes after proxy.ForwardedHeadersFromTrusted with X-Forwarded-* headers", func(t *testing.T) {
 		var buf bytes.Buffer
 		logMW := Middleware(Options{
-			BaseHandler:    logfmt.NewHandler(logfmt.Options{Writer: &buf}),
-			TrustedProxies: trusted,
+			BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
 		})
 		handler := proxy.ForwardedHeadersFromTrusted(trusted, 1)(logMW(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
@@ -549,6 +528,7 @@ func TestRequestScopedTrustedProxiesFailClosedAndProxyComposition(t *testing.T) 
 			"server.address=dusted.codes",
 			"url.scheme=https",
 			"network.peer.address=10.0.1.5",
+			"network.peer.port=443",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output %q missing %q", out, want)
@@ -556,6 +536,85 @@ func TestRequestScopedTrustedProxiesFailClosedAndProxyComposition(t *testing.T) 
 		}
 		if strings.Contains(out, "1.2.3.4") {
 			t.Errorf("spoofed leftmost IP leaked into logs: %q", out)
+		}
+	})
+
+	t.Run("Composes after proxy.ForwardedHeadersFromTrusted with RFC 7239 Forwarded and blocks spoofed hop", func(t *testing.T) {
+		var buf bytes.Buffer
+		logMW := Middleware(Options{
+			BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
+		})
+		handler := proxy.ForwardedHeadersFromTrusted(trusted, 2)(logMW(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})))
+
+		req := httptest.NewRequest(http.MethodGet, "http://internal:3000/blog", nil)
+		req.RemoteAddr = "10.0.1.5:443"
+		req.Header.Set("Forwarded", "for=1.2.3.4;host=evil.com:8443;proto=https, for=198.51.100.17, for=10.0.0.9")
+
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+		out := buf.String()
+
+		for _, want := range []string{
+			"client.address=198.51.100.17",
+			"server.address=internal",
+			"server.port=3000",
+			"url.scheme=http",
+			"network.peer.address=10.0.1.5",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output %q missing %q", out, want)
+			}
+		}
+		for _, forbid := range []string{"1.2.3.4", "evil.com", "8443"} {
+			if strings.Contains(out, forbid) {
+				t.Errorf("spoofed Forwarded data %q leaked into logs: %q", forbid, out)
+			}
+		}
+	})
+
+	t.Run("Composes after proxy.RealIPFromTrusted using custom header consistently", func(t *testing.T) {
+		var buf bytes.Buffer
+		logMW := Middleware(Options{
+			BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
+		})
+		handler := proxy.RealIPFromTrusted(trusted, "CF-Connecting-IP")(logMW(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})))
+
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+		req.RemoteAddr = "10.0.1.5:443"
+		req.Header.Set("CF-Connecting-IP", "203.0.113.77")
+		req.Header.Set("X-Forwarded-For", "6.6.6.6")
+
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+		out := buf.String()
+
+		for _, want := range []string{
+			"client.address=203.0.113.77",
+			"network.peer.address=10.0.1.5",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output %q missing %q", out, want)
+			}
+		}
+		if strings.Contains(out, "6.6.6.6") {
+			t.Errorf("unrelated X-Forwarded-For leaked into logs: %q", out)
+		}
+	})
+
+	t.Run("Nil next handler falls back to 404 without panicking", func(t *testing.T) {
+		var buf bytes.Buffer
+		mw := Middleware(Options{
+			BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
+		})
+		rec := httptest.NewRecorder()
+		mw(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/missing", nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("status = %d, want 404", rec.Code)
+		}
+		if !strings.Contains(buf.String(), "http.response.status_code=404") {
+			t.Errorf("expected 404 completion log, got %q", buf.String())
 		}
 	})
 }

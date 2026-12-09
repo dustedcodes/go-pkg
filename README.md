@@ -44,7 +44,7 @@ Utilities and middleware built on top of `net/http`:
 - `http/middleware/headers` — Security headers middleware (`Security`, `DefaultSecurityOptions`, `SecurityWithOptions`, and header/HSTS `time.Duration` constants, including CSP, CSP-Report-Only, Permissions-Policy, COOP, and CORP).
 - `http/middleware/healthz` — Liveness & readiness probe middleware (`LivenessProbe`, `Probe`) with `Cache-Control: no-store`.
 - `http/middleware/chain` — Middleware chain composition (`Compose`, `Middleware` type alias).
-- `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`RealIPFromTrusted`, `ForwardedHeadersFromTrusted`, `ParseTrustedProxies`, `PeerAddr`, `IsTrustedPeer`, `IsTrustedRequest`, `IsHTTPS`, `ClientIPFromXFF`).
+- `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`RealIPFromTrusted`, `ForwardedHeadersFromTrusted` with RFC 7239 `Forwarded` & `X-Forwarded-*` support, `ParseTrustedProxies`, `ParseForwarded`, `PeerAddr`, `IsTrustedPeer`, `IsTrustedRequest`, `IsHTTPS`, `ClientIPFromXFF`).
 - `http/middleware/recoverer` — Panic recovery middleware (`HandlePanics` with direct `PanicHandler` and captured stack trace; properly re-panics `http.ErrAbortHandler`).
 - `http/middleware/redirect` — Safe case-insensitive HTTPS enforcement (`ForceHTTPSFromTrusted`), validated canonical host redirects (`HostsFromTrusted`), and relative `TrailingSlash` normalization.
 - `http/route` — Lightweight path routing helper (`ShiftPath`).
@@ -93,7 +93,7 @@ It handles:
 - Completed request logging enabled by default (`DisableRequestLogging: true` to disable) with `http.response.status_code`, `http.response.body.size`, and `http.server.request.duration`, plus optional `Skip` filter and `WriteRequestIDHeader`
 - Context-aware log levels based on response status (`5xx` -> `ERROR`, `4xx` -> `WARN`, others -> `INFO`)
 - Optional explicit trace attribute attachment (`AddTrace`) or automatic trace extraction via `logfmt.Handler`
-- Strict RFC 7239 `Forwarded` header parsing and right-to-left `X-Forwarded-For` walking against `TrustedProxies` (fails closed when `TrustedProxies` is empty unless `TrustAllProxies: true`)
+- Logs already-resolved client address (`r.RemoteAddr`), scheme (`r.URL.Scheme` / `r.TLS`), host (`r.URL.Host` / `r.Host`), and original TCP peer (`proxy.PeerAddr`); compose after `http/middleware/proxy` when behind reverse proxies
 - Safe opt-in logging defaults: query strings (`IncludeQuery: true`) and arbitrary request headers (`IncludeHeaders`) are omitted by default, and sensitive headers (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`) are always excluded
 
 ```go
@@ -108,7 +108,6 @@ func main() {
 	opts := httplogger.DefaultOptions()
 	// opts.IncludeQuery = true                      // Optional: opt in to logging URL query strings
 	// opts.IncludeHeaders = []string{"X-Tenant-ID"} // Optional: opt in to specific headers
-	// opts.TrustedProxies = trustedCIDRs            // Optional: trust forwarding headers from proxy CIDRs
 
 	mw := httplogger.Middleware(opts)
 
@@ -194,7 +193,7 @@ go test -fuzz=FuzzDecryptGCM -fuzztime=10s ./security/aescrypt
 go test -fuzz=FuzzValidate -fuzztime=10s ./security/token
 go test -fuzz=FuzzDecode -fuzztime=10s ./encoding/base62
 go test -fuzz=FuzzProxyParsers -fuzztime=10s ./http/middleware/proxy
-go test -fuzz=FuzzParseForwarded -fuzztime=10s ./logging/middleware/httplogger
+go test -fuzz=FuzzParseForwarded -fuzztime=10s ./http/middleware/proxy
 go test -fuzz=FuzzParseLevel -fuzztime=10s ./logging/handler/logfmt
 go test -fuzz=FuzzParseEnv -fuzztime=10s ./config/dotenv
 ```
