@@ -72,6 +72,10 @@ func safeFullURL(
 // (case-insensitive), honoring X-Forwarded-Proto ONLY when the immediate peer is within
 // trustedProxies.
 //
+// A host listed without a port ("example.com") matches requests on any port
+// ("example.com:8080") and redirects to the listed host on the default HTTPS port.
+// A host listed with a port ("example.com:8443") only matches requests on that exact port.
+//
 // ErrNoAllowedHosts is returned if no non-empty host remains after trimming, and
 // ErrInvalidHost is returned if any host contains a scheme, path, whitespace, or invalid
 // character. To disable the redirect (e.g. in local development), leave the middleware
@@ -86,7 +90,7 @@ func ForceHTTPSFromTrusted(
 	trusted := netutil.NormalizePrefixes(trustedProxies)
 	allowHosts := make(map[string]string, len(hosts))
 	for _, h := range hosts {
-		if normalized := strings.ToLower(strings.TrimSpace(h)); normalized != "" {
+		if normalized := netutil.NormalizeHost(h); normalized != "" {
 			if !netutil.IsValidHost(normalized) {
 				return nil, ErrInvalidHost
 			}
@@ -102,8 +106,7 @@ func ForceHTTPSFromTrusted(
 		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				reqHost := strings.ToLower(strings.TrimSpace(r.Host))
-				if canonical, ok := allowHosts[reqHost]; ok && !proxy.IsHTTPS(r, trusted) {
+				if canonical, ok := netutil.LookupHost(allowHosts, r.Host); ok && !proxy.IsHTTPS(r, trusted) {
 					target := safeFullURL(r, canonical, httpsProto, trusted)
 					//nolint:gosec // canonical comes from the allowlisted hosts map.
 					http.Redirect(w, r, target, redirectStatus(r.Method))
@@ -151,6 +154,10 @@ func TrailingSlash(next http.Handler) http.Handler {
 // destination hosts (case-insensitive, e.g. "www.example.com" -> "example.com"), honoring
 // X-Forwarded-Proto ONLY when the immediate peer is within trustedProxies.
 //
+// A source host without a port ("www.example.com") matches requests on any port, while a
+// source host with a port ("www.example.com:8080") only matches that exact port. Requests
+// are redirected to the destination host exactly as configured.
+//
 // Returns ErrNoAllowedHosts if hosts is empty, ErrInvalidHost if any source or destination
 // host is invalid (empty, contains a scheme, path, or whitespace), or ErrCycle if hosts
 // contains a self-redirect or multi-hop redirect cycle. To disable the redirect, leave the
@@ -168,8 +175,8 @@ func HostsFromTrusted(
 	trusted := netutil.NormalizePrefixes(trustedProxies)
 	normalized := make(map[string]string, len(hosts))
 	for src, dst := range hosts {
-		k := strings.ToLower(strings.TrimSpace(src))
-		v := strings.ToLower(strings.TrimSpace(dst))
+		k := netutil.NormalizeHost(src)
+		v := netutil.NormalizeHost(dst)
 		if !netutil.IsValidHost(k) || !netutil.IsValidHost(v) {
 			return nil, ErrInvalidHost
 		}
@@ -185,7 +192,9 @@ func HostsFromTrusted(
 		visited := map[string]struct{}{start: {}}
 		curr := normalized[start]
 		for {
-			nextHost, ok := normalized[curr]
+			// Resolve hops exactly like the request path does so that a port-less source
+			// (e.g. "example.com") matching a ported destination ("example.com:8080") is caught.
+			nextHost, ok := netutil.LookupHost(normalized, curr)
 			if !ok {
 				break
 			}
@@ -202,8 +211,7 @@ func HostsFromTrusted(
 		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				reqHost := strings.ToLower(strings.TrimSpace(r.Host))
-				if dest, ok := normalized[reqHost]; ok {
+				if dest, ok := netutil.LookupHost(normalized, r.Host); ok {
 					target := safeFullURL(r, dest, "", trusted)
 					//nolint:gosec // dest comes from the validated caller-configured host redirect map.
 					http.Redirect(w, r, target, redirectStatus(r.Method))

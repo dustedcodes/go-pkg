@@ -150,3 +150,32 @@ func TestNilNextFallsBackToNotFound(t *testing.T) {
 		t.Errorf("AllowHosts(nil) status = %d, want 404", rec3.Code)
 	}
 }
+
+func TestAllowHosts_PortMatching(t *testing.T) {
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mw := AllowHosts([]string{"localhost", "admin.example.com:8443", "[::1]"}, nil)(okHandler)
+	for _, tc := range []struct {
+		host     string
+		wantCode int
+	}{
+		{"localhost", http.StatusOK},
+		{"localhost:8080", http.StatusOK},
+		{"LOCALHOST:3000", http.StatusOK},
+		{"admin.example.com:8443", http.StatusOK},
+		{"admin.example.com", http.StatusMisdirectedRequest},
+		{"admin.example.com:443", http.StatusMisdirectedRequest},
+		{"[::1]:8080", http.StatusOK},
+		{"localhost.evil.com:8080", http.StatusMisdirectedRequest},
+		{"evil.com:8080", http.StatusMisdirectedRequest},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Host = tc.host
+		mw.ServeHTTP(rec, req)
+		if rec.Code != tc.wantCode {
+			t.Errorf("Host=%q status = %d, want %d", tc.host, rec.Code, tc.wantCode)
+		}
+	}
+}

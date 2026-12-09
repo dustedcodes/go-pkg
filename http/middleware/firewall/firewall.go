@@ -5,7 +5,6 @@ package firewall
 import (
 	"net/http"
 	"net/netip"
-	"strings"
 
 	"github.com/dustedcodes/go-pkg/http/middleware/chain"
 
@@ -76,7 +75,9 @@ func AllowPrefixes(
 }
 
 // AllowHosts allows requests only when the Host header matches one of allowedHosts
-// (case-insensitive). It fails closed when allowedHosts contains no non-empty entries.
+// (case-insensitive). An entry without a port ("example.com") matches requests on any
+// port ("example.com:8080"), while an entry with a port ("example.com:8443") only matches
+// that exact port. It fails closed when allowedHosts contains no non-empty entries.
 // If onDeny is nil, HTTP 421 Misdirected Request is returned.
 func AllowHosts(
 	allowedHosts []string,
@@ -84,7 +85,7 @@ func AllowHosts(
 ) chain.Middleware {
 	allowed := make(map[string]struct{}, len(allowedHosts))
 	for _, host := range allowedHosts {
-		if normalized := strings.ToLower(strings.TrimSpace(host)); normalized != "" {
+		if normalized := netutil.NormalizeHost(host); normalized != "" {
 			allowed[normalized] = struct{}{}
 		}
 	}
@@ -106,8 +107,7 @@ func AllowHosts(
 					deny.ServeHTTP(w, r)
 					return
 				}
-				reqHost := strings.ToLower(strings.TrimSpace(r.Host))
-				if _, ok := allowed[reqHost]; ok {
+				if _, ok := netutil.LookupHost(allowed, r.Host); ok {
 					next.ServeHTTP(w, r)
 					return
 				}

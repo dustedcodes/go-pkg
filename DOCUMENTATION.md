@@ -612,7 +612,7 @@ am, err := assets.New("./public", assets.Options{DevMode: true, Logger: slog.Def
 |---|---|
 | `LimitRequestSize(maxSize int64)` | Wraps `r.Body` in `http.MaxBytesReader`. Negative values become `0`. |
 | `AllowPrefixes(allowed []netip.Prefix, onDeny http.Handler)` | Allows requests only if `r.RemoteAddr` is in a prefix; otherwise `onDeny`, or `403` if `onDeny` is nil |
-| `AllowHosts(allowedHosts []string, onDeny http.Handler)` | Allows requests only if `Host` matches (case-insensitive); otherwise `onDeny`, or `421 Misdirected Request` if nil |
+| `AllowHosts(allowedHosts []string, onDeny http.Handler)` | Allows requests only if `Host` matches (case-insensitive; see port matching below); otherwise `onDeny`, or `421 Misdirected Request` if nil |
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/middleware/firewall"
@@ -630,6 +630,7 @@ root := firewall.AllowHosts([]string{"example.com", "www.example.com"}, nil)(mux
 **Be aware**
 
 - **Both allowlists fail closed.** An empty or all-blank list blocks every request. This is deliberate: a misconfigured env var shouldn't open your admin panel to the internet.
+- **Port matching (`AllowHosts` and the `redirect` host lists):** an entry without a port (`example.com`) matches that host on any port (`example.com:8080`), while an entry with a port (`example.com:8443`) only matches that exact port. Use port-less entries unless you deliberately serve different hosts on different ports.
 - `AllowPrefixes` checks `r.RemoteAddr`. Behind a load balancer this is the proxy's IP **unless** you run `proxy.RealIPFromTrusted` or `proxy.ForwardedHeadersFromTrusted` earlier in the chain.
 - `LimitRequestSize` only fails when the handler reads past the limit. Handlers must actually check the read error (e.g. from `json.Decoder` or `r.ParseForm`).
 
@@ -818,6 +819,7 @@ handler := chain.Compose(forceHTTPS, canonical, redirect.TrailingSlash)(mux)
 
 - There is no on/off flag. To disable the redirects in development, don't construct them; `chain.Compose` skips the resulting `nil` middleware.
 - `ForceHTTPSFromTrusted` only redirects hosts you listed. Requests for other hosts pass through unchanged, so pair it with `firewall.AllowHosts` if you want to reject them.
+- Hosts are matched like `firewall.AllowHosts`: a host listed without a port matches any port, a host listed with a port matches only that port. `ForceHTTPSFromTrusted` redirects to the listed host, so `http://example.com:8080/` with `example.com` listed goes to `https://example.com/` on the default HTTPS port. `HostsFromTrusted` cycle detection uses the same matching, so `{"example.com": "example.com:8080"}` is rejected with `ErrCycle`.
 - Without a correct trusted-proxy list, a service behind a TLS-terminating proxy will see every request as HTTP and **redirect forever**.
 
 ---

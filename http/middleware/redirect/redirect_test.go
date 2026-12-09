@@ -293,3 +293,54 @@ func TestNilNextFallsBackToNotFound(t *testing.T) {
 		t.Errorf("HostsFromTrusted(nil) status = %d, want 404", rec3.Code)
 	}
 }
+
+func TestRedirect_PortMatching(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	httpsMW, err := ForceHTTPSFromTrusted(nil, "example.com", "staging.example.com:8080")
+	if err != nil {
+		t.Fatalf("ForceHTTPSFromTrusted: %v", err)
+	}
+	for _, tc := range []struct {
+		url, wantLocation string
+	}{
+		{"http://example.com:8080/a?b=1", "https://example.com/a?b=1"},
+		{"http://example.com/a", "https://example.com/a"},
+		{"http://staging.example.com:8080/a", "https://staging.example.com:8080/a"},
+		{"http://staging.example.com/a", ""},
+		{"http://staging.example.com:9090/a", ""},
+		{"http://example.com.evil.com:8080/a", ""},
+	} {
+		rec := httptest.NewRecorder()
+		httpsMW(next).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.url, nil))
+		if got := rec.Header().Get("Location"); got != tc.wantLocation {
+			t.Errorf("ForceHTTPS %s Location = %q, want %q", tc.url, got, tc.wantLocation)
+		}
+	}
+
+	hostsMW, err := HostsFromTrusted(nil, map[string]string{"www.example.com": "example.com"})
+	if err != nil {
+		t.Fatalf("HostsFromTrusted: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	hostsMW(next).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://www.example.com:8443/p", nil))
+	if got := rec.Header().Get("Location"); got != "https://example.com/p" {
+		t.Errorf("HostsFromTrusted Location = %q, want https://example.com/p", got)
+	}
+
+	// A port-less source matching a ported destination would redirect forever.
+	for _, cyclic := range []map[string]string{
+		{"example.com": "example.com:8080"},
+		{"a.example.com": "b.example.com:8080", "b.example.com": "a.example.com:9090"},
+	} {
+		if _, err := HostsFromTrusted(nil, cyclic); !errors.Is(err, ErrCycle) {
+			t.Errorf("HostsFromTrusted(%v) err = %v, want ErrCycle", cyclic, err)
+		}
+	}
+	// A ported source redirecting to its port-less host is not a cycle.
+	if _, err := HostsFromTrusted(nil, map[string]string{"example.com:8080": "example.com"}); err != nil {
+		t.Errorf("ported source to bare host err = %v, want nil", err)
+	}
+}
