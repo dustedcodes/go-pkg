@@ -937,19 +937,23 @@ if needsUpgrade {
 | `Bytes(n)` | `n` random bytes (error if `n < 0`) |
 | `Hex(n)` | `n` random bytes as lowercase hex (`2n` characters) |
 | `Base64URL(n)` | `n` random bytes as unpadded URL-safe base64 |
-| `Int(max)` | Uniform integer in `[0, max)` (error if `max <= 0`), with no modulo bias |
+| `IntN(n)` | Uniform integer in `[0, n)` (error if `n <= 0`), with no modulo bias |
 
-Sentinels: `ErrInvalidLength`, `ErrInvalidMax`, `ErrRandom` (the OS random source failed).
+Sentinels: `ErrInvalidLength` (negative `n` for `Bytes`/`Hex`/`Base64URL`) and `ErrInvalidBound` (`n <= 0` for `IntN`). These are the only errors: the functions never fail for valid arguments.
 
 ```go
 import "github.com/dustedcodes/go-pkg/security/rng"
 
 sessionID, err := rng.Base64URL(32) // 256 bits, safe in URLs and cookies
 csrf, err := rng.Hex(16)
-idx, err := rng.Int(len(choices))
+idx, err := rng.IntN(len(choices))
 ```
 
-**Be aware:** The length argument is in **bytes of entropy**, not output characters. Use at least 16 bytes (128 bits) for anything security-sensitive.
+**Be aware:**
+
+- Since Go 1.24, `crypto/rand` never returns an error. If the operating system's random source fails, the program **crashes irrecoverably** rather than continuing with weak randomness, so there is no random-source error to handle.
+- If you just need an opaque secure token and don't care about its length or alphabet, the standard library's `crypto/rand.Text()` (26 base32 characters, 128 bits) is enough.
+- The length argument is in **bytes of entropy**, not output characters. Use at least 16 bytes (128 bits) for anything security-sensitive.
 
 ---
 
