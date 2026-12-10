@@ -107,7 +107,7 @@ func AllowHosts(
 					deny.ServeHTTP(w, r)
 					return
 				}
-				if _, ok := netutil.LookupHost(allowed, r.Host); ok {
+				if _, ok := netutil.MatchHost(allowed, r.Host); ok {
 					next.ServeHTTP(w, r)
 					return
 				}

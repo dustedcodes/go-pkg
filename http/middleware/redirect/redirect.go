@@ -106,7 +106,7 @@ func ForceHTTPSFromTrusted(
 		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				if canonical, ok := netutil.LookupHost(allowHosts, r.Host); ok && !proxy.IsHTTPS(r, trusted) {
+				if canonical, ok := netutil.MatchHost(allowHosts, r.Host); ok && !proxy.IsHTTPS(r, trusted) {
 					target := safeFullURL(r, canonical, httpsProto, trusted)
 					//nolint:gosec // canonical comes from the allowlisted hosts map.
 					http.Redirect(w, r, target, redirectStatus(r.Method))
@@ -194,7 +194,7 @@ func HostsFromTrusted(
 		for {
 			// Resolve hops exactly like the request path does so that a port-less source
 			// (e.g. "example.com") matching a ported destination ("example.com:8080") is caught.
-			nextHost, ok := netutil.LookupHost(normalized, curr)
+			nextHost, ok := netutil.MatchHost(normalized, curr)
 			if !ok {
 				break
 			}
@@ -211,7 +211,7 @@ func HostsFromTrusted(
 		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				if dest, ok := netutil.LookupHost(normalized, r.Host); ok {
+				if dest, ok := netutil.MatchHost(normalized, r.Host); ok {
 					target := safeFullURL(r, dest, "", trusted)
 					//nolint:gosec // dest comes from the validated caller-configured host redirect map.
 					http.Redirect(w, r, target, redirectStatus(r.Method))

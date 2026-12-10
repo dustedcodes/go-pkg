@@ -652,7 +652,7 @@ rec := recoverer.HandlePanics(func(w http.ResponseWriter, r *http.Request, v any
 - The status code is `301`/`308`: `GET` and `HEAD` get a permanent redirect, and other methods get `308` so the method and body are kept.
 - HTTPS detection goes through `proxy.IsHTTPS`, so `X-Forwarded-Proto` only counts when it comes from a trusted proxy.
 - `TrailingSlash` issues a **relative** redirect and collapses leading `//`, so `//evil.com/` can't become a protocol-relative open redirect.
-- Configuration is checked at startup. You get `ErrNoAllowedHosts` (no hosts), `ErrInvalidHost` (host contains a scheme, path, whitespace, …) or `ErrCycle` (`a → b → a` or `a → a`). The host map is cloned.
+- Configuration is checked at startup. You get `ErrNoAllowedHosts` (no hosts), `ErrInvalidHost` (host contains a scheme, path, whitespace, an empty port such as `example.com:`, …) or `ErrCycle` (`a → b → a` or `a → a`). The host map is cloned.
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/middleware/redirect"
