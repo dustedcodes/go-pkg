@@ -6,6 +6,7 @@ package logfmt
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -47,6 +48,14 @@ type builtinSkipState struct {
 	msg   bool
 }
 
+var (
+	// ErrUninitialized is returned by (*Handler).Handle when a nil or zero-value Handler
+	// is used without calling NewHandler.
+	ErrUninitialized = errors.New("logfmt: handler is not initialized")
+	// ErrWrite is returned by (*Handler).Handle when formatting or writing a record fails.
+	ErrWrite = errors.New("logfmt: failed writing record")
+)
+
 // Options configures a logfmt Handler.
 type Options struct {
 	// Writer is the destination for log records. Defaults to os.Stdout.
@@ -65,6 +74,9 @@ type Options struct {
 	DisableTrace bool
 	// Color enables compact, ANSI-colorized logfmt output intended for local development.
 	// Leave false (the default) in Kubernetes/production so log collectors parse clean logfmt.
+	// In Color mode attributes are formatted while a handler-wide lock is held,
+	// so ReplaceAttr and LogValue methods must not log through the same handler
+	// (that would deadlock).
 	Color bool
 	// ReplaceAttr rewrites each non-group attribute before it is logged.
 	ReplaceAttr func(groups []string, a slog.Attr) slog.Attr
@@ -180,30 +192,18 @@ func (h *Handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		hasSpanID = hasSpanID || sFound
 	}
 
-	var ops []handlerOp
+	c := *h
+	c.inner = h.withInnerAttrs(attrs)
+	c.hasTraceID, c.hasSpanID = hasTraceID, hasSpanID
 	if h.groupDepth > 0 {
-		ops = make([]handlerOp, len(h.ops), len(h.ops)+1)
-		copy(ops, h.ops)
-		ops = append(ops, handlerOp{attrs: slices.Clone(attrs)})
+		c.ops = appendOp(h.ops, handlerOp{attrs: slices.Clone(attrs)})
 	}
+	return &c
+}
 
-	nextInner := h.withInnerAttrs(attrs)
-
-	return &Handler{
-		inner:        nextInner,
-		base:         h.base,
-		ops:          ops,
-		replaceAttr:  h.replaceAttr,
-		writer:       h.writer,
-		buf:          h.buf,
-		mu:           h.mu,
-		skip:         h.skip,
-		color:        h.color,
-		disableTrace: h.disableTrace,
-		hasTraceID:   hasTraceID,
-		hasSpanID:    hasSpanID,
-		groupDepth:   h.groupDepth,
-	}
+// appendOp returns ops with op appended, never sharing the backing array of ops.
+func appendOp(ops []handlerOp, op handlerOp) []handlerOp {
+	return append(slices.Clip(ops), op)
 }
 
 // WithGroup returns a new Handler with the given group appended to the receiver's
@@ -215,29 +215,14 @@ func (h *Handler) WithGroup(name string) slog.Handler {
 	if name == "" || !h.isReady() {
 		return h
 	}
-	base := h.base
+	c := *h
 	if h.groupDepth == 0 {
-		base = h.inner
+		c.base = h.inner
 	}
-	ops := make([]handlerOp, len(h.ops), len(h.ops)+1)
-	copy(ops, h.ops)
-	ops = append(ops, handlerOp{group: name})
-
-	return &Handler{
-		inner:        h.inner.WithGroup(name),
-		base:         base,
-		ops:          ops,
-		replaceAttr:  h.replaceAttr,
-		writer:       h.writer,
-		buf:          h.buf,
-		mu:           h.mu,
-		skip:         h.skip,
-		color:        h.color,
-		disableTrace: h.disableTrace,
-		hasTraceID:   h.hasTraceID,
-		hasSpanID:    h.hasSpanID,
-		groupDepth:   h.groupDepth + 1,
-	}
+	c.inner = h.inner.WithGroup(name)
+	c.ops = appendOp(h.ops, handlerOp{group: name})
+	c.groupDepth++
+	return &c
 }
 
 // Handle formats and writes a single slog.Record. It returns ErrUninitialized when h is
@@ -468,50 +453,33 @@ func suppressDefaults(skip *builtinSkipState, next func([]string, slog.Attr) slo
 	}
 }
 
+// traceKeys reports whether a is a top-level trace_id or span_id attribute,
+// looking into inline groups (empty key) but not into named groups, whose
+// attributes are nested and therefore not top-level.
+func traceKeys(a slog.Attr) (hasTraceID, hasSpanID bool) {
+	if a.Value.Kind() == slog.KindGroup {
+		if a.Key == "" {
+			return attrsContainTrace(a.Value.Group())
+		}
+		return false, false
+	}
+	return a.Key == "trace_id", a.Key == "span_id"
+}
+
 func attrsContainTrace(attrs []slog.Attr) (hasTraceID, hasSpanID bool) {
 	for _, a := range attrs {
-		if a.Value.Kind() == slog.KindGroup {
-			groupAttrs := a.Value.Group()
-			if len(groupAttrs) == 0 {
-				continue
-			}
-			if a.Key == "" {
-				t, s := attrsContainTrace(groupAttrs)
-				hasTraceID = hasTraceID || t
-				hasSpanID = hasSpanID || s
-			}
-			continue
-		}
-		switch a.Key {
-		case "trace_id":
-			hasTraceID = true
-		case "span_id":
-			hasSpanID = true
-		}
+		t, s := traceKeys(a)
+		hasTraceID = hasTraceID || t
+		hasSpanID = hasSpanID || s
 	}
 	return hasTraceID, hasSpanID
 }
 
 func recordHasTrace(r slog.Record) (hasTraceID, hasSpanID bool) {
 	r.Attrs(func(a slog.Attr) bool {
-		if a.Value.Kind() == slog.KindGroup {
-			groupAttrs := a.Value.Group()
-			if len(groupAttrs) == 0 {
-				return true
-			}
-			if a.Key == "" {
-				t, s := attrsContainTrace(groupAttrs)
-				hasTraceID = hasTraceID || t
-				hasSpanID = hasSpanID || s
-			}
-			return !hasTraceID || !hasSpanID
-		}
-		switch a.Key {
-		case "trace_id":
-			hasTraceID = true
-		case "span_id":
-			hasSpanID = true
-		}
+		t, s := traceKeys(a)
+		hasTraceID = hasTraceID || t
+		hasSpanID = hasSpanID || s
 		return !hasTraceID || !hasSpanID
 	})
 	return hasTraceID, hasSpanID

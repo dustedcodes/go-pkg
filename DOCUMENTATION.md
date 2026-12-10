@@ -778,6 +778,9 @@ slog.InfoContext(ctx, "order placed", "order.id", id)
 
 - Always use the `...Context(ctx, ...)` logging methods (or `slogctx`) and pass the request context. Without the context, there's no trace correlation.
 - Leave `Color` off in production; collectors expect plain logfmt.
+- In `Color` mode, attributes are formatted under a handler-wide lock, so a `ReplaceAttr` function or an attribute's `LogValue` method must not log through the same handler: it would deadlock.
+- An explicit top-level `trace_id`/`span_id` (on the record, via `With`, or inside an inline `slog.Group("", …)`) replaces the automatic one. The same keys inside a named group (`req.trace_id`) don't, and the automatic ones are still added at the top level.
+- Automatic trace IDs on a logger with active groups cost extra (the group chain is rebuilt per record, ~2× time and ~20 allocations in `BenchmarkHandle/grouped_with_trace`). Prefer adding groups per record (`slog.Group(...)`) over `WithGroup` on hot paths.
 - `Options` is passed by value; `NewHandler(logfmt.Options{})` gives the production defaults.
 
 ---

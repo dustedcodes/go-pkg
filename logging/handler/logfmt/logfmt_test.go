@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -584,4 +586,211 @@ func TestColorModeMutexUnlocksOnPanic(t *testing.T) {
 			t.Errorf("expected log after recovered panic, got %q", buf.String())
 		}
 	})
+}
+
+var errWriteFailed = errors.New("write failed")
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errWriteFailed }
+
+func TestHandlerNilAndZeroValueDoNotPanic(t *testing.T) {
+	ctx := context.Background()
+	rec := slog.NewRecord(time.Now(), slog.LevelError, "msg", 0)
+
+	for name, h := range map[string]*Handler{"nil": nil, "zero": {}} {
+		t.Run(name, func(t *testing.T) {
+			if h.Enabled(ctx, slog.LevelError) {
+				t.Error("Enabled() = true, want false")
+			}
+			if err := h.Handle(ctx, rec); !errors.Is(err, ErrUninitialized) {
+				t.Errorf("Handle() error = %v, want ErrUninitialized", err)
+			}
+			if got := h.WithAttrs([]slog.Attr{slog.Int("a", 1)}); got != slog.Handler(h) {
+				t.Error("WithAttrs() did not return the receiver unchanged")
+			}
+			if got := h.WithGroup("g"); got != slog.Handler(h) {
+				t.Error("WithGroup() did not return the receiver unchanged")
+			}
+			// A logger built on an uninitialized handler must not panic.
+			slog.New(h).With("k", "v").WithGroup("g").Error("msg")
+		})
+	}
+}
+
+func TestHandleWrapsErrWrite(t *testing.T) {
+	ctx := context.Background()
+	rec := slog.NewRecord(time.Now(), slog.LevelInfo, "msg", 0)
+
+	for name, color := range map[string]bool{"plain": false, "color": true} {
+		t.Run(name, func(t *testing.T) {
+			h := NewHandler(Options{Writer: failingWriter{}, Color: color})
+			err := h.Handle(ctx, rec)
+			if !errors.Is(err, ErrWrite) {
+				t.Errorf("Handle() error = %v, want ErrWrite", err)
+			}
+			if !errors.Is(err, errWriteFailed) {
+				t.Errorf("Handle() error = %v, want wrapped writer error", err)
+			}
+		})
+	}
+}
+
+func testSpanContext(tb testing.TB) context.Context {
+	tb.Helper()
+	traceID, err := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	spanID, err := trace.SpanIDFromHex("00f067aa0ba902b7")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+	}))
+}
+
+// topLevelKey matches a top-level key (not one prefixed with a group name).
+func topLevelKey(key string) *regexp.Regexp {
+	return regexp.MustCompile(`(^| )` + regexp.QuoteMeta(key) + `=(\S+)`)
+}
+
+func TestTraceDeduplicationRules(t *testing.T) {
+	const autoTrace, autoSpan = "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"
+	tests := []struct {
+		name      string
+		log       func(l *slog.Logger, ctx context.Context)
+		wantTrace []string // top-level trace_id values, in order
+		wantSpan  []string
+		contains  string
+	}{
+		{
+			name:      "record trace_id wins, span_id added",
+			log:       func(l *slog.Logger, ctx context.Context) { l.InfoContext(ctx, "m", "trace_id", "mine") },
+			wantTrace: []string{"mine"},
+			wantSpan:  []string{autoSpan},
+		},
+		{
+			name: "record inline group counts as top level",
+			log: func(l *slog.Logger, ctx context.Context) {
+				l.InfoContext(ctx, "m", slog.Group("", slog.String("trace_id", "mine"), slog.String("span_id", "s")))
+			},
+			wantTrace: []string{"mine"},
+			wantSpan:  []string{"s"},
+		},
+		{
+			name: "record named group does not count",
+			log: func(l *slog.Logger, ctx context.Context) {
+				l.InfoContext(ctx, "m", slog.Group("req", slog.String("trace_id", "mine")))
+			},
+			wantTrace: []string{autoTrace},
+			wantSpan:  []string{autoSpan},
+			contains:  "req.trace_id=mine",
+		},
+		{
+			name:      "With trace_id at top level suppresses extraction",
+			log:       func(l *slog.Logger, ctx context.Context) { l.With("trace_id", "mine").InfoContext(ctx, "m") },
+			wantTrace: []string{"mine"},
+			wantSpan:  []string{autoSpan},
+		},
+		{
+			name: "With inline group counts as top level",
+			log: func(l *slog.Logger, ctx context.Context) {
+				l.With(slog.Group("", slog.String("span_id", "s"))).InfoContext(ctx, "m")
+			},
+			wantTrace: []string{autoTrace},
+			wantSpan:  []string{"s"},
+		},
+		{
+			name: "With inside a group does not count",
+			log: func(l *slog.Logger, ctx context.Context) {
+				l.WithGroup("g").With("trace_id", "mine").InfoContext(ctx, "m")
+			},
+			wantTrace: []string{autoTrace},
+			wantSpan:  []string{autoSpan},
+			contains:  "g.trace_id=mine",
+		},
+		{
+			name: "With before a group still counts",
+			log: func(l *slog.Logger, ctx context.Context) {
+				l.With("trace_id", "mine").WithGroup("g").InfoContext(ctx, "m", "k", "v")
+			},
+			wantTrace: []string{"mine"},
+			wantSpan:  []string{autoSpan},
+			contains:  "g.k=v",
+		},
+		{
+			name:      "no span in context",
+			log:       func(l *slog.Logger, _ context.Context) { l.InfoContext(context.Background(), "m") },
+			wantTrace: nil,
+			wantSpan:  nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			tt.log(NewLogger(Options{Writer: &buf}), testSpanContext(t))
+			line := strings.TrimSpace(buf.String())
+			for key, want := range map[string][]string{"trace_id": tt.wantTrace, "span_id": tt.wantSpan} {
+				var got []string
+				for _, m := range topLevelKey(key).FindAllStringSubmatch(line, -1) {
+					got = append(got, m[2])
+				}
+				if strings.Join(got, ",") != strings.Join(want, ",") {
+					t.Errorf("top-level %s = %v, want %v in %q", key, got, want, line)
+				}
+			}
+			if tt.contains != "" && !strings.Contains(line, tt.contains) {
+				t.Errorf("line %q missing %q", line, tt.contains)
+			}
+		})
+	}
+}
+
+func TestColorizeLevel(t *testing.T) {
+	tests := []struct {
+		level slog.Level
+		code  int
+	}{
+		{slog.LevelDebug, ansiLightGray},
+		{slog.LevelDebug + 2, ansiLightGray},
+		{slog.LevelInfo, ansiCyan},
+		{slog.LevelInfo + 2, ansiLightBlue},
+		{slog.LevelWarn, ansiLightYellow},
+		{slog.LevelWarn + 2, ansiLightYellow},
+		{slog.LevelError, ansiLightRed},
+		{slog.LevelError + 4, ansiLightPurple},
+	}
+	for _, tt := range tests {
+		want := "\033[" + strconv.Itoa(tt.code) + "mX" + ansiReset
+		if got := colorizeLevel(tt.level, "X"); got != want {
+			t.Errorf("colorizeLevel(%v) = %q, want %q", tt.level, got, want)
+		}
+	}
+}
+
+func BenchmarkHandle(b *testing.B) {
+	ctx := testSpanContext(b)
+	cases := []struct {
+		name   string
+		logger *slog.Logger
+		ctx    context.Context
+	}{
+		{"plain", NewLogger(Options{Writer: io.Discard}).With("app", "x"), context.Background()},
+		{"plain_with_trace", NewLogger(Options{Writer: io.Discard}).With("app", "x"), ctx},
+		{"grouped", NewLogger(Options{Writer: io.Discard}).With("app", "x").WithGroup("req").With("id", 1).WithGroup("db"), context.Background()},
+		{"grouped_with_trace", NewLogger(Options{Writer: io.Discard}).With("app", "x").WithGroup("req").With("id", 1).WithGroup("db"), ctx},
+		{"color", NewLogger(Options{Writer: io.Discard, Color: true}).With("app", "x"), ctx},
+	}
+	for _, c := range cases {
+		b.Run(c.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				c.logger.InfoContext(c.ctx, "request handled", "status", 200, "duration", time.Millisecond)
+			}
+		})
+	}
 }
