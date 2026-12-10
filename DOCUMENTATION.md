@@ -284,28 +284,29 @@ body, err := index.ToXML(sitemap.XMLOptions{})
 
 ### `http/htmlview`
 
-**Purpose:** Render `html/template` views inside a shared layout, safely, from disk or an `embed.FS`.
+**Purpose:** Render `html/template` views inside a shared layout, safely, from an `embed.FS` or a directory on disk.
 
 **How it works**
 
-- `New` pre-parses every view. Each view is the list of files in `TemplateFiles[key]`, and `LayoutName` is the `{{define}}` name that gets executed. Invalid templates fail at startup, not on the first request.
+- `New` pre-parses every view from `Options.FS` (required). Each view is the list of files in `TemplateFiles[key]`, and `LayoutName` is the `{{define}}` name that gets executed. Invalid templates fail at startup, not on the first request.
 - `WriteView` renders **into a memory buffer first**. Only after rendering succeeds does it set `Content-Type: text/html; charset=utf-8` (if not already set), write the status code and write the body. A template error therefore never produces a half-written `200 OK` page.
-- With `HotReload: true`, templates are re-parsed on every call. Use this for local development.
+- With `HotReload: true`, templates are re-parsed on every call. Use this for local development with an on-disk FS.
+- Template paths are slash-separated paths inside `FS`. To read from disk, open the directory with `os.OpenRoot` and pass `root.FS()`: reads can't escape the directory, not even through `..` or symlinks.
 
 **API**
 
 | | |
 |---|---|
-| `New(Options) (*Writer, error)` | Validate options and pre-parse templates |
-| `(*Writer).Render(key, model) ([]byte, error)` | Render to bytes (e.g. for emails) |
-| `(*Writer).WriteView(w, status, key, model) error` | Render and write an HTTP response |
+| `New(Options) (*Renderer, error)` | Validate options and pre-parse templates |
+| `(*Renderer).Render(key, model) ([]byte, error)` | Render to bytes (e.g. for emails) |
+| `(*Renderer).WriteView(w, status, key, model) error` | Render and write an HTTP response |
+| `ErrInvalidOptions` | Invalid `Options` passed to `New` (nil `FS`, empty `LayoutName`, a view without files); the message names the problem |
+| `ErrParseTemplate` | A view's template files couldn't be read or parsed, or don't define `LayoutName` (in `New`, or on each render with `HotReload`) |
 | `ErrTemplateNotFound` | Unknown view key |
-| `ErrWriteResponse` | Rendering succeeded but writing to the client failed |
-| `ErrEmptyLayoutName`, `ErrEmptyTemplateFiles` | Invalid `Options` passed to `New` |
-| `ErrLayoutNotDefined` | A view's templates do not define `LayoutName` (in `New`, or on reload with `HotReload`) |
-| `ErrParseTemplate` | A view's template files couldn't be parsed (in `New`, or on each render with `HotReload`) |
 | `ErrExecuteTemplate` | Executing the template with the model failed |
-| `ErrUninitialized` | `Render`/`WriteView` called on a nil or zero-value `*Writer`; nothing is written |
+| `ErrInvalidStatusCode` | `WriteView` status code outside 200–599; nothing is written |
+| `ErrWriteResponse` | Rendering succeeded but writing to the client failed |
+| `ErrUninitialized` | `Render`/`WriteView` called on a nil or zero-value `*Renderer`; nothing is written |
 | `ErrNilResponseWriter` | `nil` `http.ResponseWriter` passed to `WriteView` |
 
 **Usage**
@@ -345,11 +346,30 @@ func homeHandler(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
+For local development, read the templates from disk and reload them on every request:
+
+```go
+root, err := os.OpenRoot("templates")
+if err != nil {
+	log.Fatal(err)
+}
+defer root.Close()
+
+views, err := htmlview.New(htmlview.Options{
+	FS:            root.FS(),
+	HotReload:     true,
+	LayoutName:    "layout",
+	TemplateFiles: map[string][]string{"home": {"layout.html", "home.html"}},
+})
+```
+
 **Be aware**
 
 - When `WriteView` returns `ErrWriteResponse`, **don't write an error response**: headers have already been sent.
 - Leave `HotReload` off in production and whenever `FS` is an `embed.FS`, which can't change anyway.
+- Keep an `os.Root` open for as long as the `Renderer` uses it.
 - Writes to `HEAD`/`204`/`304` responses that return `http.ErrBodyNotAllowed` are not treated as errors.
+- Model values are escaped by `html/template`, but template functions in `Funcs` that return `template.HTML` (or other "safe" types) bypass escaping. Only return those for trusted content.
 
 ---
 

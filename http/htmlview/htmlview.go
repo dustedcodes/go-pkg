@@ -1,4 +1,6 @@
-// Package htmlview provides HTML template rendering helpers for net/http handlers.
+// Package htmlview renders html/template views inside a shared layout for
+// net/http handlers. Views are rendered into memory before anything is
+// written, so a failed render never produces a half-written response.
 package htmlview
 
 import (
@@ -10,51 +12,58 @@ import (
 	"maps"
 	"net/http"
 	"path"
-	"path/filepath"
 	"slices"
 )
 
 var (
-	// ErrTemplateNotFound indicates that no template is registered under the requested key.
+	// ErrInvalidOptions indicates that the Options passed to New are invalid
+	// (nil FS, empty LayoutName, or a view without template files). The
+	// message names the problem.
+	ErrInvalidOptions = errors.New("htmlview: invalid options")
+	// ErrParseTemplate indicates that a view's template files could not be read
+	// or parsed, or do not define Options.LayoutName. It is returned by New, and
+	// by Render/WriteView when HotReload re-parses the files.
+	ErrParseTemplate = errors.New("htmlview: failed parsing template")
+	// ErrTemplateNotFound indicates that no view is registered under the requested key.
 	ErrTemplateNotFound = errors.New("htmlview: template not found")
+	// ErrExecuteTemplate indicates that executing a view with the model failed.
+	ErrExecuteTemplate = errors.New("htmlview: failed executing template")
+	// ErrInvalidStatusCode indicates that WriteView was given a status code
+	// outside 200-599. Nothing is written to the response.
+	ErrInvalidStatusCode = errors.New("htmlview: status code must be between 200 and 599")
 	// ErrWriteResponse indicates that rendering succeeded and headers were committed,
 	// but writing the rendered HTML body to the http.ResponseWriter failed.
 	// Callers should NOT write an HTTP error response when errors.Is(err, ErrWriteResponse).
 	ErrWriteResponse = errors.New("htmlview: failed writing rendered response")
-	// ErrEmptyLayoutName indicates that Options.LayoutName was empty.
-	ErrEmptyLayoutName = errors.New("htmlview: LayoutName must not be empty")
-	// ErrEmptyTemplateFiles indicates that a view key was configured with no template files.
-	ErrEmptyTemplateFiles = errors.New("htmlview: template file list must not be empty")
-	// ErrParseTemplate indicates that the template files for a view could not be parsed.
-	ErrParseTemplate = errors.New("htmlview: failed parsing template")
-	// ErrLayoutNotDefined indicates that a view's templates do not define Options.LayoutName.
-	ErrLayoutNotDefined = errors.New("htmlview: template does not define layout")
-	// ErrExecuteTemplate indicates that executing a parsed template with the model failed.
-	ErrExecuteTemplate = errors.New("htmlview: failed executing template")
-	// ErrUninitialized indicates that a nil or zero-value Writer was used without calling New.
-	ErrUninitialized = errors.New("htmlview: writer is not initialized")
+	// ErrUninitialized indicates that a nil or zero-value Renderer was used without calling New.
+	ErrUninitialized = errors.New("htmlview: renderer is not initialized")
 	// ErrNilResponseWriter indicates that a nil http.ResponseWriter was passed to WriteView.
 	ErrNilResponseWriter = errors.New("htmlview: response writer must not be nil")
 )
 
-// Options configures a Writer created with New.
+// Options configures a Renderer created with New.
 type Options struct {
-	// FS is an optional fs.FS (such as embed.FS) to load templates from.
-	// When nil, templates are loaded from disk via TemplateFiles paths.
+	// FS holds the template files (required). Use an embed.FS for production
+	// builds, or os.OpenRoot(dir) and its FS method to read from disk without
+	// escaping dir.
 	FS fs.FS
 	// HotReload re-parses templates on every Render/WriteView call when true.
-	// Leave false in production and with immutable fs.FS implementations such as embed.FS.
+	// Use it for local development with an on-disk FS; leave it false in
+	// production and with immutable file systems such as embed.FS.
 	HotReload bool
 	// LayoutName is the defined template name executed by Render/WriteView (required).
 	LayoutName string
 	// Funcs is an optional template.FuncMap registered on every parsed template.
+	// Functions returning template.HTML (or other safe types) bypass escaping.
 	Funcs template.FuncMap
-	// TemplateFiles maps view keys to the list of template files composing each view.
+	// TemplateFiles maps view keys to the slash-separated FS paths of the
+	// template files composing each view.
 	TemplateFiles map[string][]string
 }
 
-// Writer renders named HTML templates using a shared layout.
-type Writer struct {
+// Renderer renders named HTML views using a shared layout. It is safe for
+// concurrent use and immutable after New.
+type Renderer struct {
 	fsys          fs.FS
 	hotReload     bool
 	layoutName    string
@@ -63,88 +72,116 @@ type Writer struct {
 	templates     map[string]*template.Template
 }
 
-func (wr *Writer) parseTemplate(files []string) (*template.Template, error) {
-	if len(files) == 0 {
-		return nil, ErrEmptyTemplateFiles
+// New creates a Renderer from opts, validating them and pre-parsing all
+// configured views so broken templates fail at startup. Errors wrap
+// ErrInvalidOptions or ErrParseTemplate.
+func New(opts Options) (*Renderer, error) {
+	switch {
+	case opts.FS == nil:
+		return nil, fmt.Errorf("%w: FS must not be nil", ErrInvalidOptions)
+	case opts.LayoutName == "":
+		return nil, fmt.Errorf("%w: LayoutName must not be empty", ErrInvalidOptions)
 	}
-	baseName := filepath.Base(files[0])
-	if wr.fsys != nil {
-		baseName = path.Base(files[0])
+
+	r := &Renderer{
+		fsys:          opts.FS,
+		hotReload:     opts.HotReload,
+		layoutName:    opts.LayoutName,
+		funcs:         maps.Clone(opts.Funcs),
+		templateFiles: make(map[string][]string, len(opts.TemplateFiles)),
+		templates:     make(map[string]*template.Template, len(opts.TemplateFiles)),
 	}
-	t := template.New(baseName)
-	if len(wr.funcs) > 0 {
-		t = t.Funcs(wr.funcs)
+	for key, files := range opts.TemplateFiles {
+		if len(files) == 0 {
+			return nil, fmt.Errorf("%w: view %q has no template files", ErrInvalidOptions, key)
+		}
+		r.templateFiles[key] = slices.Clone(files)
 	}
-	if wr.fsys != nil {
-		return t.ParseFS(wr.fsys, files...)
+	for key, files := range r.templateFiles {
+		t, err := r.load(key, files)
+		if err != nil {
+			return nil, err
+		}
+		r.templates[key] = t
 	}
-	return t.ParseFiles(files...)
+	return r, nil
 }
 
-func (wr *Writer) isReady() bool {
-	return wr != nil && wr.layoutName != ""
+// load parses the files of one view and checks that they define the layout.
+func (r *Renderer) load(key string, files []string) (*template.Template, error) {
+	t := template.New(path.Base(files[0]))
+	if len(r.funcs) > 0 {
+		t = t.Funcs(r.funcs)
+	}
+	t, err := t.ParseFS(r.fsys, files...)
+	if err != nil {
+		return nil, fmt.Errorf("%w %q: %w", ErrParseTemplate, key, err)
+	}
+	if t.Lookup(r.layoutName) == nil {
+		return nil, fmt.Errorf("%w %q: layout %q is not defined", ErrParseTemplate, key, r.layoutName)
+	}
+	return t, nil
 }
 
-// Render executes the template registered under key with model into memory and returns
-// the rendered HTML bytes without writing to any http.ResponseWriter. Returned errors wrap
-// ErrUninitialized (nil or zero-value receiver), ErrTemplateNotFound,
-// ErrParseTemplate / ErrLayoutNotDefined (HotReload only), or ErrExecuteTemplate.
-func (wr *Writer) Render(key string, model any) ([]byte, error) {
-	if !wr.isReady() {
+// lookup returns the parsed view for key, re-parsing it when HotReload is on.
+func (r *Renderer) lookup(key string) (*template.Template, error) {
+	if r.hotReload {
+		files, ok := r.templateFiles[key]
+		if !ok {
+			return nil, fmt.Errorf("%w: %q", ErrTemplateNotFound, key)
+		}
+		return r.load(key, files)
+	}
+	t, ok := r.templates[key]
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrTemplateNotFound, key)
+	}
+	return t, nil
+}
+
+func (r *Renderer) isReady() bool {
+	return r != nil && r.fsys != nil && r.layoutName != ""
+}
+
+// Render executes the view registered under key with model and returns the
+// rendered HTML, without writing to any http.ResponseWriter (e.g. for emails).
+// Returned errors wrap ErrUninitialized (nil or zero-value receiver),
+// ErrTemplateNotFound, ErrParseTemplate (HotReload only) or ErrExecuteTemplate.
+func (r *Renderer) Render(key string, model any) ([]byte, error) {
+	if !r.isReady() {
 		return nil, ErrUninitialized
 	}
-	var t *template.Template
-	var err error
-
-	// In production use pre-parsed templates; in development reload from the source.
-	if wr.hotReload {
-		files, ok := wr.templateFiles[key]
-		if !ok || len(files) == 0 {
-			return nil, fmt.Errorf("%w: %q", ErrTemplateNotFound, key)
-		}
-		t, err = wr.parseTemplate(files)
-		if err != nil {
-			return nil, fmt.Errorf("%w %q: %w", ErrParseTemplate, key, err)
-		}
-		if t.Lookup(wr.layoutName) == nil {
-			return nil, fmt.Errorf("%w: template %q does not define %q", ErrLayoutNotDefined, key, wr.layoutName)
-		}
-	} else {
-		var ok bool
-		t, ok = wr.templates[key]
-		if !ok || t == nil {
-			return nil, fmt.Errorf("%w: %q", ErrTemplateNotFound, key)
-		}
+	t, err := r.lookup(key)
+	if err != nil {
+		return nil, err
 	}
-
 	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, wr.layoutName, model); err != nil {
+	if err := t.ExecuteTemplate(&buf, r.layoutName, model); err != nil {
 		return nil, fmt.Errorf("%w %q: %w", ErrExecuteTemplate, key, err)
 	}
 	return buf.Bytes(), nil
 }
 
-// WriteView renders the template registered under key with model into an in-memory buffer
-// before writing the HTTP status code and HTML body to w. If Content-Type is not already set
-// on w, it defaults to "text/html; charset=utf-8".
+// WriteView renders the view registered under key with model into memory and
+// only then writes statusCode and the HTML body to w. If Content-Type is not
+// already set on w, it defaults to "text/html; charset=utf-8".
 //
-// If rendering fails, nothing is written to w and callers may safely write an error response.
-// If writing to w fails after headers are committed (excluding http.ErrBodyNotAllowed for
-// HEAD/204/304 responses), the returned error wraps ErrWriteResponse. A nil or zero-value receiver
-// returns ErrUninitialized without writing to w; a nil w returns ErrNilResponseWriter.
-func (wr *Writer) WriteView(
-	w http.ResponseWriter,
-	statusCode int,
-	key string,
-	model any,
-) error {
-	if !wr.isReady() {
+// If rendering fails, or statusCode is outside 200-599 (ErrInvalidStatusCode),
+// nothing is written to w and callers may safely write an error response.
+// If writing to w fails after headers are committed (excluding
+// http.ErrBodyNotAllowed for HEAD/204/304 responses), the returned error wraps
+// ErrWriteResponse. A nil or zero-value receiver returns ErrUninitialized and a
+// nil w returns ErrNilResponseWriter, both without writing anything.
+func (r *Renderer) WriteView(w http.ResponseWriter, statusCode int, key string, model any) error {
+	switch {
+	case !r.isReady():
 		return ErrUninitialized
-	}
-	if w == nil {
+	case w == nil:
 		return ErrNilResponseWriter
+	case statusCode < 200 || statusCode > 599:
+		return fmt.Errorf("%w: got %d", ErrInvalidStatusCode, statusCode)
 	}
-	rendered, err := wr.Render(key, model)
+	rendered, err := r.Render(key, model)
 	if err != nil {
 		return err
 	}
@@ -157,46 +194,4 @@ func (wr *Writer) WriteView(
 		return fmt.Errorf("%w for template %q: %w", ErrWriteResponse, key, err)
 	}
 	return nil
-}
-
-func cloneTemplateFiles(templateFiles map[string][]string) map[string][]string {
-	cloned := make(map[string][]string, len(templateFiles))
-	for key, files := range templateFiles {
-		cloned[key] = slices.Clone(files)
-	}
-	return cloned
-}
-
-// New creates a new Writer from opts, validating LayoutName and pre-parsing all configured
-// templates. It returns an error instead of panicking on invalid templates or layouts,
-// wrapping ErrEmptyLayoutName, ErrEmptyTemplateFiles, ErrParseTemplate, or ErrLayoutNotDefined.
-func New(opts Options) (*Writer, error) {
-	if opts.LayoutName == "" {
-		return nil, ErrEmptyLayoutName
-	}
-
-	wr := &Writer{
-		fsys:          opts.FS,
-		hotReload:     opts.HotReload,
-		layoutName:    opts.LayoutName,
-		funcs:         maps.Clone(opts.Funcs),
-		templateFiles: cloneTemplateFiles(opts.TemplateFiles),
-		templates:     make(map[string]*template.Template, len(opts.TemplateFiles)),
-	}
-
-	for key, files := range wr.templateFiles {
-		t, err := wr.parseTemplate(files)
-		if err != nil {
-			if errors.Is(err, ErrEmptyTemplateFiles) {
-				return nil, fmt.Errorf("%w (key %q)", ErrEmptyTemplateFiles, key)
-			}
-			return nil, fmt.Errorf("%w %q: %w", ErrParseTemplate, key, err)
-		}
-		if t.Lookup(wr.layoutName) == nil {
-			return nil, fmt.Errorf("%w: template %q does not define %q", ErrLayoutNotDefined, key, wr.layoutName)
-		}
-		wr.templates[key] = t
-	}
-
-	return wr, nil
 }
