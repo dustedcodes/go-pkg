@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/dustedcodes/go-pkg/internal/xmlenc"
 )
 
 const (
@@ -422,15 +424,12 @@ type XMLOptions struct {
 	OmitHeader bool
 }
 
-func (f *Feed) toXML(indent bool) ([]byte, error) {
+func (f *Feed) toXML(opts XMLOptions) ([]byte, error) {
 	feedCopy := *f
 	if feedCopy.Version == "" {
 		feedCopy.Version = defaultRSSVersion
 	}
-	if indent {
-		return xml.MarshalIndent(&feedCopy, "", "  ")
-	}
-	return xml.Marshal(&feedCopy)
+	return xmlenc.Marshal(&feedCopy, opts.Indent, !opts.OmitHeader)
 }
 
 var (
@@ -447,12 +446,9 @@ func (f *Feed) ToXML(opts XMLOptions) ([]byte, error) {
 	if f == nil {
 		return nil, ErrUninitialized
 	}
-	data, err := f.toXML(opts.Indent)
+	data, err := f.toXML(opts)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrEncode, err)
-	}
-	if !opts.OmitHeader {
-		return append([]byte(xml.Header), data...), nil
 	}
 	return data, nil
 }

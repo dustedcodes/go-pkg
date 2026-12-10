@@ -8,6 +8,8 @@ import (
 	"math"
 	"strconv"
 	"time"
+
+	"github.com/dustedcodes/go-pkg/internal/xmlenc"
 )
 
 // ContentType is the standard HTTP Content-Type header for XML sitemaps.
@@ -115,15 +117,12 @@ type XMLOptions struct {
 	OmitHeader bool
 }
 
-func (u *URLSet) toXML(indent bool) ([]byte, error) {
+func (u *URLSet) toXML(opts XMLOptions) ([]byte, error) {
 	setCopy := *u
 	if setCopy.XMLNS == "" {
 		setCopy.XMLNS = defaultSitemapXMLNS
 	}
-	if indent {
-		return xml.MarshalIndent(&setCopy, "", "  ")
-	}
-	return xml.Marshal(&setCopy)
+	return xmlenc.Marshal(&setCopy, opts.Indent, !opts.OmitHeader)
 }
 
 var (
@@ -140,12 +139,9 @@ func (u *URLSet) ToXML(opts XMLOptions) ([]byte, error) {
 	if u == nil {
 		return nil, ErrUninitialized
 	}
-	data, err := u.toXML(opts.Indent)
+	data, err := u.toXML(opts)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrEncode, err)
-	}
-	if !opts.OmitHeader {
-		return append([]byte(xml.Header), data...), nil
 	}
 	return data, nil
 }
