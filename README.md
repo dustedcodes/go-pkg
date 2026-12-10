@@ -100,7 +100,7 @@ Utilities and middleware built on top of `net/http`:
 - `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`RealIPFromTrusted`, `ForwardedHeadersFromTrusted` with RFC 7239 `Forwarded` & `X-Forwarded-*` support, `ParseTrustedProxies`, `ParseForwarded`, `PeerAddr`, `IsTrustedPeer`, `IsTrustedRequest`, `IsHTTPS`, `ClientIPFromXFF`).
 - `http/middleware/recoverer` — Panic recovery middleware (`HandlePanics` with direct `PanicHandler` and captured stack trace; properly re-panics `http.ErrAbortHandler`).
 - `http/middleware/redirect` — Safe case-insensitive HTTPS enforcement (`ForceHTTPSFromTrusted`), validated canonical host redirects (`HostsFromTrusted`), and relative `TrailingSlash` normalization.
-- `http/webfile` — Content-sniffed `Content-Type` detection and streaming SHA-256/HMAC-SHA256 hashing for any `io.ReadSeeker` (`DetectContentType`, `SHA256`, `HMACSHA256`).
+- `http/webfile` — Content-sniffed `Content-Type` detection and streaming SHA-256 hashing for any `io.ReadSeeker`, always rewinding to the start (`DetectContentType`, `SHA256`).
 
 ### `logging`
 

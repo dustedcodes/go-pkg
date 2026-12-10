@@ -339,9 +339,8 @@ func homeHandler(w http.ResponseWriter, r *http.Request) {
 |---|---|
 | `DetectContentType(r) (string, error)` | Sniffs the first 512 bytes with `http.DetectContentType` instead of trusting the filename extension |
 | `SHA256(r) (string, error)` | Streams the content into a lowercase-hex SHA-256 digest |
-| `HMACSHA256(r, key) (string, error)` | Streams into a lowercase-hex HMAC-SHA256 (non-empty `key` required) |
 
-Sentinels: `ErrNilReader`, `ErrEmptyKey`, `ErrSeek`, `ErrRead` (the last two also wrap the underlying I/O error).
+Sentinels: `ErrNilReader`, `ErrSeek`, `ErrRead` (the last two also wrap the underlying I/O error; if reading and the final seek both fail, both are returned joined).
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/webfile"
@@ -359,7 +358,10 @@ digest, err := webfile.SHA256(file) // e.g. use as content-addressed storage key
 // file is back at offset 0 — safe to io.Copy to storage now
 ```
 
-**Be aware:** Content sniffing is a heuristic, not validation. It stops a `.png` that's really HTML, but it isn't an image decoder. Pair it with a request-size limit (`firewall.LimitRequestSize`).
+**Be aware**
+
+- Content sniffing is a heuristic, not validation. It stops a `.png` that's really HTML, but it isn't an image decoder. Pair it with a request-size limit (`firewall.LimitRequestSize`).
+- To sign or verify an upload with a key, use `security/sig`: `signer.SignReader(file)` or `signer.VerifyReader(file, mac)`, then `file.Seek(0, io.SeekStart)` before reusing the file.
 
 ---
 

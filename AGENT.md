@@ -78,7 +78,7 @@ Avoid duplicating logic across packages or within a package so bugs, security fi
 | `config/env` | Typed env getters | Clean fallbacks, reject `NaN`/`Inf` in float parsers, wrap `ErrNotSet`/`ErrInvalidValue` without echoing raw values, keep zero external dependencies. |
 | `http/atom`, `http/rss`, `http/sitemap` | XML feed & sitemap builders | `URLSet.XMLName` must be `xml.Name`; `ToXML(XMLOptions)` defaults to compact XML with header; `int64` media lengths; `sitemap.URL.SetPriority(float64)` clamps `[0.0, 1.0]` and clears `NaN`/`Inf`; optional attributes use `,omitempty`. |
 | `http/htmlview` | HTML template rendering | Buffer rendered output in memory before calling `w.WriteHeader`; set `Content-Type: text/html; charset=utf-8`; ignore `http.ErrBodyNotAllowed` on body writes; return error from `New` and on missing template key (`ErrTemplateNotFound` / `ErrWriteResponse`); every error wraps a sentinel; a nil or zero-value `*Writer` returns `ErrUninitialized` without writing, and a nil `http.ResponseWriter` returns `ErrNilResponseWriter`. |
-| `http/webfile` | `io.ReadSeeker` file helpers | Sniff up to 512 bytes via `http.DetectContentType` (`DetectContentType`) before trusting filename extensions (preserving underlying `io.ErrUnexpectedEOF` as `ErrRead`); stream `SHA256`/`HMACSHA256` via `io.Copy`; always seek back to `io.SeekStart` (including on read errors). |
+| `http/webfile` | `io.ReadSeeker` file helpers | `DetectContentType` sniffs up to 512 bytes via `http.DetectContentType` (never trusting filename extensions) and `SHA256` streams via `io.Copy`; both go through one `fromStart` helper that seeks to the start, reads, and always seeks back to the start (including on read errors), wrapping `ErrRead` (preserving the reader's own errors such as `io.ErrUnexpectedEOF`) and `ErrSeek`, joined when both fail; no HMAC here (keyed signing belongs to `security/sig`). |
 | `http/middleware/assets` | CSS/JS bundler & static server | Protect `devMode` reloads with `sync.RWMutex` and expose bundles only via lock-safe accessors (`CSSPath`/`JSPath`/`CSSBundle`/`JSBundle`); reject empty `dirPath`; skip hidden dotfiles/dot-directories (except `.well-known`); read/serve disk files via `os.OpenRoot`/`os.OpenInRoot` + `http.ServeContent`; enforce `GET`/`HEAD` (`405`) on both bundles and static files; use `minify/v2` and SHA-256 cache busting; constructor errors wrap `ErrInvalidDirPath`/`ErrNilFS`/`ErrBuild`; a nil `*Middleware` returns empty accessors and passes requests to `next`. |
 | `http/middleware/firewall` | Body limits & CIDR/Host allowlists | Fail closed on empty allowlist (`AllowPrefixes`, `AllowHosts`); match hosts via `netutil.MatchHost` (port-less entries match any port, ported entries only that port); parse IPv4 & IPv6 via `netutil.ParseAddr` and normalize 4-in-6 CIDR prefixes via `netutil.NormalizePrefix`. |
 | `http/middleware/headers` | Security response headers | `HSTSMaxAge`/`Security` and HSTS constants are `time.Duration`; omit `Strict-Transport-Security` when the max-age is under one second; `Security` leaves `includeSubDomains` opt-in; guard `HSTSPreload` on `HSTSIncludeSubDomains && HSTSMaxAge >= HSTSOneYear`; zero-value `SecurityOptions{}` applies safe defaults (`nosniff`, `SAMEORIGIN`, `strict-origin-when-cross-origin`) with explicit `DisableFrameOptions`/`DisableReferrerPolicy` opt-outs and CSP/CSP-Report-Only/Permissions/COOP/CORP via `SecurityWithOptions`. |
@@ -126,7 +126,7 @@ go mod tidy
 go build ./...
 go vet ./...
 go test -race -count=1 ./...
-GODEBUG=fips140=only go test -count=1 ./security/aescrypt/... ./security/sig/... ./security/token/...
+GODEBUG=fips140=only go test -count=1 ./http/webfile/... ./security/aescrypt/... ./security/sig/... ./security/token/...
 golangci-lint fmt --diff
 golangci-lint run ./...
 ```
@@ -134,7 +134,7 @@ golangci-lint run ./...
 Testing expectations:
 - **Every package must have tests** covering happy paths, error/malformed inputs, security boundaries (e.g., spoofing, tampering, open redirect, nil inputs), and concurrency where applicable.
 - **Test helpers must call `t.Helper()`**.
-- **FIPS 140-only mode**: Packages listed in the `GODEBUG=fips140=only` test step (currently `security/aescrypt`, `security/sig`, and `security/token`) must keep passing with FIPS 140 enforced; use FIPS-approved constructions such as `cipher.NewGCMWithRandomNonce`. Add a package to that step (in both `build.sh` and `.github/workflows/build.yml`) once it passes.
+- **FIPS 140-only mode**: Packages listed in the `GODEBUG=fips140=only` test step (currently `http/webfile`, `security/aescrypt`, `security/sig`, and `security/token`) must keep passing with FIPS 140 enforced; use FIPS-approved constructions such as `cipher.NewGCMWithRandomNonce`. Add a package to that step (in both `build.sh` and `.github/workflows/build.yml`) once it passes.
 - **Fuzz testing**: Parsers and cryptographic verification paths must maintain native `Fuzz*` targets (`internal/netutil`, `security/aescrypt`, `security/passwd`, `security/sig`, `security/token`, `http/middleware/proxy`, `logging/handler/logfmt`, `config/dotenv`). Run modified fuzz targets with `go test -fuzz=<Target> -fuzztime=2s <pkg>`.
 
 ---
