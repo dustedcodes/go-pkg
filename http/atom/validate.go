@@ -24,19 +24,16 @@ func (c *checker) required(path, value string) {
 	}
 }
 
-// date checks an RFC 3339 timestamp; an empty value is only allowed when optional.
-func (c *checker) date(path, value string, required bool) {
-	if value == "" {
-		if required {
-			c.failf("%s is required", path)
-		}
-		return
+// date checks a required timestamp.
+func (c *checker) date(path string, t time.Time) {
+	if t.IsZero() {
+		c.failf("%s is required", path)
 	}
-	t, err := time.Parse(time.RFC3339, value)
-	switch {
-	case err != nil:
-		c.failf("%s must be an RFC 3339 timestamp", path)
-	case t.IsZero():
+}
+
+// optionalDate checks a timestamp that is omitted when nil.
+func (c *checker) optionalDate(path string, t *time.Time) {
+	if t != nil && t.IsZero() {
 		c.failf("%s must not be the zero time", path)
 	}
 }
@@ -112,8 +109,8 @@ func (c *checker) entry(path string, e *Entry, feedHasAuthor bool) {
 	}
 	c.required(path+".id", e.ID)
 	c.text(path+".title", e.Title, true)
-	c.date(path+".updated", e.Updated, true)
-	c.date(path+".published", e.Published, false)
+	c.date(path+".updated", e.Updated)
+	c.optionalDate(path+".published", e.Published)
 	switch {
 	case e.Author != nil:
 		c.person(path+".author", e.Author)
@@ -131,19 +128,19 @@ func (c *checker) entry(path string, e *Entry, feedHasAuthor bool) {
 	c.categories(path+".categories", e.Categories)
 	if e.Source != nil {
 		c.required(path+".source.id", e.Source.ID)
-		c.date(path+".source.updated", e.Source.Updated, false)
+		c.optionalDate(path+".source.updated", e.Source.Updated)
 	}
 }
 
 // validate checks the elements RFC 4287 requires: id, title and updated on
 // the feed and every entry, an author on the feed or on every entry, content
 // or an alternate link on every entry, href on links, name on people and term
-// on categories. Timestamps must be non-zero RFC 3339 values.
+// on categories. Timestamps must not be zero.
 func (f *Feed) validate() error {
 	var c checker
 	c.required("feed.id", f.ID)
 	c.text("feed.title", f.Title, true)
-	c.date("feed.updated", f.Updated, true)
+	c.date("feed.updated", f.Updated)
 	if f.Author != nil {
 		c.person("feed.author", f.Author)
 	}

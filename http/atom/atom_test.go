@@ -189,9 +189,7 @@ func TestToXMLValidation(t *testing.T) {
 		{"feed id blank", func(f *Feed) { f.ID = " \t" }, "feed.id is required"},
 		{"feed title missing", func(f *Feed) { f.Title = nil }, "feed.title is required"},
 		{"feed title xhtml", func(f *Feed) { f.Title.Type = "xhtml" }, "feed.title.type must be"},
-		{"feed updated missing", func(f *Feed) { f.Updated = "" }, "feed.updated is required"},
-		{"feed updated malformed", func(f *Feed) { f.Updated = "yesterday" }, "feed.updated must be an RFC 3339 timestamp"},
-		{"feed updated zero", func(f *Feed) { f.Updated = time.Time{}.Format(time.RFC3339) }, "feed.updated must not be the zero time"},
+		{"feed updated zero", func(f *Feed) { f.Updated = time.Time{} }, "feed.updated is required"},
 		{"feed author name", func(f *Feed) { f.Author.Name = "" }, "feed.author.name is required"},
 		{"feed contributor nil", func(f *Feed) { f.Contributors[0] = nil }, "feed.contributors[0] is nil"},
 		{"feed link href", func(f *Feed) { f.Links[0].Href = "" }, "feed.links[0].href is required"},
@@ -204,8 +202,8 @@ func TestToXMLValidation(t *testing.T) {
 		{"entry nil", func(f *Feed) { f.Entries[1] = nil }, "feed.entries[1] is nil"},
 		{"entry id", func(f *Feed) { f.Entries[1].ID = "" }, "feed.entries[1].id is required"},
 		{"entry title", func(f *Feed) { f.Entries[0].Title = nil }, "feed.entries[0].title is required"},
-		{"entry updated", func(f *Feed) { f.Entries[0].Updated = "2026-05-01" }, "feed.entries[0].updated must be an RFC 3339 timestamp"},
-		{"entry published", func(f *Feed) { f.Entries[0].Published = "May 1st" }, "feed.entries[0].published must be an RFC 3339 timestamp"},
+		{"entry updated zero", func(f *Feed) { f.Entries[0].Updated = time.Time{} }, "feed.entries[0].updated is required"},
+		{"entry published zero", func(f *Feed) { f.Entries[0].Published = new(time.Time) }, "feed.entries[0].published must not be the zero time"},
 		{"entry author name", func(f *Feed) { f.Entries[0].Author.Name = "" }, "feed.entries[0].author.name is required"},
 		{"entry author required without feed author", func(f *Feed) { f.Author = nil }, "feed.entries[1].author is required when the feed has no author"},
 		{"entry contributor", func(f *Feed) { f.Entries[0].Contributors[0].Name = "" }, "feed.entries[0].contributors[0].name is required"},
@@ -216,7 +214,7 @@ func TestToXMLValidation(t *testing.T) {
 		{"entry rights type", func(f *Feed) { f.Entries[0].Rights.Type = "x" }, "feed.entries[0].rights.type must be"},
 		{"entry category", func(f *Feed) { f.Entries[0].Categories[0].Term = "" }, "feed.entries[0].categories[0].term is required"},
 		{"entry source id", func(f *Feed) { f.Entries[0].Source.ID = "" }, "feed.entries[0].source.id is required"},
-		{"entry source updated", func(f *Feed) { f.Entries[0].Source.Updated = "x" }, "feed.entries[0].source.updated must be an RFC 3339 timestamp"},
+		{"entry source updated zero", func(f *Feed) { f.Entries[0].Source.Updated = new(time.Time) }, "feed.entries[0].source.updated must not be the zero time"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -245,7 +243,6 @@ func TestToXMLValidOptionalVariants(t *testing.T) {
 		{"every entry has an author", func(f *Feed) { f.Author = nil; f.Entries[1].Author = NewPerson("Dan") }},
 		{"empty text type means text", func(f *Feed) { f.Title.Type = "" }},
 		{"content without links", func(f *Feed) { f.Entries[0].Links = nil }},
-		{"offset timestamps", func(f *Feed) { f.Updated = "2022-10-27T22:07:58+01:00" }},
 		{"zero optional dates are omitted", func(f *Feed) {
 			f.Entries[0].SetPublished(time.Time{})
 			f.Entries[0].Source.SetUpdated(time.Time{})
@@ -264,12 +261,44 @@ func TestToXMLValidOptionalVariants(t *testing.T) {
 
 func TestZeroTimeClearsOptionalDates(t *testing.T) {
 	e := NewEntry("id", NewText("T"), testTime).SetPublished(testTime).SetPublished(time.Time{})
-	if e.Published != "" {
-		t.Errorf("Published = %q, want empty", e.Published)
+	if e.Published != nil {
+		t.Errorf("Published = %v, want nil", e.Published)
 	}
 	s := NewSource("s").SetUpdated(testTime).SetUpdated(time.Time{})
-	if s.Updated != "" {
-		t.Errorf("Source.Updated = %q, want empty", s.Updated)
+	if s.Updated != nil {
+		t.Errorf("Source.Updated = %v, want nil", s.Updated)
+	}
+}
+
+func TestTimestampFormat(t *testing.T) {
+	loc := time.FixedZone("", 3600)
+	tests := []struct {
+		name string
+		in   time.Time
+		want string
+	}{
+		{"utc", testTime, "<updated>2026-05-01T12:00:00Z</updated>"},
+		{"offset kept", time.Date(2022, 10, 27, 22, 7, 58, 0, loc), "<updated>2022-10-27T22:07:58+01:00</updated>"},
+		{"fractional seconds", testTime.Add(1500 * time.Millisecond), "<updated>2026-05-01T12:00:01.5Z</updated>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := NewFeed("urn:uuid:f", NewText("F"), tt.in).SetAuthor(NewPerson("A")).ToXML(XMLOptions{})
+			if err != nil {
+				t.Fatalf("ToXML: %v", err)
+			}
+			if !strings.Contains(string(data), tt.want) {
+				t.Errorf("output missing %q:\n%s", tt.want, data)
+			}
+		})
+	}
+}
+
+func TestToXMLEncodeError(t *testing.T) {
+	// time.Time cannot be written as RFC 3339 outside the years 0-9999.
+	f := NewFeed("urn:uuid:f", NewText("F"), time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)).SetAuthor(NewPerson("A"))
+	if _, err := f.ToXML(XMLOptions{}); !errors.Is(err, ErrEncode) {
+		t.Errorf("err = %v, want ErrEncode", err)
 	}
 }
 

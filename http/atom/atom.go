@@ -1,4 +1,7 @@
 // Package atom provides Atom syndication feed generation (RFC 4287).
+//
+// Timestamps are time.Time values written in RFC 3339 format (with
+// fractional seconds when the time has them) in the time's own location.
 package atom
 
 import (
@@ -21,6 +24,14 @@ const (
 	RelSelf      = "self"
 	RelVia       = "via"
 )
+
+// optionalTime returns nil for the zero time, so the element is omitted.
+func optionalTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
 
 // Link defines a reference from an entry or feed to a Web resource.
 type Link struct {
@@ -193,8 +204,8 @@ type Source struct {
 	ID string `xml:"id"`
 	// Title is the optional human-readable title of the source feed.
 	Title string `xml:"title,omitempty"`
-	// Updated is the optional RFC 3339 timestamp of the source feed's last update.
-	Updated string `xml:"updated,omitempty"`
+	// Updated is the optional time of the source feed's last update (omitted when nil).
+	Updated *time.Time `xml:"updated,omitempty"`
 }
 
 // NewSource creates a new Atom source.
@@ -217,11 +228,7 @@ func (s *Source) SetUpdated(updated time.Time) *Source {
 	if s == nil {
 		return nil
 	}
-	if updated.IsZero() {
-		s.Updated = ""
-	} else {
-		s.Updated = updated.Format(time.RFC3339)
-	}
+	s.Updated = optionalTime(updated)
 	return s
 }
 
@@ -257,8 +264,8 @@ type Entry struct {
 	ID string `xml:"id"`
 	// Title conveys a human-readable title for the entry (required).
 	Title *Text `xml:"title"`
-	// Updated is the RFC 3339 timestamp of the most recent significant update (required).
-	Updated string `xml:"updated"`
+	// Updated is the time of the most recent significant update (required, non-zero).
+	Updated time.Time `xml:"updated"`
 	// Author identifies the author of the entry (recommended).
 	Author *Person `xml:"author,omitempty"`
 	// Content contains or links to the full content of the entry (recommended).
@@ -271,8 +278,8 @@ type Entry struct {
 	Categories []*Category `xml:"category,omitempty"`
 	// Contributors holds optional contributors to the entry.
 	Contributors []*Person `xml:"contributor,omitempty"`
-	// Published is the optional RFC 3339 timestamp of initial publication.
-	Published string `xml:"published,omitempty"`
+	// Published is the optional time of initial publication (omitted when nil).
+	Published *time.Time `xml:"published,omitempty"`
 	// Rights conveys optional copyright or licensing information for the entry.
 	Rights *Text `xml:"rights,omitempty"`
 	// Source preserves metadata from the origin feed if the entry was copied.
@@ -284,7 +291,7 @@ func NewEntry(id string, title *Text, updated time.Time) *Entry {
 	return &Entry{
 		ID:      id,
 		Title:   title,
-		Updated: updated.Format(time.RFC3339),
+		Updated: updated,
 	}
 }
 
@@ -348,11 +355,7 @@ func (e *Entry) SetPublished(published time.Time) *Entry {
 	if e == nil {
 		return nil
 	}
-	if published.IsZero() {
-		e.Published = ""
-	} else {
-		e.Published = published.Format(time.RFC3339)
-	}
+	e.Published = optionalTime(published)
 	return e
 }
 
@@ -383,8 +386,8 @@ type Feed struct {
 	ID string `xml:"id"`
 	// Title conveys a human-readable title for the feed (required).
 	Title *Text `xml:"title"`
-	// Updated is the RFC 3339 timestamp of the most recent significant update (required).
-	Updated string `xml:"updated"`
+	// Updated is the time of the most recent significant update (required, non-zero).
+	Updated time.Time `xml:"updated"`
 	// Author identifies the author of the feed (strongly recommended).
 	Author *Person `xml:"author,omitempty"`
 	// Links holds references associated with the feed (strongly recommended).
@@ -412,7 +415,7 @@ func NewFeed(id string, title *Text, updated time.Time) *Feed {
 	return &Feed{
 		ID:      id,
 		Title:   title,
-		Updated: updated.Format(time.RFC3339),
+		Updated: updated,
 	}
 }
 
