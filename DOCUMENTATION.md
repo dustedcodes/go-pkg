@@ -153,7 +153,7 @@ trusted, err := env.Prefixes("TRUSTED_PROXIES", nil)
 
 **Purpose:** Build Atom 1.0 (RFC 4287) syndication feeds.
 
-**How it works:** Plain structs with `encoding/xml` tags, plus fluent `New*`/`Set*`/`Add*` builders that suit building a feed up in a loop. Timestamps passed as `time.Time` are formatted as RFC 3339. The Atom namespace is part of `Feed.XMLName`, so every feed is written as `<feed xmlns="http://www.w3.org/2005/Atom">`. `ToXML` first checks the feed against RFC 4287 and then marshals it, without modifying the feed.
+**How it works:** Plain structs with `encoding/xml` tags, plus fluent `New*`/`Set*`/`Add*` builders that suit building a feed up in a loop. Timestamps are `time.Time` fields (`Feed.Updated`, `Entry.Updated`) or `*time.Time` for optional ones (`Entry.Published`, `Source.Updated`, omitted when `nil`), written in RFC 3339 format in the time's own location, with fractional seconds when the time has them. The Atom namespace is part of `Feed.XMLName`, so every feed is written as `<feed xmlns="http://www.w3.org/2005/Atom">`. `ToXML` first checks the feed against RFC 4287 and then marshals it, without modifying the feed.
 
 **Key types:** `Feed`, `Entry`, `Text` (`NewText` for plain text, `NewHTML` for escaped HTML), `Person`, `Link`, `Category`, `Generator`, `Source`, `XMLOptions`.
 **Constants:** `ContentType` (`application/atom+xml; charset=utf-8`), `RelAlternate`, `RelSelf`, `RelEnclosure`, `RelRelated`, `RelVia`, `TypeText`, `TypeHTML`.
@@ -187,7 +187,7 @@ w.Write(body)
 **Be aware**
 
 - `XMLOptions{}` (the zero value) produces compact XML with the XML declaration. Set `Indent: true` for human-readable output or `OmitHeader: true` to drop the declaration.
-- `ToXML` rejects (with `ErrInvalid`) feeds that readers would reject: a missing or blank `id`, a missing `title`, a missing, malformed or zero `updated` (so don't pass a zero `time.Time` to `NewFeed`/`NewEntry`), a malformed `published`, no author on the feed unless every entry has one, an entry with neither content nor an alternate link (a link without `rel` counts as alternate), links without `href` or with a negative length, people without a name, categories without a term, `nil` items in slices, and text types other than `text`/`html` (`xhtml` is not supported).
+- `ToXML` rejects (with `ErrInvalid`) feeds that readers would reject: a missing or blank `id`, a missing `title`, a zero `updated` (so don't pass a zero `time.Time` to `NewFeed`/`NewEntry`), a non-nil but zero `published`/`source.updated`, no author on the feed unless every entry has one, an entry with neither content nor an alternate link (a link without `rel` counts as alternate), links without `href` or with a negative length, people without a name, categories without a term, `nil` items in slices, and text types other than `text`/`html` (`xhtml` is not supported).
 - Passing a zero `time.Time` to `SetPublished` / `Source.SetUpdated` clears the field so it's omitted.
 - `ID` values should be permanent. Changing them makes feed readers show entries as new.
 - `NewHTML` content is escaped in the XML and rendered as HTML by the feed reader. Sanitize user-supplied HTML before putting it in a feed.
@@ -198,12 +198,12 @@ w.Write(body)
 
 **Purpose:** Build RSS 2.0 feeds.
 
-**How it works:** Same struct + fluent builder approach as `atom`. Dates use `TimeFormat` (RFC 1123Z) **in the location of the `time.Time` you pass**, so call `.UTC()` if you want UTC output.
+**How it works:** Same struct + fluent builder approach as `atom`. Dates are `rss.Date` values (a `time.Time` wrapper) written in `TimeFormat` (RFC 1123Z) **in the location of the `time.Time` you pass**, so call `.UTC()` if you want UTC output. A zero `Date` is omitted. The feed is always written as `<rss version="2.0">` (also by plain `xml.Marshal`). `ToXML` first checks the feed against the RSS 2.0 specification and then marshals it, without modifying the feed.
 
-**Key types:** `Feed`, `Channel`, `Item`, `Image`, `GUID`, `Enclosure`, `Category`, `XMLOptions`.
+**Key types:** `Feed`, `Channel`, `Item`, `Image`, `GUID`, `Enclosure`, `Category`, `Date`, `XMLOptions`.
 **Constructors:** `NewFeed`, `NewChannel`, `NewImage`, `NewItem(title, description)`. RSS 2.0 requires an item to have a title or a description; pass `""` for the one you don't need.
 **Constants:** `ContentType` (`application/rss+xml; charset=utf-8`), `TimeFormat`.
-**Sentinels:** `ErrEncode` (returned by `ToXML` if XML encoding fails), `ErrUninitialized` (returned by `ToXML` on a nil `*Feed`).
+**Sentinels:** `ErrInvalid` (returned by `ToXML` when the feed breaks RSS 2.0, naming the field, e.g. `channel.items[2] needs a title or description`, and by `Date` when decoding a malformed date), `ErrEncode` (XML encoding failed), `ErrUninitialized` (nil `*Feed`).
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/rss"
@@ -212,6 +212,7 @@ ch := rss.NewChannel("My Podcast", "https://example.com", "Weekly episodes").
 	SetLanguage("en-gb").
 	SetManagingEditor("editor@example.com", "Jane Doe").
 	SetLastBuildDate(time.Now().UTC()).
+	SetTTL(time.Hour).
 	SetImage(rss.NewImage("https://example.com/logo.png", "My Podcast", "https://example.com"))
 
 ch.AddItem(
@@ -230,6 +231,9 @@ body, err := rss.NewFeed(ch).ToXML(rss.XMLOptions{Indent: true})
 
 - `SetAuthor`, `SetManagingEditor` and `SetWebMaster` clear the field if `email` is empty. RSS requires an email address there, so a name alone would be invalid.
 - Enclosure lengths are `int64`, so files over 2 GiB are fine.
+- `ToXML` rejects (with `ErrInvalid`): a missing channel or a blank channel `title`/`link`/`description`, items with neither title nor description, `nil` items, GUIDs and categories without a value, enclosures without `url`/`type` or with a negative length, images without `url`/`title`/`link` or larger than 144×400, contact fields (`author`, `managingEditor`, `webMaster`) that don't start with an email address, and a negative `TTL`.
+- `SetTTL` takes a `time.Duration` and rounds up to whole minutes, because RSS counts the TTL in minutes.
+- HTML in `description` is escaped in the XML and rendered by the feed reader. Sanitize user-supplied HTML before putting it in a feed.
 
 ---
 

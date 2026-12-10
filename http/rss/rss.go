@@ -17,15 +17,8 @@ const (
 	// TimeFormat is the RFC 1123Z date-time layout used by RSS 2.0 feeds.
 	TimeFormat = time.RFC1123Z
 
-	defaultRSSVersion = "2.0"
+	version = "2.0"
 )
-
-func formatTime(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.Format(TimeFormat)
-}
 
 func formatContact(email, name string) string {
 	if email == "" {
@@ -127,8 +120,8 @@ type Item struct {
 	Author string `xml:"author,omitempty"`
 	// Comments is the optional URL of a comments page for the item.
 	Comments string `xml:"comments,omitempty"`
-	// PubDate is the optional RFC 1123Z publication timestamp of the item.
-	PubDate string `xml:"pubDate,omitempty"`
+	// PubDate is the optional publication time of the item (omitted when zero).
+	PubDate Date `xml:"pubDate"`
 	// GUID uniquely identifies the item.
 	GUID *GUID `xml:"guid,omitempty"`
 	// Enclosure describes an optional media object attached to the item.
@@ -223,7 +216,7 @@ func (i *Item) SetPubDate(pubDate time.Time) *Item {
 	if i == nil {
 		return nil
 	}
-	i.PubDate = formatTime(pubDate)
+	i.PubDate = Date{pubDate}
 	return i
 }
 
@@ -255,17 +248,17 @@ type Channel struct {
 	ManagingEditor string `xml:"managingEditor,omitempty"`
 	// WebMaster is the optional technical contact email (and name).
 	WebMaster string `xml:"webMaster,omitempty"`
-	// PubDate is the optional RFC 1123Z publication timestamp for the channel.
-	PubDate string `xml:"pubDate,omitempty"`
-	// LastBuildDate is the optional RFC 1123Z timestamp of the last content change.
-	LastBuildDate string `xml:"lastBuildDate,omitempty"`
+	// PubDate is the optional publication time of the channel content (omitted when zero).
+	PubDate Date `xml:"pubDate"`
+	// LastBuildDate is the optional time of the last content change (omitted when zero).
+	LastBuildDate Date `xml:"lastBuildDate"`
 	// Generator identifies the program used to generate the channel.
 	Generator string `xml:"generator,omitempty"`
 	// Docs is an optional URL pointing to documentation for the RSS format used.
 	Docs string `xml:"docs,omitempty"`
 	// Categories lists optional taxonomy categories for the channel.
 	Categories []Category `xml:"category,omitempty"`
-	// TTL is the optional cache time-to-live in minutes.
+	// TTL is the optional cache time-to-live in whole minutes (see SetTTL).
 	TTL int `xml:"ttl,omitempty"`
 	// Image is an optional image displayed with the channel.
 	Image *Image `xml:"image,omitempty"`
@@ -326,7 +319,7 @@ func (c *Channel) SetPubDate(pubDate time.Time) *Channel {
 	if c == nil {
 		return nil
 	}
-	c.PubDate = formatTime(pubDate)
+	c.PubDate = Date{pubDate}
 	return c
 }
 
@@ -336,7 +329,7 @@ func (c *Channel) SetLastBuildDate(lastBuildDate time.Time) *Channel {
 	if c == nil {
 		return nil
 	}
-	c.LastBuildDate = formatTime(lastBuildDate)
+	c.LastBuildDate = Date{lastBuildDate}
 	return c
 }
 
@@ -370,12 +363,21 @@ func (c *Channel) AddCategory(value, domain string) *Channel {
 	return c
 }
 
-// SetTTL specifies the number of minutes a channel can be cached before refreshing.
-func (c *Channel) SetTTL(ttl int) *Channel {
+// SetTTL sets how long the channel may be cached before refreshing. RSS counts
+// the TTL in whole minutes, so ttl is rounded up to the next minute; a ttl of
+// zero or less clears it.
+func (c *Channel) SetTTL(ttl time.Duration) *Channel {
 	if c == nil {
 		return nil
 	}
-	c.TTL = ttl
+	c.TTL = 0
+	if ttl > 0 {
+		minutes := ttl / time.Minute
+		if ttl%time.Minute != 0 {
+			minutes++
+		}
+		c.TTL = int(minutes)
+	}
 	return c
 }
 
@@ -397,22 +399,31 @@ func (c *Channel) AddItem(item *Item) *Channel {
 	return c
 }
 
-// Feed represents a top-level RSS 2.0 document.
+// Feed represents a top-level RSS 2.0 document. It is always written as
+// <rss version="2.0">.
 type Feed struct {
-	// XMLName sets the root XML element name to <rss>.
+	// XMLName fixes the root element to <rss> when a feed is decoded.
 	XMLName xml.Name `xml:"rss"`
-	// Version specifies the RSS version attribute (defaults to "2.0" when empty).
-	Version string `xml:"version,attr"`
 	// Channel holds the channel metadata and items for the feed.
 	Channel *Channel `xml:"channel"`
 }
 
+// document is how a Feed is encoded: with the version attribute fixed to 2.0.
+type document struct {
+	XMLName xml.Name `xml:"rss"`
+	Version string   `xml:"version,attr"`
+	Channel *Channel `xml:"channel"`
+}
+
+// MarshalXML implements xml.Marshaler, so a Feed is always written as
+// <rss version="2.0">, even when encoded without ToXML.
+func (f Feed) MarshalXML(e *xml.Encoder, _ xml.StartElement) error {
+	return e.EncodeElement(document{Version: version, Channel: f.Channel}, xml.StartElement{Name: xml.Name{Local: "rss"}})
+}
+
 // NewFeed creates a new RSS 2.0 feed.
 func NewFeed(channel *Channel) *Feed {
-	return &Feed{
-		Version: defaultRSSVersion,
-		Channel: channel,
-	}
+	return &Feed{Channel: channel}
 }
 
 // XMLOptions configures XML serialization for Feed.ToXML.
@@ -424,29 +435,30 @@ type XMLOptions struct {
 	OmitHeader bool
 }
 
-func (f *Feed) toXML(opts XMLOptions) ([]byte, error) {
-	feedCopy := *f
-	if feedCopy.Version == "" {
-		feedCopy.Version = defaultRSSVersion
-	}
-	return xmlenc.Marshal(&feedCopy, opts.Indent, !opts.OmitHeader)
-}
-
 var (
 	// ErrEncode is returned by ToXML when the RSS feed cannot be encoded as XML.
 	ErrEncode = errors.New("rss: failed encoding XML")
 	// ErrUninitialized is returned by ToXML when called on a nil Feed.
 	ErrUninitialized = errors.New("rss: feed is nil")
+	// ErrInvalid is returned by ToXML when the feed lacks an element RSS 2.0
+	// requires or holds a malformed value, and when decoding a malformed date.
+	// The error message names the field, e.g.
+	// "rss: invalid feed: channel.items[2] needs a title or description".
+	ErrInvalid = errors.New("rss: invalid feed")
 )
 
-// ToXML returns the XML representation of the RSS feed.
-// If f.Version is empty, it defaults to "2.0" without mutating f.
-// Returns ErrUninitialized when f is nil.
+// ToXML validates the feed against the RSS 2.0 specification and returns its
+// XML representation. It returns an error wrapping ErrInvalid, naming the
+// offending field, instead of producing a feed that readers would reject, and
+// ErrUninitialized when f is nil. The feed is never modified.
 func (f *Feed) ToXML(opts XMLOptions) ([]byte, error) {
 	if f == nil {
 		return nil, ErrUninitialized
 	}
-	data, err := f.toXML(opts)
+	if err := f.validate(); err != nil {
+		return nil, err
+	}
+	data, err := xmlenc.Marshal(f, opts.Indent, !opts.OmitHeader)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrEncode, err)
 	}
