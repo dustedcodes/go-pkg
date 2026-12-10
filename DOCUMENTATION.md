@@ -1004,14 +1004,16 @@ s512, err := sig.New(sha512.New, key)
 - **Wire format:**
 
   ```
-  v1.<keyID>.<base64url( nonce || AES-GCM( base64url(data) "." expiryRFC3339Nano ) || tag )>
+  v1.<keyID>.<base64url( nonce || AES-GCM( expiry || data ) || tag )>
   ```
+
+  `expiry` is 12 bytes: the expiry time's Unix seconds (8 bytes) and nanoseconds (4 bytes), both big-endian. `data` follows as raw bytes, so there is no double encoding.
 
   The payload and expiry are **encrypted**, so clients can't read them, and **authenticated**, so they can't be changed.
 - **Kind binding:** The AAD is `"v1.<keyID>.<kind>"`. A token issued as `"password-reset"` won't validate as `"email-verify"`, even with the same key.
 - **Key rotation:** The generator encrypts with one key ID. The validator holds a key ring (`map[keyID]key`) and picks the key using the ID in the token. To rotate, add the new key to every validator, switch the generator to it, and remove the old key once its tokens have expired. No downtime is needed.
 - **Strict parsing:** Base64 decoding is strict (`RawURLEncoding.Strict()`), CR/LF is rejected, and `.` isn't allowed in `kind` or key IDs. Key IDs must match `[A-Za-z0-9_-]+`.
-- **Length limit:** Tokens are at most `MaxLength` (4096) bytes. `Validate` rejects longer input before decoding anything, and `Generate` returns `ErrTooLong` instead of issuing a token that wouldn't validate (or fit in a URL or cookie). That leaves about 2.2 KiB for `data` (slightly less with long key IDs).
+- **Length limit:** Tokens are at most `MaxLength` (4096) bytes. `Validate` rejects longer input before decoding anything, and `Generate` returns `ErrTooLong` instead of issuing a token that wouldn't validate (or fit in a URL or cookie). That leaves about 3 KiB for `data` (3027 bytes with a two-character key ID, slightly less with longer ones).
 
 **API**
 
@@ -1020,10 +1022,10 @@ s512, err := sig.New(sha512.New, key)
 | `NewGenerator(keyID, key) (*Generator, error)` | `key` is 16/24/32 bytes |
 | `(*Generator).Generate(kind, data, ttl) (string, error)` | `ttl > 0` |
 | `NewValidator(keys map[string][]byte) (*Validator, error)` | Key ring keyed by URL-safe key ID |
-| `(*Validator).Validate(kind, tok) (*Validated, error)` | Returns `Data`, `ValidUntil`, `KeyID` |
+| `(*Validator).Validate(kind, tok) (*Validated, error)` | Returns `Data`, `ExpiresAt` (UTC), `KeyID` |
 
 Sentinels:
-- **Validation:** `ErrExpired`, `ErrInvalid`, `ErrUnknownKeyID`, `ErrInvalidKind`, `ErrUninitialized`, `ErrTooLong` (wrapped together with `ErrInvalid`).
+- **Validation:** `ErrExpired` (an authentic token past its expiry; it does **not** wrap `ErrInvalid`, so check it first as in the example below), `ErrInvalid`, `ErrUnknownKeyID`, `ErrInvalidKind`, `ErrUninitialized`, `ErrTooLong` (wrapped together with `ErrInvalid`).
 - **Generation:** `ErrInvalidKind`, `ErrInvalidTTL`, `ErrTooLong`, `ErrGenerate`, `ErrUninitialized`.
 - **Construction:** `ErrInvalidKeyID`, `ErrInvalidKey` (also wraps the `aescrypt` error), `ErrNoKeys`.
 
@@ -1061,6 +1063,7 @@ userID := string(vt.Data)
 
 **Be aware**
 
+- A token is valid up to and including its expiry instant and expired from the next nanosecond. There's no clock-skew tolerance, so keep server clocks in sync (NTP) when generating and validating on different machines.
 - Tokens are **stateless**: there's no built-in revocation or one-time-use. For password resets and similar flows, record that a token has been used, or bind it to state that changes on use (e.g. include the current password-hash version in `data`).
 - Use a **distinct `kind`** per purpose. It's what stops a token issued for one flow from being accepted by another.
 - Key IDs are visible in the token. Don't put anything sensitive in them.

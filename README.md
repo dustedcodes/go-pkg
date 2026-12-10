@@ -215,7 +215,7 @@ val, err := token.NewValidator(map[string][]byte{
 	"k1": previousKey,
 	"k2": currentKey,
 })
-vt, err := val.Validate("session", tok) // vt.Data, vt.ValidUntil, vt.KeyID
+vt, err := val.Validate("session", tok) // vt.Data, vt.ExpiresAt, vt.KeyID
 ```
 
 ## Development
