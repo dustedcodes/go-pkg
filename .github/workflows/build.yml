@@ -40,7 +40,7 @@ jobs:
       - name: Test (FIPS 140-only mode)
         env:
           GODEBUG: fips140=only
-        run: go test -count=1 ./http/webfile/... ./security/aescrypt/... ./security/sig/... ./security/token/...
+        run: go test -count=1 ./...
 
   lint:
     name: Lint & Format
