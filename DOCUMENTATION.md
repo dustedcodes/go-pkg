@@ -784,7 +784,7 @@ handler := httplogger.Middleware(opts)(http.HandlerFunc(func(w http.ResponseWrit
 
 **Purpose:** Carry a `*slog.Logger` in `context.Context` and log through it.
 
-**How it works:** The logger is stored under a private context key. `FromContext` returns `slog.Default()` if the context is nil, has no logger, or holds a nil logger, so it never returns nil. The `Debug`/`Info`/`Warn`/`Error`/`LogAttrs` helpers pass `ctx` on to the handler, which keeps trace correlation working.
+**How it works:** The logger is stored under a private context key. `FromContext` returns `slog.Default()` if the context is nil, has no logger, or holds a nil logger, so it never returns nil. The `Debug`/`Info`/`Warn`/`Error`/`Log`/`LogAttrs` helpers pass `ctx` on to the handler, which keeps trace correlation working.
 
 | Function | Description |
 |---|---|
@@ -792,7 +792,8 @@ handler := httplogger.Middleware(opts)(http.HandlerFunc(func(w http.ResponseWrit
 | `FromContext(ctx)` | Retrieve the logger, never nil |
 | `With(ctx, args...)` / `WithAttrs(ctx, attrs...)` | Derive a context whose logger has extra attributes |
 | `WithGroup(ctx, name)` | Derive a context whose logger starts a group (empty name = no-op) |
-| `Debug`, `Info`, `Warn`, `Error`, `LogAttrs` | Log via the context's logger |
+| `Debug`, `Info`, `Warn`, `Error` | Log at that level via the context's logger |
+| `Log(ctx, level, msg, args...)` / `LogAttrs(ctx, level, msg, attrs...)` | Log at any level (including custom levels) via the context's logger |
 
 ```go
 import "github.com/dustedcodes/go-pkg/logging/slogctx"

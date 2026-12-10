@@ -72,6 +72,7 @@ func TestContextLoggingAndGroupHelpers(t *testing.T) {
 	Warn(ctx, "warn-msg", "q", 3)
 	Error(ctx, "err-msg", "q", 4)
 	LogAttrs(ctx, slog.LevelInfo, "attrs-msg", slog.Int("rows", 5))
+	Log(ctx, slog.LevelWarn+2, "log-msg", "q", 6)
 
 	out := buf.String()
 	for _, want := range []string{
@@ -83,6 +84,8 @@ func TestContextLoggingAndGroupHelpers(t *testing.T) {
 		"msg=err-msg",
 		"msg=attrs-msg",
 		"db.rows=5",
+		"level=WARN+2 msg=log-msg",
+		"db.q=6",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected %q in %q", want, out)
@@ -133,10 +136,11 @@ func TestAddSourceReportsCallerNotSlogctx(t *testing.T) {
 
 	Info(ctx, "from-info")
 	LogAttrs(ctx, slog.LevelInfo, "from-logattrs")
+	Log(ctx, slog.LevelInfo, "from-log")
 
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("expected 2 log lines, got %d: %q", len(lines), buf.String())
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 log lines, got %d: %q", len(lines), buf.String())
 	}
 	for _, line := range lines {
 		if !strings.Contains(line, "slogctx_test.go") {
