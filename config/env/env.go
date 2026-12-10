@@ -1,4 +1,8 @@
 // Package env provides typed environment variable getters with fallback defaults.
+//
+// Every getter trims surrounding whitespace (including the trailing newline that values
+// read from files often carry) and treats an unset, empty, or whitespace-only variable
+// as absent. Use os.LookupEnv for raw access.
 package env
 
 import (
@@ -22,141 +26,98 @@ var (
 	ErrInvalidValue = errors.New("env: invalid value")
 )
 
-// String returns the raw value of the environment variable key,
-// or fallback if key is not present.
-// Note: An explicitly set empty variable (KEY="") returns "".
-// Use TrimmedString when empty or whitespace-only values should also fall back and non-empty
-// values should be trimmed.
+// lookup returns the trimmed value of key and whether it is set to something other than
+// whitespace.
+func lookup(key string) (string, bool) {
+	val, _ := os.LookupEnv(key)
+	val = strings.TrimSpace(val)
+	return val, val != ""
+}
+
+// String returns the trimmed value of key, or fallback if key is unset, empty, or
+// whitespace-only.
 func String(key, fallback string) string {
-	if val, ok := os.LookupEnv(key); ok {
+	if val, ok := lookup(key); ok {
 		return val
 	}
 	return fallback
 }
 
-// TrimmedString returns the trimmed value of key, or fallback if key is unset
-// or contains only whitespace.
-func TrimmedString(key, fallback string) string {
-	if val, ok := os.LookupEnv(key); ok {
-		if trimmed := strings.TrimSpace(val); trimmed != "" {
-			return trimmed
-		}
-	}
-	return fallback
-}
-
-// Require returns the raw value of key, or an error wrapping ErrNotSet if key is unset or whitespace-only.
+// Require returns the trimmed value of key, or an error wrapping ErrNotSet if key is
+// unset, empty, or whitespace-only.
 func Require(key string) (string, error) {
-	val, ok := os.LookupEnv(key)
-	if !ok || strings.TrimSpace(val) == "" {
-		return "", fmt.Errorf("%w: %q", ErrNotSet, key)
+	if val, ok := lookup(key); ok {
+		return val, nil
 	}
-	return val, nil
+	return "", fmt.Errorf("%w: %q", ErrNotSet, key)
 }
 
-// Bool parses the environment variable key as a bool, returning fallback when key is
-// unset or whitespace-only. Parse errors wrap ErrInvalidValue and identify key without echoing the raw value.
+// parse returns fallback if key is unset or blank, and otherwise the trimmed value parsed
+// with p. Parse errors wrap ErrInvalidValue and identify key without echoing the value.
+func parse[T any](key string, fallback T, typeName string, p func(string) (T, error)) (T, error) {
+	val, ok := lookup(key)
+	if !ok {
+		return fallback, nil
+	}
+	v, err := p(val)
+	if err != nil {
+		var zero T
+		return zero, fmt.Errorf("%w: invalid %s for %q", ErrInvalidValue, typeName, key)
+	}
+	return v, nil
+}
+
+// Bool parses key with strconv.ParseBool (1, t, T, TRUE, true, True, 0, f, F, FALSE, false,
+// False; not "yes" or "on"), returning fallback when key is unset or blank. Parse errors wrap
+// ErrInvalidValue and identify key without echoing the raw value.
 func Bool(key string, fallback bool) (bool, error) {
-	val, ok := os.LookupEnv(key)
-	if !ok {
-		return fallback, nil
-	}
-	trimmed := strings.TrimSpace(val)
-	if trimmed == "" {
-		return fallback, nil
-	}
-	b, err := strconv.ParseBool(trimmed)
-	if err != nil {
-		return false, fmt.Errorf("%w: invalid bool for %q", ErrInvalidValue, key)
-	}
-	return b, nil
+	return parse(key, fallback, "bool", strconv.ParseBool)
 }
 
-// Int parses the environment variable key as an int, returning fallback when key is
-// unset or whitespace-only. Parse errors wrap ErrInvalidValue and identify key without echoing the raw value.
+// Int parses key as a base-10 int, returning fallback when key is unset or blank. Parse
+// errors (including overflow) wrap ErrInvalidValue and identify key without echoing the
+// raw value.
 func Int(key string, fallback int) (int, error) {
-	val, ok := os.LookupEnv(key)
-	if !ok {
-		return fallback, nil
-	}
-	trimmed := strings.TrimSpace(val)
-	if trimmed == "" {
-		return fallback, nil
-	}
-	i, err := strconv.Atoi(trimmed)
-	if err != nil {
-		return 0, fmt.Errorf("%w: invalid int for %q", ErrInvalidValue, key)
-	}
-	return i, nil
+	return parse(key, fallback, "int", strconv.Atoi)
 }
 
-// Int64 parses the environment variable key as an int64, returning fallback when key is
-// unset or whitespace-only. Parse errors wrap ErrInvalidValue and identify key without echoing the raw value.
+// Int64 parses key as a base-10 int64, returning fallback when key is unset or blank. Parse
+// errors (including overflow) wrap ErrInvalidValue and identify key without echoing the raw
+// value.
 func Int64(key string, fallback int64) (int64, error) {
-	val, ok := os.LookupEnv(key)
-	if !ok {
-		return fallback, nil
-	}
-	trimmed := strings.TrimSpace(val)
-	if trimmed == "" {
-		return fallback, nil
-	}
-	i, err := strconv.ParseInt(trimmed, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("%w: invalid int64 for %q", ErrInvalidValue, key)
-	}
-	return i, nil
+	return parse(key, fallback, "int64", func(s string) (int64, error) {
+		return strconv.ParseInt(s, 10, 64)
+	})
 }
 
-// Float64 parses the environment variable key as a finite float64, returning fallback when key is
-// unset or whitespace-only. NaN and +/-Inf are rejected. Parse errors wrap ErrInvalidValue and
+// Float64 parses key as a finite float64, returning fallback when key is unset or blank.
+// NaN, ±Inf, and out-of-range values are rejected. Parse errors wrap ErrInvalidValue and
 // identify key without echoing the raw value.
 func Float64(key string, fallback float64) (float64, error) {
-	val, ok := os.LookupEnv(key)
-	if !ok {
-		return fallback, nil
-	}
-	trimmed := strings.TrimSpace(val)
-	if trimmed == "" {
-		return fallback, nil
-	}
-	f, err := strconv.ParseFloat(trimmed, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-		return 0, fmt.Errorf("%w: invalid float64 for %q", ErrInvalidValue, key)
-	}
-	return f, nil
+	return parse(key, fallback, "float64", func(s string) (float64, error) {
+		f, err := strconv.ParseFloat(s, 64)
+		if err == nil && (math.IsNaN(f) || math.IsInf(f, 0)) {
+			err = ErrInvalidValue
+		}
+		return f, err
+	})
 }
 
-// Duration parses the environment variable key as a time.Duration, returning fallback
-// when key is unset or whitespace-only. Parse errors wrap ErrInvalidValue and identify key
-// without echoing the raw value.
+// Duration parses key with time.ParseDuration (e.g. "30s", "1h30m"), returning fallback
+// when key is unset or blank. Parse errors wrap ErrInvalidValue and identify key without
+// echoing the raw value.
 func Duration(key string, fallback time.Duration) (time.Duration, error) {
-	val, ok := os.LookupEnv(key)
-	if !ok {
-		return fallback, nil
-	}
-	trimmed := strings.TrimSpace(val)
-	if trimmed == "" {
-		return fallback, nil
-	}
-	d, err := time.ParseDuration(trimmed)
-	if err != nil {
-		return 0, fmt.Errorf("%w: invalid duration for %q", ErrInvalidValue, key)
-	}
-	return d, nil
+	return parse(key, fallback, "duration", time.ParseDuration)
 }
 
-// Strings splits the environment variable key by sep (default ","), trims whitespace from
-// each item, and omits empty entries. Returns a clone of fallback if key is unset or contains
-// no non-empty items.
+// Strings splits the value of key by sep, trims whitespace from each item, and omits empty
+// items. An empty sep means ",". Returns a copy of fallback if key is unset or contains no
+// non-empty items; the result never shares memory with fallback.
 func Strings(key, sep string, fallback []string) []string {
 	if sep == "" {
 		sep = ","
 	}
-	val, ok := os.LookupEnv(key)
-	if !ok || strings.TrimSpace(val) == "" {
-		return slices.Clone(fallback)
-	}
+	val, _ := lookup(key)
 	var out []string
 	for part := range strings.SplitSeq(val, sep) {
 		if trimmed := strings.TrimSpace(part); trimmed != "" {
@@ -172,26 +133,20 @@ func Strings(key, sep string, fallback []string) []string {
 // Prefixes parses a comma-separated list of CIDR prefixes (e.g., "10.0.0.0/8") and/or
 // bare IP addresses (e.g., "127.0.0.1", "::1") from key into normalized netip.Prefix values
 // (host bits masked, bare IPs converted to /32 or /128, and IPv4-mapped IPv6 prefixes unmapped
-// to native IPv4). Returns a clone of fallback when key is unset or contains no non-empty entries.
+// to native IPv4). Returns a copy of fallback when key is unset or contains no non-empty entries.
 // Parse errors wrap ErrInvalidValue and identify key without echoing the raw variable value.
 func Prefixes(key string, fallback []netip.Prefix) ([]netip.Prefix, error) {
-	val, ok := os.LookupEnv(key)
-	if !ok || strings.TrimSpace(val) == "" {
+	parts := Strings(key, ",", nil)
+	if len(parts) == 0 {
 		return slices.Clone(fallback), nil
 	}
-	var prefixes []netip.Prefix
-	for part := range strings.SplitSeq(val, ",") {
-		if strings.TrimSpace(part) == "" {
-			continue
-		}
+	prefixes := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
 		p, err := netutil.ParsePrefix(part)
 		if err != nil {
 			return nil, fmt.Errorf("%w: invalid prefix in %q", ErrInvalidValue, key)
 		}
 		prefixes = append(prefixes, p)
-	}
-	if len(prefixes) == 0 {
-		return slices.Clone(fallback), nil
 	}
 	return prefixes, nil
 }

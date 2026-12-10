@@ -105,21 +105,20 @@ vars, err := dotenv.Parse(strings.NewReader("PORT=8080\n# comment\nexport NAME='
 
 **Purpose:** Typed environment-variable getters with fallback defaults that return errors instead of silently swallowing bad values.
 
-**How it works:** Each getter reads the variable. If it's unset or whitespace-only, the fallback is returned with a `nil` error. If it's set but can't be parsed, an error wrapping `ErrInvalidValue` is returned. The error names the key but not the raw value.
+**How it works:** Each getter reads the variable and **trims surrounding whitespace**, including the trailing newline that values read from files (Kubernetes secret mounts, `$(cat file)`) often carry. If the variable is unset, empty or whitespace-only, the fallback is returned with a `nil` error. If it's set but can't be parsed, an error wrapping `ErrInvalidValue` is returned. The error names the key but not the raw value.
 
 **API**
 
 | Function | Unset / blank | Notes |
 |---|---|---|
-| `String(key, fallback) string` | fallback only if **unset** | `KEY=""` returns `""` |
-| `TrimmedString(key, fallback) string` | fallback if unset or blank | Trims whitespace |
-| `Require(key) (string, error)` | `ErrNotSet` | For mandatory settings |
-| `Bool(key, fallback) (bool, error)` | fallback | `strconv.ParseBool` syntax |
-| `Int`, `Int64` | fallback | |
-| `Float64(key, fallback)` | fallback | Rejects `NaN` and `±Inf` |
+| `String(key, fallback) string` | fallback | Trimmed value |
+| `Require(key) (string, error)` | `ErrNotSet` | Trimmed value; for mandatory settings |
+| `Bool(key, fallback) (bool, error)` | fallback | `strconv.ParseBool` syntax: `1`/`t`/`T`/`TRUE`/`true`/`True` and `0`/`f`/`F`/`FALSE`/`false`/`False` (not `yes`/`on`) |
+| `Int`, `Int64` | fallback | Base 10; overflow is an error |
+| `Float64(key, fallback)` | fallback | Rejects `NaN`, `±Inf` and out-of-range values |
 | `Duration(key, fallback)` | fallback | `time.ParseDuration` syntax, e.g. `30s` |
-| `Strings(key, sep, fallback) []string` | clone of fallback | Splits on `sep` (default `,`), trims, drops empties |
-| `Prefixes(key, fallback) ([]netip.Prefix, error)` | clone of fallback | Comma-separated CIDRs and/or bare IPs |
+| `Strings(key, sep, fallback) []string` | copy of fallback | Splits on `sep` (an empty `sep` means `,`), trims, drops empties |
+| `Prefixes(key, fallback) ([]netip.Prefix, error)` | copy of fallback | Comma-separated CIDRs and/or bare IPs |
 
 Sentinels: `ErrNotSet`, `ErrInvalidValue`.
 
@@ -143,7 +142,7 @@ trusted, err := env.Prefixes("TRUSTED_PROXIES", nil)
 
 **Be aware**
 
-- `String` and `TrimmedString` differ on purpose: `String` treats an explicit empty value as a real value; `TrimmedString` treats it as unset.
+- Every getter treats an explicitly empty value (`KEY=""`) like an unset one. If you need to tell the two apart, or need the untrimmed value, use `os.LookupEnv`.
 - `Prefixes` masks host bits (`10.1.2.3/8` becomes `10.0.0.0/8`) and converts IPv4-mapped IPv6 prefixes to native IPv4, so the result is ready to feed straight into `proxy`, `firewall` or `redirect`.
 
 ---
@@ -1147,8 +1146,8 @@ func run() error {
 		return err
 	}
 
-	isProd := env.TrimmedString("ENV", "dev") == "prod"
-	port := env.TrimmedString("PORT", "8080")
+	isProd := env.String("ENV", "dev") == "prod"
+	port := env.String("PORT", "8080")
 	trusted, err := env.Prefixes("TRUSTED_PROXIES", nil) // empty ⇒ forwarding headers ignored
 	if err != nil {
 		return err

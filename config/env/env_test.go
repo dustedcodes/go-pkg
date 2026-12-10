@@ -2,174 +2,205 @@ package env
 
 import (
 	"errors"
+	"math"
 	"net/netip"
+	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestGetters(t *testing.T) {
-	if got := String("UNSET_TEST_KEY", "fallback"); got != "fallback" {
-		t.Errorf("got %q, want fallback", got)
-	}
-	t.Setenv("TEST_STR_KEY", "value")
-	if got := String("TEST_STR_KEY", "fallback"); got != "value" {
-		t.Errorf("got %q, want value", got)
-	}
-	t.Setenv("TEST_EXPLICIT_EMPTY_STR", "")
-	if got := String("TEST_EXPLICIT_EMPTY_STR", "fallback"); got != "" {
-		t.Errorf("String(explicit empty) = %q, want \"\"", got)
-	}
-	t.Setenv("TEST_EMPTY_STR_KEY", "   ")
-	if got := TrimmedString("TEST_EMPTY_STR_KEY", "fallback"); got != "fallback" {
-		t.Errorf("TrimmedString = %q, want fallback", got)
-	}
-	t.Setenv("TEST_TRIMMED_STR_KEY", "  hello  ")
-	if got := TrimmedString("TEST_TRIMMED_STR_KEY", "fallback"); got != "hello" {
-		t.Errorf("TrimmedString = %q, want hello", got)
-	}
+const key = "GO_PKG_ENV_TEST"
 
-	if got, err := Bool("UNSET_BOOL_KEY", true); err != nil || !got {
-		t.Errorf("Bool unset = (%v, %v), want (true, nil)", got, err)
+// setEnv sets key to val for the test; unset is represented by a nil val.
+func setEnv(t *testing.T, val *string) {
+	t.Helper()
+	t.Setenv(key, "") // registers restoration of the original value
+	if val == nil {
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
-	t.Setenv("TEST_BOOL_KEY", " false ")
-	if got, err := Bool("TEST_BOOL_KEY", true); err != nil || got {
-		t.Errorf("Bool = (%v, %v), want (false, nil)", got, err)
-	}
-	t.Setenv("TEST_EMPTY_BOOL_KEY", "")
-	if got, err := Bool("TEST_EMPTY_BOOL_KEY", true); err != nil || !got {
-		t.Errorf("Bool empty = (%v, %v), want (true, nil)", got, err)
-	}
+	t.Setenv(key, *val)
+}
 
-	if got, err := Int("UNSET_INT_KEY", 42); err != nil || got != 42 {
-		t.Errorf("Int unset = (%d, %v), want (42, nil)", got, err)
-	}
-	t.Setenv("TEST_INT_KEY", " 99 ")
-	if got, err := Int("TEST_INT_KEY", 42); err != nil || got != 99 {
-		t.Errorf("Int = (%d, %v), want (99, nil)", got, err)
-	}
-	t.Setenv("TEST_EMPTY_INT_KEY", "  ")
-	if got, err := Int("TEST_EMPTY_INT_KEY", 42); err != nil || got != 42 {
-		t.Errorf("Int empty = (%d, %v), want (42, nil)", got, err)
-	}
+// blank lists the values every getter treats as absent.
+var blank = []*string{nil, new(""), new("   "), new("\t\n")}
 
-	if got, err := Duration("UNSET_DUR_KEY", 5*time.Second); err != nil || got != 5*time.Second {
-		t.Errorf("Duration unset = (%v, %v), want (5s, nil)", got, err)
+func TestString(t *testing.T) {
+	for _, val := range blank {
+		setEnv(t, val)
+		if got := String(key, "fb"); got != "fb" {
+			t.Errorf("String(%v) = %q, want fallback", val, got)
+		}
 	}
-	t.Setenv("TEST_DUR_KEY", " 2m ")
-	if got, err := Duration("TEST_DUR_KEY", 5*time.Second); err != nil || got != 2*time.Minute {
-		t.Errorf("Duration = (%v, %v), want (2m, nil)", got, err)
-	}
-	t.Setenv("TEST_EMPTY_DUR_KEY", "")
-	if got, err := Duration("TEST_EMPTY_DUR_KEY", 5*time.Second); err != nil || got != 5*time.Second {
-		t.Errorf("Duration empty = (%v, %v), want (5s, nil)", got, err)
+	for raw, want := range map[string]string{"abc": "abc", "  abc\n": "abc", "a b": "a b", "secret\r\n": "secret"} {
+		setEnv(t, new(raw))
+		if got := String(key, "fb"); got != want {
+			t.Errorf("String(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }
 
-func TestErrorReturningHelpersAndNoSecretLeak(t *testing.T) {
-	if _, err := Require("UNSET_REQUIRED_KEY"); !errors.Is(err, ErrNotSet) {
-		t.Fatalf("unset Require err = %v, want ErrNotSet", err)
+func TestRequire(t *testing.T) {
+	for _, val := range blank {
+		setEnv(t, val)
+		got, err := Require(key)
+		if !errors.Is(err, ErrNotSet) || got != "" || !strings.Contains(err.Error(), key) {
+			t.Errorf("Require(%v) = (%q, %v), want ErrNotSet naming the key", val, got, err)
+		}
 	}
-	t.Setenv("TEST_BLANK_REQUIRED_KEY", "   ")
-	if _, err := Require("TEST_BLANK_REQUIRED_KEY"); !errors.Is(err, ErrNotSet) {
-		t.Fatalf("blank Require err = %v, want ErrNotSet", err)
+	setEnv(t, new("  s3cr3t\n"))
+	if got, err := Require(key); err != nil || got != "s3cr3t" {
+		t.Errorf("Require = (%q, %v), want trimmed s3cr3t", got, err)
 	}
-	t.Setenv("TEST_REQUIRED_KEY", "ok")
-	if got, err := Require("TEST_REQUIRED_KEY"); err != nil || got != "ok" {
-		t.Fatalf("Require = (%q, %v)", got, err)
-	}
+}
 
-	t.Setenv("TEST_BAD_BOOL", "SECRET_BOOL")
-	if _, err := Bool("TEST_BAD_BOOL", false); !errors.Is(err, ErrInvalidValue) || strings.Contains(err.Error(), "SECRET_BOOL") {
-		t.Errorf("Bool bad value err = %v, want ErrInvalidValue without secret", err)
-	}
-	t.Setenv("TEST_BAD_DUR", "SECRET_DUR")
-	if _, err := Duration("TEST_BAD_DUR", time.Second); !errors.Is(err, ErrInvalidValue) || strings.Contains(err.Error(), "SECRET_DUR") {
-		t.Errorf("Duration bad value err = %v, want ErrInvalidValue without secret", err)
-	}
-	if got, err := Int64("UNSET_I64_KEY", 7); err != nil || got != 7 {
-		t.Errorf("Int64 unset = (%d, %v), want (7, nil)", got, err)
-	}
-	t.Setenv("TEST_BAD_I64", "SECRET_I64")
-	if _, err := Int64("TEST_BAD_I64", 0); !errors.Is(err, ErrInvalidValue) || strings.Contains(err.Error(), "SECRET_I64") {
-		t.Errorf("Int64 bad value err = %v, want ErrInvalidValue without secret", err)
-	}
-	if got, err := Float64("UNSET_F64_KEY", 2.5); err != nil || got != 2.5 {
-		t.Errorf("Float64 unset = (%v, %v), want (2.5, nil)", got, err)
-	}
-	t.Setenv("TEST_BAD_F64", "SECRET_F64")
-	if _, err := Float64("TEST_BAD_F64", 0); !errors.Is(err, ErrInvalidValue) || strings.Contains(err.Error(), "SECRET_F64") {
-		t.Errorf("Float64 bad value err = %v, want ErrInvalidValue without secret", err)
-	}
+// typedCase checks a typed getter against valid and invalid raw values.
+type typedCase[T comparable] struct {
+	name     string
+	get      func(string, T) (T, error)
+	fallback T
+	valid    map[string]T
+	invalid  []string
+}
 
-	secret := "TOP_SECRET_NOT_AN_INT"
-	t.Setenv("TEST_BAD_INT", secret)
-	_, err := Int("TEST_BAD_INT", 10)
-	if !errors.Is(err, ErrInvalidValue) {
-		t.Fatalf("Int bad value err = %v, want ErrInvalidValue", err)
-	}
-	if !strings.Contains(err.Error(), "TEST_BAD_INT") {
-		t.Errorf("error should include key name: %v", err)
-	}
-	if strings.Contains(err.Error(), secret) {
-		t.Errorf("error must not leak raw env var value: %v", err)
-	}
+func (tc typedCase[T]) run(t *testing.T) {
+	t.Helper()
+	t.Run(tc.name, func(t *testing.T) {
+		for _, val := range blank {
+			setEnv(t, val)
+			if got, err := tc.get(key, tc.fallback); err != nil || got != tc.fallback {
+				t.Errorf("blank %v = (%v, %v), want fallback %v", val, got, err, tc.fallback)
+			}
+		}
+		for raw, want := range tc.valid {
+			// Surrounding whitespace, such as a trailing newline from a file, is ignored.
+			for _, padded := range []string{raw, " " + raw + "\n", "\t" + raw + "\r\n"} {
+				setEnv(t, new(padded))
+				if got, err := tc.get(key, tc.fallback); err != nil || got != want {
+					t.Errorf("%q = (%v, %v), want %v", padded, got, err, want)
+				}
+			}
+		}
+		for _, raw := range tc.invalid {
+			setEnv(t, new(raw))
+			got, err := tc.get(key, tc.fallback)
+			var zero T
+			if !errors.Is(err, ErrInvalidValue) || got != zero {
+				t.Errorf("%q = (%v, %v), want (zero, ErrInvalidValue)", raw, got, err)
+				continue
+			}
+			if !strings.Contains(err.Error(), key) {
+				t.Errorf("%q: error %q does not name the key", raw, err)
+			}
+			if trimmed := strings.TrimSpace(raw); trimmed != "" && strings.Contains(err.Error(), trimmed) {
+				t.Errorf("%q: error %q echoes the value", raw, err)
+			}
+		}
+	})
+}
 
-	t.Setenv("TEST_I64", "1234567890123")
-	if got, i64Err := Int64("TEST_I64", 0); i64Err != nil || got != 1234567890123 {
-		t.Fatalf("Int64 = (%d, %v)", got, i64Err)
+func TestTypedGetters(t *testing.T) {
+	typedCase[bool]{
+		name: "Bool", get: Bool, fallback: true,
+		valid: map[string]bool{
+			"1": true, "t": true, "T": true, "TRUE": true, "true": true, "True": true,
+			"0": false, "f": false, "F": false, "FALSE": false, "false": false, "False": false,
+		},
+		invalid: []string{"yes", "no", "on", "off", "tRuE", "2", "SECRET_BOOL"},
+	}.run(t)
+
+	typedCase[int]{
+		name: "Int", get: Int, fallback: 42,
+		valid:   map[string]int{"0": 0, "8080": 8080, "-1": -1, "+7": 7, strconv.Itoa(math.MaxInt): math.MaxInt},
+		invalid: []string{"1.5", "0x10", "1_000", "8080abc", "99999999999999999999999", "SECRET_INT"},
+	}.run(t)
+
+	typedCase[int64]{
+		name: "Int64", get: Int64, fallback: 42,
+		valid:   map[string]int64{"9223372036854775807": math.MaxInt64, "-9223372036854775808": math.MinInt64},
+		invalid: []string{"9223372036854775808", "1e3", "SECRET_INT64"},
+	}.run(t)
+
+	typedCase[float64]{
+		name: "Float64", get: Float64, fallback: 0.5,
+		valid:   map[string]float64{"1.5": 1.5, "-2": -2, "1e3": 1000},
+		invalid: []string{"NaN", "nan", "Inf", "+Inf", "-Inf", "infinity", "1e999", "1,5", "SECRET_FLOAT"},
+	}.run(t)
+
+	typedCase[time.Duration]{
+		name: "Duration", get: Duration, fallback: time.Second,
+		valid:   map[string]time.Duration{"30s": 30 * time.Second, "1h30m": 90 * time.Minute, "-5ms": -5 * time.Millisecond, "0": 0},
+		invalid: []string{"30", "5 seconds", "1d", "SECRET_DURATION"},
+	}.run(t)
+}
+
+func TestStrings(t *testing.T) {
+	fallback := []string{"localhost"}
+	for _, val := range append(slices.Clone(blank), new(" , ,, ")) {
+		setEnv(t, val)
+		got := Strings(key, ",", fallback)
+		if !slices.Equal(got, fallback) {
+			t.Fatalf("Strings(%v) = %v, want fallback", val, got)
+		}
+		got[0] = "mutated"
+		if fallback[0] != "localhost" {
+			t.Fatal("changing the returned slice changed the caller's fallback")
+		}
 	}
-	t.Setenv("TEST_F64", "3.14")
-	if got, f64Err := Float64("TEST_F64", 0); f64Err != nil || got != 3.14 {
-		t.Fatalf("Float64 = (%v, %v)", got, f64Err)
+	for _, tc := range []struct {
+		raw, sep string
+		want     []string
+	}{
+		{"a,b,c", ",", []string{"a", "b", "c"}},
+		{" a , ,b,, c \n", ",", []string{"a", "b", "c"}},
+		{"a,b", "", []string{"a", "b"}},
+		{"a;b,c", ";", []string{"a", "b,c"}},
+		{"a :: b", "::", []string{"a", "b"}},
+		{"single", ",", []string{"single"}},
+	} {
+		setEnv(t, new(tc.raw))
+		if got := Strings(key, tc.sep, nil); !slices.Equal(got, tc.want) {
+			t.Errorf("Strings(%q, sep %q) = %v, want %v", tc.raw, tc.sep, got, tc.want)
+		}
 	}
-	for _, nonFinite := range []string{"NaN", "Inf", "-Inf", "+Inf"} {
-		t.Setenv("TEST_F64_NONFINITE", nonFinite)
-		if _, nfErr := Float64("TEST_F64_NONFINITE", 1.0); !errors.Is(nfErr, ErrInvalidValue) {
-			t.Errorf("Float64(%q) err = %v, want ErrInvalidValue", nonFinite, nfErr)
+}
+
+func TestPrefixes(t *testing.T) {
+	fallback := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	for _, val := range append(slices.Clone(blank), new(" , ")) {
+		setEnv(t, val)
+		got, err := Prefixes(key, fallback)
+		if err != nil || !slices.Equal(got, fallback) {
+			t.Fatalf("Prefixes(%v) = (%v, %v), want fallback", val, got, err)
+		}
+		got[0] = netip.Prefix{}
+		if !fallback[0].IsValid() {
+			t.Fatal("changing the returned slice changed the caller's fallback")
 		}
 	}
 
-	t.Setenv("TEST_SLICE", " a , b , , c ")
-	gotSlice := Strings("TEST_SLICE", "", nil)
-	if len(gotSlice) != 3 || gotSlice[0] != "a" || gotSlice[1] != "b" || gotSlice[2] != "c" {
-		t.Fatalf("Strings(default sep) = %#v", gotSlice)
+	setEnv(t, new(" 10.1.2.3/8, 127.0.0.1 ,::1,, ::ffff:192.168.1.5/112, fd00::1/8\n"))
+	got, err := Prefixes(key, nil)
+	want := []string{"10.0.0.0/8", "127.0.0.1/32", "::1/128", "192.168.0.0/16", "fd00::/8"}
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("Prefixes = (%v, %v), want %v", got, err, want)
 	}
-	t.Setenv("TEST_SLICE_PIPE", " x | y ")
-	gotPipe := Strings("TEST_SLICE_PIPE", "|", nil)
-	if len(gotPipe) != 2 || gotPipe[0] != "x" || gotPipe[1] != "y" {
-		t.Fatalf("Strings(custom sep) = %#v", gotPipe)
-	}
-
-	fallbackStrings := []string{"default"}
-	gotFallbackStrings := Strings("UNSET_STRINGS_KEY", ",", fallbackStrings)
-	gotFallbackStrings[0] = "mutated"
-	if fallbackStrings[0] != "default" {
-		t.Fatalf("Strings fallback slice was mutated: %#v", fallbackStrings)
-	}
-	t.Setenv("TEST_EMPTY_ITEMS", " , , ")
-	gotEmptyFallback := Strings("TEST_EMPTY_ITEMS", ",", fallbackStrings)
-	gotEmptyFallback[0] = "mutated"
-	if fallbackStrings[0] != "default" {
-		t.Fatalf("Strings empty-items fallback slice was mutated: %#v", fallbackStrings)
+	for i := range want {
+		if got[i].String() != want[i] {
+			t.Errorf("Prefixes[%d] = %v, want %s", i, got[i], want[i])
+		}
 	}
 
-	fallbackPrefixes := []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
-	if gotFallback, fbErr := Prefixes("UNSET_PREFIXES_KEY", fallbackPrefixes); fbErr != nil || len(gotFallback) != 1 || gotFallback[0] != fallbackPrefixes[0] {
-		t.Fatalf("Prefixes fallback = (%v, %v)", gotFallback, fbErr)
-	}
-
-	t.Setenv("TEST_PREFIXES", "10.0.0.0/8, 127.0.0.1, ::1")
-	prefixes, err := Prefixes("TEST_PREFIXES", nil)
-	if err != nil || len(prefixes) != 3 {
-		t.Fatalf("Prefixes = (%v, %v)", prefixes, err)
-	}
-	t.Setenv("TEST_BAD_PREFIXES", "SECRET_BAD_CIDR_VALUE")
-	_, badPrefErr := Prefixes("TEST_BAD_PREFIXES", nil)
-	if !errors.Is(badPrefErr, ErrInvalidValue) {
-		t.Fatalf("Prefixes bad value err = %v, want ErrInvalidValue", badPrefErr)
-	}
-	if strings.Contains(badPrefErr.Error(), "SECRET_BAD_CIDR_VALUE") {
-		t.Errorf("Prefixes error leaked raw env var value: %v", badPrefErr)
+	for _, raw := range []string{"10.0.0.0/8,SECRET_CIDR", "10.0.0.0/33", "[::1]", "10.0.0.1:80", "fe80::1%eth0"} {
+		setEnv(t, new(raw))
+		got, err := Prefixes(key, fallback)
+		if !errors.Is(err, ErrInvalidValue) || got != nil || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("Prefixes(%q) = (%v, %v), want (nil, ErrInvalidValue) without the value", raw, got, err)
+		}
 	}
 }
