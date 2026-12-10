@@ -440,35 +440,39 @@ http.ListenAndServe(":8080", stack(mux))
 
 ### `http/middleware/assets`
 
-**Purpose:** Bundle, minify, cache-bust and serve a site's CSS, JS and static files from a directory or an `embed.FS`.
+**Purpose:** Bundle, minify, cache-bust and serve a site's CSS, JS and static files from an `embed.FS` or a directory on disk.
 
 **How it works**
 
-1. At construction the asset root is walked **in lexical order**:
+1. At construction the `fs.FS` is walked **in lexical order**:
    - **`.css` files** are concatenated into one bundle and minified with `tdewolff/minify`.
    - **`.js` files** are concatenated (separated by `;`) into one bundle and minified.
-   - **Static files** with a known extension are indexed by their path relative to the root, e.g. `img/logo.svg` → `/img/logo.svg`. Built-in types are `.svg .png .jpg .jpeg .gif .webp .avif .ico .woff2 .woff .ttf .otf .wasm .txt .xml .json .webmanifest`. Add more with `ExtraMIMETypes`.
+   - **Static files** with a known extension are indexed by their path in the FS, e.g. `img/logo.svg` → `/img/logo.svg`, and get a SHA-256 `ETag`. Built-in types are `.svg .png .jpg .jpeg .gif .webp .avif .ico .woff2 .woff .ttf .otf .wasm .txt .xml .json .webmanifest`. Add more with `ExtraMIMETypes`.
    - Other extensions are skipped.
    - **Hidden files and directories** (`.git`, `.env`, …) are skipped, except `.well-known`.
-2. Each bundle is served at `/<first 32 hex chars of SHA-256>.css` / `.js`, with a strong `ETag`. The file name changes whenever the content changes, so you can give it a long `Cache-Control` safely.
-3. `Handler` serves bundle and static-file requests and passes everything else to `next`. Only `GET` and `HEAD` are allowed (`405` otherwise). Responses go through `http.ServeContent`, so conditional requests and ranges work.
-4. Disk files are opened via `os.OpenRoot`/`os.OpenInRoot`, so a request **can't escape the asset directory** through `..` or symlinks.
+2. Each bundle is served at `/<first 32 hex chars of SHA-256>.css` / `.js`, with a strong `ETag` and **always** `Cache-Control: public, max-age=31536000, immutable`: the file name changes whenever the content changes, so caching it forever is safe.
+3. Static files keep their names, so they get `Options.CacheControl` (if set) plus their `ETag`, which lets browsers revalidate cheaply even from an `embed.FS` (which has no modification times).
+4. `Handler` serves bundle and static-file requests and passes everything else to `next`. Only `GET` and `HEAD` are allowed (`405` otherwise). Responses go through `http.ServeContent`, so conditional requests and ranges work.
+5. To serve from disk, pass `root.FS()` of an `os.OpenRoot(dir)`: reads **can't escape the directory**, through `..` or symlinks. A symlink pointing outside makes `New` fail.
 
 **API**
 
 | | |
 |---|---|
-| `New(dirPath, Options) (*Middleware, error)` | Disk-backed. `dirPath` must exist and be non-empty. |
-| `NewFS(fs.FS, Options) (*Middleware, error)` | `embed.FS` or any other `fs.FS` |
+| `New(fs.FS, Options) (*Middleware, error)` | `embed.FS`, `os.OpenRoot(dir).FS()`, or any other `fs.FS` |
 | `(*Middleware).Handler(next) http.Handler` | The middleware |
 | `CSSPath()`, `JSPath()` | Current bundle URLs (`""` if there's no bundle) |
 | `CSSBundle()`, `JSBundle()` | Copies of `Bundle{Path, Contents, ETag}` |
 
-`Options`: `CacheControl` (sent when not in dev mode), `DevMode`, `Logger`, `ExtraMIMETypes`.
+`Options`:
+- `CacheControl`: sent with static files (not bundles) outside dev mode.
+- `DevMode`: see below.
+- `Logger`: receives one `Info` summary per build, and per-file details at `Debug`.
+- `ExtraMIMETypes`.
 
-Sentinels: `ErrInvalidDirPath` (empty, missing or not a directory), `ErrNilFS`, `ErrBuild` (walking, reading or minifying the sources failed; wraps the cause).
+Sentinels: `ErrNilFS`, `ErrBuild` (walking, reading or minifying the sources failed; wraps the cause).
 
-A nil `*Middleware` doesn't panic: the accessors return empty values and `Handler` passes every request to `next`.
+A nil or zero-value `*Middleware` doesn't panic: the accessors return empty values and `Handler` passes every request to `next`.
 
 **Usage**
 
@@ -479,8 +483,8 @@ import "github.com/dustedcodes/go-pkg/http/middleware/assets"
 var publicFS embed.FS
 
 sub, _ := fs.Sub(publicFS, "public")
-am, err := assets.NewFS(sub, assets.Options{
-	CacheControl:   "public, max-age=31536000, immutable",
+am, err := assets.New(sub, assets.Options{
+	CacheControl:   "public, max-age=3600", // static files only; bundles are always immutable
 	ExtraMIMETypes: map[string]string{".pdf": "application/pdf"},
 })
 if err != nil {
@@ -497,16 +501,25 @@ http.ListenAndServe(":8080", am.Handler(mux))
 Local development with live reload from disk:
 
 ```go
-am, err := assets.New("./public", assets.Options{DevMode: true, Logger: slog.Default()})
-// bundles are served at /output.dev.css and /output.dev.js and rebuilt on every request
+root, err := os.OpenRoot("public")
+if err != nil {
+	log.Fatal(err)
+}
+defer root.Close()
+
+am, err := assets.New(root.FS(), assets.Options{DevMode: true, Logger: slog.Default()})
+// bundles are served at /output.dev.css and /output.dev.js with Cache-Control: no-cache
 ```
 
 **Be aware**
 
 - **Bundle order is alphabetical by path.** If one CSS or JS file depends on another, name them so they sort correctly (e.g. `00-reset.css`, `10-layout.css`).
 - **Bundle paths change on every content change.** Always read them through `CSSPath()`/`JSPath()`; never hard-code them.
-- `DevMode` re-walks and re-minifies the directory **on every request** for disk-backed `New`. Never enable it in production. It is ignored by `NewFS`.
+- **Don't give static files an `immutable` `CacheControl`.** Their URLs don't change when their content does, so browsers would keep stale copies. A short `max-age` (or `no-cache`) plus the `ETag` is the safe choice.
+- Without `DevMode`, everything is read once in `New`: changes on disk are only picked up after a restart.
+- `DevMode` re-walks and re-minifies everything **on every request for a bundle or static file** (page requests are left alone, so a broken asset only fails asset requests). Never enable it in production, and don't combine it with `embed.FS`, which can't change.
 - Every `.css`/`.js` file under the root goes into the bundle. Keep source maps, vendor bundles you don't want merged, and test files elsewhere.
+- Only put developer-controlled files in the asset FS. An `.svg` can contain script, so never serve user uploads from it.
 
 ---
 
@@ -1206,8 +1219,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	staticAssets, err := assets.NewFS(public, assets.Options{
-		CacheControl: "public, max-age=31536000, immutable",
+	staticAssets, err := assets.New(public, assets.Options{
+		CacheControl: "public, max-age=3600", // bundles are always immutable
 	})
 	if err != nil {
 		return err

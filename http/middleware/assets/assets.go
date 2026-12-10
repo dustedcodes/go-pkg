@@ -1,9 +1,17 @@
 // Package assets provides HTTP middleware for bundling, minifying, cache-busting,
-// and serving static web assets.
+// and serving static web assets from an fs.FS.
+//
+// All .css files are bundled and minified into one stylesheet and all .js
+// files into one script, each served at a content-hashed path such as
+// "/<hash>.css" with an immutable Cache-Control header. Files with a known
+// static extension (images, fonts, manifests, …) are served at their own
+// path with a SHA-256 ETag. Hidden files and directories are skipped, except
+// ".well-known".
 package assets
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,8 +21,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -26,19 +33,22 @@ import (
 )
 
 var (
-	// ErrInvalidDirPath indicates that the dirPath passed to New is empty, does not exist,
-	// or is not a directory.
-	ErrInvalidDirPath = errors.New("assets: invalid dirPath")
-	// ErrNilFS indicates that a nil fs.FS was passed to NewFS.
+	// ErrNilFS indicates that a nil fs.FS was passed to New.
 	ErrNilFS = errors.New("assets: fsys must not be nil")
 	// ErrBuild indicates that walking, reading, or minifying the asset sources failed.
 	ErrBuild = errors.New("assets: failed building assets")
 )
 
-type staticFile struct {
-	relPath     string
-	contentType string
-}
+const (
+	// bundleCacheControl is sent with bundles outside DevMode: their path
+	// changes whenever their content does, so they can be cached forever.
+	bundleCacheControl = "public, max-age=31536000, immutable"
+	// devCacheControl makes browsers revalidate every asset in DevMode.
+	devCacheControl = "no-cache"
+
+	cssContentType = "text/css; charset=utf-8"
+	jsContentType  = "text/javascript; charset=utf-8"
+)
 
 // Bundle holds a minified, versioned virtual asset bundle (CSS or JS).
 // Path is empty when no source files were bundled.
@@ -52,14 +62,26 @@ type Bundle struct {
 	ETag string
 }
 
-// Options configures an assets Middleware created with New or NewFS.
+type staticFile struct {
+	name        string // slash-separated path inside the FS
+	contentType string
+	etag        string
+}
+
+// Options configures an assets Middleware created with New.
 type Options struct {
-	// CacheControl sets the Cache-Control response header when DevMode is false.
+	// CacheControl sets the Cache-Control header of static files (not bundles)
+	// outside DevMode. Static files keep their names when their content
+	// changes, so prefer a short max-age or "no-cache" over "immutable".
+	// Bundles always get "public, max-age=31536000, immutable" outside DevMode.
 	CacheControl string
-	// DevMode reloads and re-minifies assets on each request and disables Cache-Control.
-	// Only applies to disk-backed middlewares created with New; ignored by NewFS.
+	// DevMode rebuilds all assets on every request for a bundle or static file,
+	// serves bundles at fixed "/output.dev.css" and "/output.dev.js" paths, and
+	// sends "Cache-Control: no-cache". Use it with an on-disk FS during local
+	// development; leave it off in production and with embed.FS.
 	DevMode bool
-	// Logger receives asset indexing and reload messages when non-nil.
+	// Logger receives a summary of every build at Info level (Debug for DevMode
+	// rebuilds) and per-file details at Debug level when non-nil.
 	Logger *slog.Logger
 	// ExtraMIMETypes registers additional file extensions (e.g., ".pdf": "application/pdf")
 	// to be indexed and served as static files, or overrides built-in MIME mappings.
@@ -68,75 +90,42 @@ type Options struct {
 	ExtraMIMETypes map[string]string
 }
 
-// Middleware serves bundled CSS/JS and static files from a directory or an fs.FS.
+// Middleware serves bundled CSS/JS and static files from an fs.FS.
 // Use CSSPath, JSPath, CSSBundle, and JSBundle for race-free concurrent access to bundle metadata.
 type Middleware struct {
-	mu             sync.RWMutex
-	css            *Bundle
-	js             *Bundle
-	files          map[string]staticFile
-	extraMIMETypes map[string]string
-	dirPath        string
+	mu    sync.RWMutex
+	css   Bundle
+	js    Bundle
+	files map[string]staticFile
+
 	fsys           fs.FS
-	cacheDirective string
+	extraMIMETypes map[string]string
+	cacheControl   string
 	devMode        bool
 	logger         *slog.Logger
 }
 
-// New initializes a disk-backed asset middleware using structured Options.
-// dirPath must be a non-empty path to an existing directory. Returned errors wrap
-// ErrInvalidDirPath or ErrBuild.
-func New(dirPath string, opts Options) (*Middleware, error) {
-	trimmed := strings.TrimSpace(dirPath)
-	if trimmed == "" {
-		return nil, fmt.Errorf("%w: must not be empty", ErrInvalidDirPath)
-	}
-	cleaned, err := filepath.Abs(filepath.Clean(trimmed))
-	if err != nil {
-		return nil, fmt.Errorf("%w %q: %w", ErrInvalidDirPath, trimmed, err)
-	}
-	info, err := os.Stat(cleaned)
-	if err != nil {
-		return nil, fmt.Errorf("%w %q: %w", ErrInvalidDirPath, cleaned, err)
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("%w %q: not a directory", ErrInvalidDirPath, cleaned)
-	}
-
-	m := &Middleware{
-		css:            &Bundle{},
-		js:             &Bundle{},
-		files:          map[string]staticFile{},
-		extraMIMETypes: normalizeExtraMIMETypes(opts.ExtraMIMETypes),
-		dirPath:        cleaned,
-		cacheDirective: opts.CacheControl,
-		devMode:        opts.DevMode,
-		logger:         opts.Logger,
-	}
-	if err := m.initAssets(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrBuild, err)
-	}
-	return m, nil
-}
-
-// NewFS initializes an fs.FS-backed asset middleware (such as embed.FS) using structured Options.
-// Options.DevMode is ignored by NewFS so embedded filesystems are never re-minified per request.
-// Returned errors wrap ErrNilFS or ErrBuild.
-func NewFS(fsys fs.FS, opts Options) (*Middleware, error) {
+// New builds the asset bundles and static file index from fsys. Use an
+// embed.FS in production, or os.OpenRoot(dir) and its FS method to read from
+// disk without escaping dir (keep the root open while the Middleware is in
+// use). Returned errors wrap ErrNilFS or ErrBuild.
+func New(fsys fs.FS, opts Options) (*Middleware, error) {
 	if fsys == nil {
 		return nil, ErrNilFS
 	}
-	m := &Middleware{
-		css:            &Bundle{},
-		js:             &Bundle{},
-		files:          map[string]staticFile{},
-		extraMIMETypes: normalizeExtraMIMETypes(opts.ExtraMIMETypes),
-		fsys:           fsys,
-		cacheDirective: opts.CacheControl,
-		logger:         opts.Logger,
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
-	if err := m.initAssets(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrBuild, err)
+	m := &Middleware{
+		fsys:           fsys,
+		extraMIMETypes: normalizeExtraMIMETypes(opts.ExtraMIMETypes),
+		cacheControl:   opts.CacheControl,
+		devMode:        opts.DevMode,
+		logger:         logger,
+	}
+	if err := m.build(context.Background(), slog.LevelInfo); err != nil {
+		return nil, err
 	}
 	return m, nil
 }
@@ -171,9 +160,6 @@ func (m *Middleware) CSSPath() string {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.css == nil {
-		return ""
-	}
 	return m.css.Path
 }
 
@@ -185,9 +171,6 @@ func (m *Middleware) JSPath() string {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.js == nil {
-		return ""
-	}
 	return m.js.Path
 }
 
@@ -198,14 +181,7 @@ func (m *Middleware) CSSBundle() Bundle {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.css == nil {
-		return Bundle{}
-	}
-	return Bundle{
-		Path:     m.css.Path,
-		Contents: bytes.Clone(m.css.Contents),
-		ETag:     m.css.ETag,
-	}
+	return cloneBundle(m.css)
 }
 
 // JSBundle returns a race-free copy of the current JS bundle (or an empty Bundle when m is nil).
@@ -215,149 +191,110 @@ func (m *Middleware) JSBundle() Bundle {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.js == nil {
-		return Bundle{}
-	}
-	return Bundle{
-		Path:     m.js.Path,
-		Contents: bytes.Clone(m.js.Contents),
-		ETag:     m.js.ETag,
-	}
+	return cloneBundle(m.js)
+}
+
+func cloneBundle(b Bundle) Bundle {
+	b.Contents = bytes.Clone(b.Contents)
+	return b
 }
 
 // Handler returns an HTTP middleware that serves bundled CSS/JS and indexed static assets,
-// passing unmatched requests to next. When m is nil, every request is passed to next.
-// If next is nil, http.NotFoundHandler() is used.
+// passing unmatched requests to next. When m is nil or was not created with New, every
+// request is passed to next. If next is nil, http.NotFoundHandler() is used.
 func (m *Middleware) Handler(next http.Handler) http.Handler {
 	if next == nil {
 		next = http.NotFoundHandler()
 	}
-	if m == nil {
+	if m == nil || m.fsys == nil {
 		return next
 	}
-	return http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			// During development hot reload assets safely under a write lock.
-			if m.devMode {
-				if err := m.initAssets(); err != nil {
-					if m.logger != nil {
-						m.logger.ErrorContext(r.Context(), "Failed to reload assets in dev mode", slog.Any("error", err))
-					}
-					http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-					return
-				}
-			}
-
-			path := r.URL.Path
-
-			m.mu.RLock()
-			cssBundle := m.css
-			jsBundle := m.js
-			asset, hasAsset := m.files[path]
-			m.mu.RUnlock()
-
-			// CSS bundle request:
-			if cssBundle != nil && cssBundle.Path != "" && path == cssBundle.Path {
-				m.serveBundle(w, r, cssBundle, "text/css; charset=utf-8")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		urlPath := r.URL.Path
+		if m.devMode && m.isAssetPath(urlPath) {
+			if err := m.build(r.Context(), slog.LevelDebug); err != nil {
+				m.logger.ErrorContext(r.Context(), "Failed to rebuild assets in dev mode", slog.Any("error", err))
+				http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 				return
 			}
+		}
 
-			// JS bundle request:
-			if jsBundle != nil && jsBundle.Path != "" && path == jsBundle.Path {
-				m.serveBundle(w, r, jsBundle, "text/javascript; charset=utf-8")
-				return
-			}
+		m.mu.RLock()
+		cssBundle, jsBundle := m.css, m.js
+		file, isFile := m.files[urlPath]
+		m.mu.RUnlock()
 
-			// Static files (images, icons, web manifests, etc.):
-			if hasAsset {
-				m.serveStaticFile(w, r, asset)
-				return
-			}
-
+		switch {
+		case cssBundle.Path != "" && urlPath == cssBundle.Path:
+			m.serveBundle(w, r, cssBundle, cssContentType)
+		case jsBundle.Path != "" && urlPath == jsBundle.Path:
+			m.serveBundle(w, r, jsBundle, jsContentType)
+		case isFile:
+			m.serveFile(w, r, file)
+		default:
 			next.ServeHTTP(w, r)
-		},
-	)
+		}
+	})
 }
 
-func (m *Middleware) serveBundle(w http.ResponseWriter, r *http.Request, bundle *Bundle, contentType string) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
-		return
+// isAssetPath reports whether a request for urlPath could be served by the
+// middleware: a bundle or a file with a static extension. In DevMode only
+// these requests trigger a rebuild, so page requests never fail because of
+// a broken asset.
+func (m *Middleware) isAssetPath(urlPath string) bool {
+	ext := strings.ToLower(path.Ext(urlPath))
+	if ext == ".css" || ext == ".js" {
+		return true
 	}
-	if !m.devMode && m.cacheDirective != "" {
-		w.Header().Set("Cache-Control", m.cacheDirective)
-	}
-	if bundle.ETag != "" {
-		w.Header().Set("ETag", bundle.ETag)
-	}
-	w.Header().Set("Content-Type", contentType)
-	http.ServeContent(w, r, bundle.Path, time.Time{}, bytes.NewReader(bundle.Contents))
+	_, ok := m.contentType(ext)
+	return ok
 }
 
-func (m *Middleware) serveStaticFile(w http.ResponseWriter, r *http.Request, asset staticFile) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
-		return
+// allowMethod answers non-GET/HEAD requests with 405 and reports whether to continue.
+func allowMethod(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
 	}
-	if m.fsys != nil {
-		m.serveStaticFromFS(w, r, asset)
-		return
-	}
-
-	f, err := os.OpenInRoot(m.dirPath, asset.relPath)
-	if err != nil {
-		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
-		return
-	}
-	defer func() {
-		//nolint:errcheck,gosec // Closing read-only asset file after serving.
-		_ = f.Close()
-	}()
-
-	info, err := f.Stat()
-	if err != nil {
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-	if info.IsDir() {
-		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
-		return
-	}
-
-	if !m.devMode && m.cacheDirective != "" {
-		w.Header().Set("Cache-Control", m.cacheDirective)
-	}
-	w.Header().Set("Content-Type", asset.contentType)
-	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+	w.Header().Set("Allow", "GET, HEAD")
+	http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+	return false
 }
 
-func (m *Middleware) serveStaticFromFS(w http.ResponseWriter, r *http.Request, asset staticFile) {
-	f, err := m.fsys.Open(asset.relPath)
-	if err != nil {
-		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
+func (m *Middleware) serveBundle(w http.ResponseWriter, r *http.Request, b Bundle, contentType string) {
+	if !allowMethod(w, r) {
 		return
 	}
-	defer func() {
-		//nolint:errcheck,gosec // Closing read-only embedded asset file after serving.
-		_ = f.Close()
-	}()
-
-	info, err := f.Stat()
-	if err != nil {
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-	if info.IsDir() {
-		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
-		return
-	}
-
-	var content io.ReadSeeker
-	if rs, ok := f.(io.ReadSeeker); ok {
-		content = rs
+	h := w.Header()
+	if m.devMode {
+		h.Set("Cache-Control", devCacheControl)
 	} else {
+		h.Set("Cache-Control", bundleCacheControl)
+	}
+	h.Set("ETag", b.ETag)
+	h.Set("Content-Type", contentType)
+	http.ServeContent(w, r, b.Path, time.Time{}, bytes.NewReader(b.Contents))
+}
+
+func (m *Middleware) serveFile(w http.ResponseWriter, r *http.Request, file staticFile) {
+	if !allowMethod(w, r) {
+		return
+	}
+	f, err := m.fsys.Open(file.name)
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
+		return
+	}
+	defer func() {
+		//nolint:errcheck,gosec // Closing a read-only asset file after serving.
+		_ = f.Close()
+	}()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
+		return
+	}
+	content, ok := f.(io.ReadSeeker)
+	if !ok {
 		data, err := io.ReadAll(f)
 		if err != nil {
 			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
@@ -366,14 +303,19 @@ func (m *Middleware) serveStaticFromFS(w http.ResponseWriter, r *http.Request, a
 		content = bytes.NewReader(data)
 	}
 
-	if !m.devMode && m.cacheDirective != "" {
-		w.Header().Set("Cache-Control", m.cacheDirective)
+	h := w.Header()
+	switch {
+	case m.devMode:
+		h.Set("Cache-Control", devCacheControl)
+	case m.cacheControl != "":
+		h.Set("Cache-Control", m.cacheControl)
 	}
-	w.Header().Set("Content-Type", asset.contentType)
+	h.Set("ETag", file.etag)
+	h.Set("Content-Type", file.contentType)
 	http.ServeContent(w, r, info.Name(), info.ModTime(), content)
 }
 
-func (m *Middleware) resolveStaticContentType(ext string) (string, bool) {
+func (m *Middleware) contentType(ext string) (string, bool) {
 	if ct, ok := m.extraMIMETypes[ext]; ok {
 		return ct, true
 	}
@@ -381,7 +323,7 @@ func (m *Middleware) resolveStaticContentType(ext string) (string, bool) {
 }
 
 func staticContentType(ext string) (string, bool) {
-	switch strings.ToLower(ext) {
+	switch ext {
 	case ".svg":
 		return "image/svg+xml", true
 	case ".png":
@@ -417,174 +359,139 @@ func staticContentType(ext string) (string, bool) {
 	}
 }
 
-func shortSHA256Hex(content string) string {
-	sum := sha256.Sum256([]byte(content))
-	return hex.EncodeToString(sum[:16])
+// etag returns a quoted strong ETag from the first 16 bytes of a SHA-256 sum.
+func etag(sum []byte) string {
+	return `"` + hex.EncodeToString(sum[:16]) + `"`
 }
 
 func isHiddenEntry(name string) bool {
 	return strings.HasPrefix(name, ".") && name != "." && name != ".well-known"
 }
 
-func (m *Middleware) initAssets() error {
-	logInfo := func(msg, path string) {
-		if m.logger != nil {
-			m.logger.Info(msg, slog.String("asset", path))
-		}
+// hashFile returns the ETag of a static file, or ok=false when the entry
+// resolves to a directory (e.g. a symlink to one) and must not be served.
+func (m *Middleware) hashFile(name string) (tag string, ok bool, err error) {
+	f, err := m.fsys.Open(name)
+	if err != nil {
+		return "", false, err
 	}
+	defer func() {
+		//nolint:errcheck,gosec // Closing a read-only asset file after hashing.
+		_ = f.Close()
+	}()
+	info, err := f.Stat()
+	if err != nil {
+		return "", false, err
+	}
+	if info.IsDir() {
+		return "", false, nil
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", false, err
+	}
+	return etag(h.Sum(nil)), true, nil
+}
 
-	var cssBuilder bytes.Buffer
-	var jsBuilder bytes.Buffer
+// build walks the FS, bundles and minifies CSS/JS, indexes static files and
+// swaps the result in under the write lock. The summary is logged at level.
+func (m *Middleware) build(ctx context.Context, level slog.Level) error {
+	var cssSrc, jsSrc bytes.Buffer
 	files := map[string]staticFile{}
 
-	handleEntry := func(relPath string, readFile func() ([]byte, error)) error {
-		ext := strings.ToLower(filepath.Ext(relPath))
-		if contentType, ok := m.resolveStaticContentType(ext); ok {
-			key := "/" + filepath.ToSlash(relPath)
-			logInfo("Indexing asset", key)
-			files[key] = staticFile{
-				relPath:     relPath,
-				contentType: contentType,
+	err := fs.WalkDir(m.fsys, ".", func(name string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if name == "." {
+			return nil
+		}
+		if isHiddenEntry(d.Name()) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+
+		ext := strings.ToLower(path.Ext(name))
+		if contentType, ok := m.contentType(ext); ok {
+			tag, isFile, err := m.hashFile(name)
+			if err != nil {
+				return fmt.Errorf("reading %q: %w", name, err)
+			}
+			if isFile {
+				m.logger.Log(ctx, slog.LevelDebug, "Indexing static asset", slog.String("asset", name))
+				files["/"+name] = staticFile{name: name, contentType: contentType, etag: tag}
 			}
 			return nil
 		}
 
+		var dst *bytes.Buffer
+		separator := "\n\n"
 		switch ext {
 		case ".css":
-			content, err := readFile()
-			if err != nil {
-				return fmt.Errorf("error reading CSS asset %q: %w", relPath, err)
-			}
-			logInfo("Bundling and minifying CSS", relPath)
-			cssBuilder.Write(content)
-			cssBuilder.WriteString("\n\n")
+			dst = &cssSrc
 		case ".js":
-			content, err := readFile()
-			if err != nil {
-				return fmt.Errorf("error reading JS asset %q: %w", relPath, err)
-			}
-			logInfo("Bundling and minifying JS", relPath)
-			jsBuilder.Write(content)
-			jsBuilder.WriteString("\n;\n\n")
+			dst = &jsSrc
+			separator = "\n;\n\n"
 		default:
-			logInfo("Skipping unsupported file extension", relPath)
+			m.logger.Log(ctx, slog.LevelDebug, "Skipping unsupported file extension", slog.String("asset", name))
+			return nil
 		}
+		content, err := fs.ReadFile(m.fsys, name)
+		if err != nil {
+			return fmt.Errorf("reading %q: %w", name, err)
+		}
+		m.logger.Log(ctx, slog.LevelDebug, "Bundling asset", slog.String("asset", name))
+		dst.Write(content)
+		dst.WriteString(separator)
 		return nil
-	}
-
-	var err error
-	if m.fsys != nil {
-		err = fs.WalkDir(m.fsys, ".", func(path string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if path == "." {
-				return nil
-			}
-			if isHiddenEntry(d.Name()) {
-				if d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() {
-				return nil
-			}
-			return handleEntry(path, func() ([]byte, error) {
-				return fs.ReadFile(m.fsys, path)
-			})
-		})
-	} else {
-		root, openErr := os.OpenRoot(m.dirPath)
-		if openErr != nil {
-			return fmt.Errorf("error opening asset root %q: %w", m.dirPath, openErr)
-		}
-		defer func() {
-			//nolint:errcheck,gosec // Closing read-only asset root directory after indexing.
-			_ = root.Close()
-		}()
-		err = filepath.WalkDir(m.dirPath, func(path string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if path == m.dirPath {
-				return nil
-			}
-			if isHiddenEntry(d.Name()) {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() {
-				return nil
-			}
-			rel, relErr := filepath.Rel(m.dirPath, path)
-			if relErr != nil {
-				return fmt.Errorf("error computing relative path for %q: %w", path, relErr)
-			}
-			return handleEntry(rel, func() ([]byte, error) {
-				f, fErr := root.Open(rel)
-				if fErr != nil {
-					return nil, fErr
-				}
-				defer func() {
-					//nolint:errcheck,gosec // Closing read-only asset file after bundling.
-					_ = f.Close()
-				}()
-				return io.ReadAll(f)
-			})
-		})
-	}
+	})
 	if err != nil {
-		return fmt.Errorf("error walking assets: %w", err)
+		return fmt.Errorf("%w: %w", ErrBuild, err)
 	}
 
 	minifier := minify.New()
 	minifier.AddFunc("text/css", css.Minify)
 	minifier.AddFunc("text/javascript", js.Minify)
 
-	cssBundle := &Bundle{}
-	if cssBuilder.Len() > 0 {
-		cssString, err := minifier.String("text/css", cssBuilder.String())
-		if err != nil {
-			return fmt.Errorf("error minifying CSS: %w", err)
-		}
-		cssHash := shortSHA256Hex(cssString)
-		cssVersion := "output.dev"
-		if !m.devMode {
-			cssVersion = cssHash
-		}
-		cssBundle = &Bundle{
-			Path:     "/" + cssVersion + ".css",
-			Contents: []byte(cssString),
-			ETag:     `"` + cssHash + `"`,
-		}
+	cssBundle, err := m.bundle(minifier, "text/css", ".css", cssSrc.Bytes())
+	if err != nil {
+		return err
 	}
-
-	jsBundle := &Bundle{}
-	if jsBuilder.Len() > 0 {
-		jsString, err := minifier.String("text/javascript", jsBuilder.String())
-		if err != nil {
-			return fmt.Errorf("error minifying JavaScript: %w", err)
-		}
-		jsHash := shortSHA256Hex(jsString)
-		jsVersion := "output.dev"
-		if !m.devMode {
-			jsVersion = jsHash
-		}
-		jsBundle = &Bundle{
-			Path:     "/" + jsVersion + ".js",
-			Contents: []byte(jsString),
-			ETag:     `"` + jsHash + `"`,
-		}
+	jsBundle, err := m.bundle(minifier, "text/javascript", ".js", jsSrc.Bytes())
+	if err != nil {
+		return err
 	}
 
 	m.mu.Lock()
-	m.css = cssBundle
-	m.js = jsBundle
-	m.files = files
+	m.css, m.js, m.files = cssBundle, jsBundle, files
 	m.mu.Unlock()
 
+	m.logger.Log(ctx, level, "Built assets",
+		slog.String("css", cssBundle.Path),
+		slog.String("js", jsBundle.Path),
+		slog.Int("files", len(files)))
 	return nil
+}
+
+// bundle minifies src and returns it as a Bundle served at a content-hashed
+// path (a fixed "/output.dev<ext>" path in DevMode). Empty src gives an empty Bundle.
+func (m *Middleware) bundle(minifier *minify.M, mediaType, ext string, src []byte) (Bundle, error) {
+	if len(src) == 0 {
+		return Bundle{}, nil
+	}
+	out, err := minifier.Bytes(mediaType, src)
+	if err != nil {
+		return Bundle{}, fmt.Errorf("%w: minifying %s: %w", ErrBuild, mediaType, err)
+	}
+	sum := sha256.Sum256(out)
+	name := hex.EncodeToString(sum[:16])
+	if m.devMode {
+		name = "output.dev"
+	}
+	return Bundle{Path: "/" + name + ext, Contents: out, ETag: etag(sum[:])}, nil
 }
