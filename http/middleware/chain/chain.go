@@ -7,6 +7,11 @@ import (
 )
 
 // Middleware represents a standard net/http middleware wrapper.
+//
+// It is a type alias rather than a defined type so that any plain
+// func(http.Handler) http.Handler, including third-party middleware, can be passed to
+// Compose and to this repository's middleware constructors without conversion. As an
+// alias it cannot carry methods.
 type Middleware = func(http.Handler) http.Handler
 
 // Compose composes middlewares in execution order so the first middleware is the outermost wrapper.
