@@ -21,6 +21,68 @@ See [DOCUMENTATION.md](DOCUMENTATION.md) for the full reference of every package
 
 ## Packages
 
+### Dependency graph
+
+How the packages in this repository depend on each other (an arrow `A --> B` means `A` imports `B`). External dependencies and test-only imports are not shown.
+
+```mermaid
+graph TD
+    subgraph config
+        dotenv["config/dotenv"]
+        env["config/env"]
+    end
+
+    subgraph http
+        atom["http/atom"]
+        rss["http/rss"]
+        sitemap["http/sitemap"]
+        htmlview["http/htmlview"]
+        webfile["http/webfile"]
+        assets["http/middleware/assets"]
+        chain["http/middleware/chain"]
+        firewall["http/middleware/firewall"]
+        headers["http/middleware/headers"]
+        healthz["http/middleware/healthz"]
+        proxy["http/middleware/proxy"]
+        recoverer["http/middleware/recoverer"]
+        redirect["http/middleware/redirect"]
+    end
+
+    subgraph logging
+        logfmt["logging/handler/logfmt"]
+        httplogger["logging/middleware/httplogger"]
+        slogctx["logging/slogctx"]
+    end
+
+    subgraph security
+        aescrypt["security/aescrypt"]
+        passwd["security/passwd"]
+        rng["security/rng"]
+        sig["security/sig"]
+        token["security/token"]
+    end
+
+    netutil["internal/netutil"]
+
+    env --> netutil
+    firewall --> chain
+    firewall --> netutil
+    headers --> chain
+    healthz --> chain
+    proxy --> chain
+    proxy --> netutil
+    recoverer --> chain
+    redirect --> chain
+    redirect --> proxy
+    redirect --> netutil
+    httplogger --> chain
+    httplogger --> proxy
+    httplogger --> slogctx
+    aescrypt --> rng
+    passwd --> rng
+    token --> aescrypt
+```
+
 ### `config`
 
 Configuration helpers for loading and parsing environment variables:
