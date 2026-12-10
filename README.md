@@ -26,7 +26,6 @@ See [DOCUMENTATION.md](DOCUMENTATION.md) for the full reference of every package
 Configuration helpers for loading and parsing environment variables:
 - `config/dotenv` — Load `.env` files into environment variables (`Load`, `LoadOptional`, `Parse`; supports comments, UTF-8 BOM, quoted values, `export`, CRLF, NUL-byte rejection, last-key-wins for duplicates, and preserves pre-existing environment variables).
 - `config/env` — Typed, non-panicking environment variable getters (`String`, `TrimmedString`, `Require`, `Bool`, `Int`, `Int64`, `Float64`, `Duration`, `Strings`, `Prefixes`) with `ErrNotSet` and `ErrInvalidValue` sentinels.
-- `config/parse` — Whitespace-trimming, fault-tolerant typed string parsers (`Bool`, `Int`, `Int64`, `Float64`, `Duration`).
 
 ### `http`
 

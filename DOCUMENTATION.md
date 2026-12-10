@@ -14,7 +14,7 @@ go get github.com/dustedcodes/go-pkg
 
 - [Design principles that apply everywhere](#design-principles-that-apply-everywhere)
 - [config](#config)
-  - [config/dotenv](#configdotenv) · [config/env](#configenv) · [config/parse](#configparse)
+  - [config/dotenv](#configdotenv) · [config/env](#configenv)
 - [http](#http)
   - [http/atom](#httpatom) · [http/rss](#httprss) · [http/sitemap](#httpsitemap)
   - [http/htmlview](#httphtmlview) · [http/webfile](#httpwebfile)
@@ -141,23 +141,6 @@ trusted, err := env.Prefixes("TRUSTED_PROXIES", nil)
 
 - `String` and `TrimmedString` differ on purpose: `String` treats an explicit empty value as a real value; `TrimmedString` treats it as unset.
 - `Prefixes` masks host bits (`10.1.2.3/8` becomes `10.0.0.0/8`) and converts IPv4-mapped IPv6 prefixes to native IPv4, so the result is ready to feed straight into `proxy`, `firewall` or `redirect`.
-
----
-
-### `config/parse`
-
-**Purpose:** Lenient string → type parsers that never fail. You get the fallback on any bad input.
-
-**API:** `Bool`, `Int`, `Int64`, `Float64`, `Duration`, each with the shape `(val string, fallback T) T`. Input is whitespace-trimmed first. `Float64` returns the fallback for `NaN`/`±Inf`.
-
-```go
-import "github.com/dustedcodes/go-pkg/config/parse"
-
-page := parse.Int(r.URL.Query().Get("page"), 1)
-debug := parse.Bool(os.Getenv("DEBUG"), false)
-```
-
-**Be aware:** Because errors are swallowed, use `config/env` for configuration you want to validate at startup. `parse` suits optional query parameters and similar best-effort input.
 
 ---
 
