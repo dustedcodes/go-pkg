@@ -200,7 +200,7 @@ Cryptographic and authentication helpers:
 - `security/aescrypt` — Authenticated AES-GCM encryption (`NewGCM`, `EncryptGCM`/`DecryptGCM`).
 - `security/passwd` — Password hashing (`Hash`/`Verify`, `Hasher`; **Argon2id** in PHC string format with configurable `Argon2Params`, `ErrMismatch`/`ErrInvalidHash` sentinels, and automatic upgrade detection when parameters change) and rune-aware, error-returning password policy checks (`Policy`, `CheckFunc`, `Violations`).
 - `security/rng` — Cryptographically secure random byte, hex, Base64URL, and uniform integer generation (`Bytes`, `Hex`, `Base64URL`, `IntN`).
-- `security/sig` — HMAC signing and constant-time verification via `Signer` (`New`, `NewSHA256`, `Sign`, `SignHex`, `SignReader`, `Verify`, `VerifyHex`).
+- `security/sig` — HMAC signing and constant-time verification via `Signer` (`New(crypto.Hash, key)` with SHA-2/SHA-3 only, `Sign`, `SignHex`, `SignReader`, `Verify`, `VerifyHex`, `VerifyReader`).
 - `security/token` — Authenticated, encrypted, expiring tokens (`NewGenerator` / `NewValidator` for versioned AES-GCM tokens with zero-downtime key rotation via key IDs).
 
 ```go

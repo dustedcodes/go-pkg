@@ -975,20 +975,26 @@ idx, err := rng.IntN(len(choices))
 
 **Purpose:** Sign and verify messages with HMAC, e.g. webhook signatures, signed cookies or Encrypt-then-MAC.
 
-**How it works:** `New(hashFactory, key)` / `NewSHA256(key)` (`HashFactory` is `func() hash.Hash`, so `sha256.New`, `sha512.New` etc. can be passed directly) check the key (non-empty) and hash factory **once at startup** and clone the key. The factory is probed through `hmac.New`, so one that returns nil, panics, or returns the same `hash.Hash` instance twice is rejected up front instead of panicking on the first `Sign`. A `*Signer` is safe for concurrent use. Verification uses `hmac.Equal` (constant time). On a nil or zero-value `Signer`, signing returns `ErrUninitialized` and verifying returns `false`; neither panics.
+**How it works:** `New(alg, key)` checks the hash function and key **once at startup** and copies the key. `alg` is a `crypto.Hash` and must be one of `crypto.SHA256`, `SHA384`, `SHA512`, `SHA512_256`, `SHA3_256`, `SHA3_384` or `SHA3_512`; MD5, SHA-1 and anything else are rejected with `ErrUnsupportedHash`. Keys must be at least `MinKeyLength` (16) bytes, which also satisfies the 112-bit minimum FIPS 140-only mode enforces for HMAC keys. A `*Signer` is safe for concurrent use. Verification uses `hmac.Equal` (constant time). On a nil or zero-value `Signer`, signing returns `ErrUninitialized` and `Verify`/`VerifyHex` return `false`; nothing panics.
 
 | | |
 |---|---|
+| `New(alg crypto.Hash, key) (*Signer, error)` | The only constructor |
 | `Sign(msg) ([]byte, error)`, `SignHex(msg) (string, error)` | Compute the MAC |
 | `SignReader(r) ([]byte, error)` | Stream a large body into the MAC |
-| `Verify(msg, sig) bool`, `VerifyHex(msg, hexSig) bool` | Constant-time check |
+| `Verify(msg, sig) bool`, `VerifyHex(msg, hexSig) bool` | Constant-time check (hex in either case) |
+| `VerifyReader(r, sig) (bool, error)` | Constant-time check of a streamed body; the error is only for read failures |
 
-Sentinels: `ErrEmptyKey`, `ErrNilHasher` (nil factory or one returning nil), `ErrInvalidHasher` (factory panics or reuses one instance), `ErrNilReader`, `ErrRead` (reading in `SignReader` failed), `ErrUninitialized`.
+Sentinels: `ErrUnsupportedHash`, `ErrKeyTooShort`, `ErrNilReader`, `ErrRead` (reading in `SignReader`/`VerifyReader` failed), `ErrUninitialized`.
 
 ```go
-import "github.com/dustedcodes/go-pkg/security/sig"
+import (
+	"crypto"
 
-signer, err := sig.NewSHA256(webhookSecret)
+	"github.com/dustedcodes/go-pkg/security/sig"
+)
+
+signer, err := sig.New(crypto.SHA256, webhookSecret)
 if err != nil {
 	log.Fatal(err)
 }
@@ -1001,10 +1007,15 @@ if !signer.VerifyHex(body, r.Header.Get("X-Signature")) {
 }
 
 // Signing with SHA-512
-s512, err := sig.New(sha512.New, key)
+s512, err := sig.New(crypto.SHA512, key)
 ```
 
-**Be aware:** HMAC proves integrity and authenticity, but it doesn't stop **replay**. Include a timestamp or nonce in the signed message and check it.
+**Be aware**
+
+- HMAC proves integrity and authenticity, but it doesn't stop **replay**. Include a timestamp or nonce in the signed message and check it.
+- Strip any scheme prefix a provider adds (e.g. GitHub's `sha256=`) before calling `VerifyHex`.
+- HMAC-SHA1 isn't supported. It is still a secure MAC, but if a provider requires it, use `crypto/hmac` directly for that one integration.
+- **Never compare MACs with `bytes.Equal` or `==`**; use `Verify`, `VerifyHex` or `VerifyReader`, which compare in constant time.
 
 ---
 
