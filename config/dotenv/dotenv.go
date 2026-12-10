@@ -1,9 +1,17 @@
 // Package dotenv parses .env content and loads key-value pairs into process environment variables.
 //
-// Supported syntax: blank lines and lines starting with '#' are ignored, leading UTF-8 BOMs
-// and optional "export" prefixes are stripped, surrounding single or double quotes on values
-// are stripped, duplicate keys within the same input take the last value, and NUL bytes in
-// keys or values are rejected.
+// Supported syntax:
+//
+//   - Blank lines and lines starting with '#' are ignored; a leading UTF-8 BOM is stripped.
+//   - An optional "export " prefix is stripped.
+//   - Keys must match [-._a-zA-Z][-._a-zA-Z0-9]* (the Kubernetes environment variable rule).
+//   - Values may be wrapped in single or double quotes, which are stripped; everything between
+//     them is kept literally, including '#'. A quote that is opened but not closed is an error.
+//   - A '#' preceded by a space or tab starts a comment after an unquoted value or after the
+//     closing quote ("PORT=8080 # dev" sets "8080").
+//   - Duplicate keys within the same input take the last value; NUL bytes are rejected.
+//
+// There is no variable interpolation, no escape sequences, and no multi-line values.
 package dotenv
 
 import (
@@ -21,8 +29,9 @@ var (
 	// ErrRead indicates that the .env file or input could not be read. Load and LoadOptional
 	// also wrap the underlying *fs.PathError, so errors.Is(err, os.ErrNotExist) keeps working.
 	ErrRead = errors.New("dotenv: failed to read input")
-	// ErrParse indicates that a line is malformed (missing '=', empty key, or NUL byte).
-	// The error identifies the source and line number but never echoes the line content.
+	// ErrParse indicates that a line is malformed (missing '=', invalid key, unterminated
+	// quote, text after a closing quote, or NUL byte). The error identifies the source and
+	// line number but never echoes the line content.
 	ErrParse = errors.New("dotenv: cannot parse input")
 	// ErrSetEnv indicates that setting a parsed variable in the process environment failed.
 	ErrSetEnv = errors.New("dotenv: failed to set environment variable")
@@ -47,31 +56,26 @@ func parseEnv(data []byte, source string) ([]envEntry, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+		parseErr := func(reason string) error {
+			return fmt.Errorf("%w %s at line %d: %s", ErrParse, source, lineNum, reason)
+		}
 
 		// Strip optional leading "export" followed by ASCII space or tab.
 		if rest, ok := strings.CutPrefix(line, "export"); ok && len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t') {
 			line = strings.TrimLeft(rest, " \t")
 		}
 
-		key, val, ok := strings.Cut(line, "=")
+		key, rawVal, ok := strings.Cut(line, "=")
 		if !ok {
-			return nil, fmt.Errorf("%w %s at line %d: missing '='", ErrParse, source, lineNum)
+			return nil, parseErr("missing '='")
 		}
-
 		key = strings.TrimSpace(key)
-		if key == "" {
-			return nil, fmt.Errorf("%w %s at line %d: empty key", ErrParse, source, lineNum)
+		if !validKey(key) {
+			return nil, parseErr("invalid key, must match [-._a-zA-Z][-._a-zA-Z0-9]*")
 		}
-		if strings.IndexByte(key, 0) >= 0 {
-			return nil, fmt.Errorf("%w %s at line %d: key contains NUL byte", ErrParse, source, lineNum)
-		}
-
-		val = strings.TrimSpace(val)
-		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
-			val = val[1 : len(val)-1]
-		}
-		if strings.IndexByte(val, 0) >= 0 {
-			return nil, fmt.Errorf("%w %s at line %d: value contains NUL byte", ErrParse, source, lineNum)
+		val, reason := parseValue(rawVal)
+		if reason != "" {
+			return nil, parseErr(reason)
 		}
 
 		// Later definitions of the same key within the same file override earlier ones.
@@ -83,6 +87,55 @@ func parseEnv(data []byte, source string) ([]envEntry, error) {
 		}
 	}
 	return entries, nil
+}
+
+// validKey reports whether key matches [-._a-zA-Z][-._a-zA-Z0-9]*.
+func validKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for i := range len(key) {
+		c := key[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isLetter && c != '-' && c != '.' && c != '_' && (i == 0 || !isDigit) {
+			return false
+		}
+	}
+	return true
+}
+
+// parseValue parses everything after the '=' of a line (already free of surrounding
+// line whitespace). It returns the value, or a non-empty reason if it is malformed.
+func parseValue(raw string) (val, reason string) {
+	trimmed := strings.TrimLeft(raw, " \t")
+	if trimmed != "" && (trimmed[0] == '"' || trimmed[0] == '\'') {
+		quote := trimmed[0]
+		end := strings.IndexByte(trimmed[1:], quote)
+		if end < 0 {
+			return "", "unterminated quoted value"
+		}
+		val = trimmed[1 : 1+end]
+		if rest := strings.TrimLeft(trimmed[2+end:], " \t"); rest != "" && rest[0] != '#' {
+			return "", "unexpected characters after closing quote"
+		}
+	} else {
+		val = strings.TrimSpace(stripComment(raw))
+	}
+	if strings.IndexByte(val, 0) >= 0 {
+		return "", "value contains NUL byte"
+	}
+	return val, ""
+}
+
+// stripComment cuts an unquoted value at the first '#' preceded by a space or tab.
+func stripComment(raw string) string {
+	for i := 1; i < len(raw); i++ {
+		if raw[i] == '#' && (raw[i-1] == ' ' || raw[i-1] == '\t') {
+			return raw[:i]
+		}
+	}
+	return raw
 }
 
 // Parse reads .env content from r and returns the parsed key-value pairs without modifying
@@ -116,11 +169,10 @@ func LoadOptional(filePath string) error {
 
 // Load reads key=value pairs from filePath and sets them as environment variables
 // on the current process. Existing environment variables are not overwritten, while
-// duplicate keys within the same file take the last value.
-// Blank lines and lines starting with '#' are ignored, leading UTF-8 BOMs and optional
-// "export" prefixes are stripped, and surrounding single or double quotes on values are stripped.
-// Returns an error if filePath does not exist or cannot be parsed. Use LoadOptional if a
-// missing file should be ignored.
+// duplicate keys within the same file take the last value. Nothing is set if any line is
+// malformed. Returns an error if filePath does not exist or cannot be parsed; use
+// LoadOptional if a missing file should be ignored. See the package documentation for
+// supported .env syntax rules.
 func Load(filePath string) error {
 	return load(filePath, false)
 }
@@ -132,7 +184,7 @@ func load(filePath string, optional bool) error {
 		if errors.Is(err, os.ErrNotExist) && optional {
 			return nil
 		}
-		return fmt.Errorf("%w %s: %w", ErrRead, filePath, err)
+		return fmt.Errorf("%w: %w", ErrRead, err) // *fs.PathError already names the file
 	}
 
 	entries, err := parseEnv(data, filePath)

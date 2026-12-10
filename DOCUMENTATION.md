@@ -55,7 +55,10 @@ Supported syntax:
 |---|---|
 | `# comment` and blank lines | Ignored |
 | `export KEY=value` | `export ` prefix is stripped |
-| `KEY="value"` / `KEY='value'` | Surrounding quotes are stripped |
+| `KEY="value"` / `KEY='value'` | Surrounding quotes are stripped; everything between them is literal, including `#` |
+| `KEY=value # comment` / `KEY="value" # comment` | A `#` preceded by a space or tab starts a comment after an unquoted value or a closing quote (`KEY=a#b` keeps `a#b`) |
+| `KEY="unterminated` / `KEY="a"b` | Rejected with an error |
+| Keys | Must match `[-._a-zA-Z][-._a-zA-Z0-9]*` (the Kubernetes environment-variable rule), otherwise rejected |
 | UTF-8 BOM at file start | Stripped |
 | Windows `\r\n` line endings | Handled |
 | Duplicate keys in one file | Last value wins |
@@ -93,7 +96,8 @@ vars, err := dotenv.Parse(strings.NewReader("PORT=8080\n# comment\nexport NAME='
 
 - Pre-existing environment variables are **never overwritten**. If a value from `.env` isn't taking effect, check whether it's already set in your shell.
 - Parse errors report the line number but never the line's content, so secrets in a malformed line don't leak into logs.
-- There's no variable interpolation (`${OTHER}`) and no multi-line values.
+- `Load` parses the whole file first, so a malformed line sets **no** variables at all.
+- There's no variable interpolation (`${OTHER}`), no escape sequences (`\n` stays a backslash and an `n`), and no multi-line values.
 
 ---
 
