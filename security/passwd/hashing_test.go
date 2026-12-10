@@ -391,3 +391,22 @@ func Test_DefaultStrategyIsParsedOnce(t *testing.T) {
 		t.Error("default strategy hash function should be cached and reused")
 	}
 }
+
+func Test_VerifyRejectsEmptyStoredHash(t *testing.T) {
+	// Even if an empty stored hash slipped past parsing and the strategy derived an
+	// empty key, the constant-time comparison must not treat empty == empty as a match.
+	v := &Verifier{
+		computeHashFactory: func(string) (hashFunc, error) {
+			return func([]byte, []byte) ([]byte, error) { return []byte{}, nil }, nil
+		},
+	}
+	hash := &passwordHash{salt: []byte("salt"), hash: []byte{}, strategy: defaultStrategy}
+
+	needsUpgrade, err := v.verifyPassword("password", hash)
+	if !errors.Is(err, ErrMismatch) {
+		t.Fatalf("verifyPassword err = %v, want ErrMismatch", err)
+	}
+	if needsUpgrade {
+		t.Error("needsUpgrade = true, want false on mismatch")
+	}
+}

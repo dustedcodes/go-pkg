@@ -23,7 +23,7 @@ go get github.com/dustedcodes/go-pkg
 - [logging](#logging)
   - [logging/handler/logfmt](#logginghandlerlogfmt) · [logging/middleware/httplogger](#loggingmiddlewarehttplogger) · [logging/slogctx](#loggingslogctx)
 - [security](#security)
-  - [aescrypt](#securityaescrypt) · [compare](#securitycompare) · [passwd](#securitypasswd) · [rng](#securityrng) · [sig](#securitysig) · [token](#securitytoken)
+  - [aescrypt](#securityaescrypt) · [passwd](#securitypasswd) · [rng](#securityrng) · [sig](#securitysig) · [token](#securitytoken)
 - [Putting it together: a production HTTP server](#putting-it-together-a-production-http-server)
 
 ---
@@ -851,28 +851,6 @@ pt, err := gcm.Decrypt(ct, ad) // errors.Is(err, aescrypt.ErrDecryptionFailed) i
 
 - Random 96-bit nonces are safe for about 2³² messages per key. Rotate keys well before that on very high-volume systems.
 - Decryption errors are deliberately generic, so they don't reveal anything useful to an attacker.
-
----
-
-### `security/compare`
-
-**Purpose:** Constant-time comparison of secrets (API keys, MACs, tokens), to prevent timing attacks.
-
-| Function | Empty input |
-|---|---|
-| `Bytes(a, b)` / `Strings(a, b)` | Two empty values are **equal** |
-| `NonEmptyBytes(a, b)` / `NonEmptyStrings(a, b)` | `false` if either is empty |
-
-```go
-import "github.com/dustedcodes/go-pkg/security/compare"
-
-if !compare.NonEmptyStrings(r.Header.Get("X-API-Key"), expectedKey) {
-	http.Error(w, "unauthorized", http.StatusUnauthorized)
-	return
-}
-```
-
-**Be aware:** Use the `NonEmpty*` variants for authentication checks. With `Strings`, a missing header (`""`) compared against an unset config value (`""`) **counts as a match**. Comparing values of different lengths returns early, which leaks the length but not the content; that's acceptable for fixed-length secrets.
 
 ---
 

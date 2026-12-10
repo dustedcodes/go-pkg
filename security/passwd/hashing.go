@@ -2,6 +2,7 @@
 package passwd
 
 import (
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/dustedcodes/go-pkg/security/compare"
 	"github.com/dustedcodes/go-pkg/security/rng"
 	"golang.org/x/crypto/argon2"
 )
@@ -421,7 +421,9 @@ func (v *Verifier) verifyPassword(password string, hash *passwordHash) (needsUpg
 		return false, fmt.Errorf("%w (deriving key): %w", ErrHash, err)
 	}
 
-	if !compare.NonEmptyBytes(hash.hash, computedHash) {
+	// Compare in constant time. An empty stored hash never matches, even though
+	// parsing already rejects one, so a parser regression cannot authenticate.
+	if len(hash.hash) == 0 || subtle.ConstantTimeCompare(hash.hash, computedHash) != 1 {
 		return false, ErrMismatch
 	}
 	return hash.strategy != targetStrategy, nil
