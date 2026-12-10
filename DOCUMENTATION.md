@@ -239,11 +239,13 @@ body, err := rss.NewFeed(ch).ToXML(rss.XMLOptions{Indent: true})
 
 ### `http/sitemap`
 
-**Purpose:** Build XML sitemaps (sitemaps.org protocol 0.9).
+**Purpose:** Build XML sitemaps and sitemap indexes (sitemaps.org protocol 0.9).
 
-**API:** `NewURLSet()`, `(*URLSet).AddURL`, `(*URLSet).ToXML(XMLOptions)`, `NewURL(loc)`, `(*URL).SetLastMod(time.Time)`, `(*URL).SetChangeFreq(string)`, `(*URL).SetPriority(float64)`.
-**Constants:** `ContentType`, `ChangeFreqAlways` … `ChangeFreqNever`.
-**Sentinels:** `ErrEncode` (returned by `ToXML` if XML encoding fails), `ErrUninitialized` (returned by `ToXML` on a nil `*URLSet`).
+**How it works:** Plain structs with `encoding/xml` tags plus fluent builders, like `atom` and `rss`. The sitemap namespace is part of `XMLName`, so it's always written. Fields are typed: `LastMod *time.Time` (RFC 3339, omitted when `nil`), `ChangeFreq` (a defined string type), and `Priority *float64` (omitted when `nil`, so `0.0` is still written). `ToXML` checks the entries and the protocol's size limits, then marshals, without modifying the sitemap.
+
+**API:** `NewURLSet()`, `(*URLSet).AddURL`, `(*URLSet).ToXML(XMLOptions)`, `NewURL(loc)`, `(*URL).SetLastMod(time.Time)`, `(*URL).SetChangeFreq(ChangeFreq)`, `(*URL).SetPriority(float64)`; `NewIndex()`, `(*Index).AddSitemap`, `(*Index).ToXML(XMLOptions)`, `NewSitemap(loc)`, `(*Sitemap).SetLastMod(time.Time)`.
+**Constants:** `ContentType`, `ChangeFreqAlways` … `ChangeFreqNever`, `MaxURLs` (50,000), `MaxBytes` (50 MiB).
+**Sentinels:** `ErrInvalid` (an entry breaks the protocol; the message names it, e.g. `urls[3].loc must be an absolute http or https URL`), `ErrTooLarge` (more than `MaxURLs` entries or more than `MaxBytes` of XML: split the sitemap), `ErrEncode` (XML encoding failed), `ErrUninitialized` (nil `*URLSet` or `*Index`).
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/sitemap"
@@ -253,17 +255,30 @@ set.AddURL(sitemap.NewURL("https://example.com/").
 	SetChangeFreq(sitemap.ChangeFreqDaily).
 	SetPriority(1.0))
 set.AddURL(sitemap.NewURL("https://example.com/about").
-	SetLastMod(aboutUpdatedAt)) // formatted YYYY-MM-DD
+	SetLastMod(aboutUpdatedAt))
 
 body, err := set.ToXML(sitemap.XMLOptions{})
+if err != nil { /* ... */ }
 w.Header().Set("Content-Type", sitemap.ContentType)
 w.Write(body)
 ```
 
+For more than `MaxURLs` pages, split them (e.g. with `slices.Chunk(pages, sitemap.MaxURLs)`) into several `URLSet`s served at their own URLs, and list those in an `Index`:
+
+```go
+index := sitemap.NewIndex().
+	AddSitemap(sitemap.NewSitemap("https://example.com/sitemap-1.xml").SetLastMod(updated)).
+	AddSitemap(sitemap.NewSitemap("https://example.com/sitemap-2.xml"))
+body, err := index.ToXML(sitemap.XMLOptions{})
+```
+
 **Be aware**
 
-- `SetPriority` clamps to `[0.0, 1.0]`. `NaN` and `±Inf` clear the priority.
-- The library doesn't enforce the 50,000-URL / 50 MB per-sitemap limit. Split large sites yourself.
+- `ToXML` rejects (with `ErrInvalid`): `nil` entries, a `loc` that isn't an absolute `http`/`https` URL with a host or is 2,048 characters or longer, a non-nil but zero `LastMod`, an unknown `ChangeFreq`, and a `Priority` outside 0.0–1.0 or with more than one decimal place.
+- `SetPriority` clamps to `[0.0, 1.0]` and rounds to one decimal place. `NaN` and `±Inf` clear the priority.
+- `LastMod` is written as a full RFC 3339 timestamp (e.g. `2026-05-01T12:00:00Z`), in the time's own location.
+- Google ignores `priority` and `changefreq` and only uses `lastmod` when it's accurate. Other search engines may still read them.
+- All `loc` URLs should be on the host the sitemap is served from. The library can't check this.
 
 ---
 
