@@ -819,7 +819,7 @@ func (s *Service) PlaceOrder(ctx context.Context, userID string) error {
 
 **How it works**
 
-- A random 12-byte nonce is generated for each encryption and prepended to the output (`nonce || ciphertext || tag`). Optional *additional data* (AAD) is authenticated but not encrypted, which lets you bind a ciphertext to a context such as a user ID or purpose. `NewGCM` builds the cipher once; the `*GCM` is safe for concurrent use.
+- Built on the standard library's `cipher.NewGCMWithRandomNonce`: a random 12-byte nonce is generated for each encryption and prepended to the output (`nonce || ciphertext || tag`, so the output is always `len(plain) + 28` bytes). This construction is approved in FIPS 140-only mode (`GODEBUG=fips140=only`). Optional *additional data* (AAD) is authenticated but not encrypted, which lets you bind a ciphertext to a context such as a user ID or purpose. `NewGCM` builds the cipher once; the `*GCM` is safe for concurrent use.
 - Keys must be 16, 24 or 32 bytes (AES-128/192/256).
 
 **API**
@@ -829,7 +829,7 @@ func (s *Service) PlaceOrder(ctx context.Context, userID string) error {
 | `NewGCM(key) (*GCM, error)` → `Encrypt(plain, ad)`, `Decrypt(ct, ad)` | Reusable cipher (preferred) |
 | `EncryptGCM(key, plain, ad)`, `DecryptGCM(key, ct, ad)` | One-shot helpers |
 
-Sentinels: `ErrInvalidKeyLength`, `ErrCiphertextTooShort`, `ErrDecryptionFailed`, `ErrUninitialized`, `ErrCipher` (internal failure setting up the cipher or generating a nonce).
+Sentinels: `ErrInvalidKeyLength`, `ErrCiphertextTooShort`, `ErrDecryptionFailed`, `ErrUninitialized`, `ErrCipher` (unexpected internal failure setting up the cipher).
 
 ```go
 import (

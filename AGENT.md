@@ -90,7 +90,7 @@ Avoid duplicating logic across packages or within a package so bugs, security fi
 | `logging/handler/logfmt` | Kubernetes/OTel logfmt `slog.Handler` | Default writer to `os.Stdout`; UTC `RFC3339Nano` timestamps; automatic top-level OTel `trace_id`/`span_id` extraction (including across `WithGroup`, ignoring empty groups) with deduplication; `Color` off by default, synchronized under mutex, escaping C0/C1 controls and preserving user `time`/`level`/`msg` attrs; pass `testing/slogtest.TestHandler`; a nil/zero-value `Handler` is a no-op (`Enabled` false, `Handle` returns `ErrUninitialized`, `WithAttrs`/`WithGroup` return the receiver). |
 | `logging/middleware/httplogger` | OTel HTTP request logger | Completed-request logging enabled by default (`DisableRequestLogging` to disable); never parses forwarding headers directly — logs resolved `r.RemoteAddr`, `r.URL.Scheme`, `r.URL.Host`/`r.Host`, and `proxy.PeerAddr(r)` (mount `http/middleware/proxy` earlier in the chain when behind reverse proxies); `IncludeQuery` and `IncludeHeaders` opt-in by default with sensitive headers always excluded; sanitize `X-Request-ID` to printable non-whitespace ASCII and expose `RequestIDFromContext` returning `(string, bool)`; implement `Unwrap()` on response recorder. |
 | `logging/slogctx` | Context logger helpers | Guard `nil` context in `WithLogger`/`With`/`WithAttrs`/`WithGroup`/log helpers; return `slog.Default()` when context is `nil`, missing, or stores a `nil` `*slog.Logger`. |
-| `security/aescrypt` | AES-GCM (AEAD) | Reusable `NewGCM` and one-shot `EncryptGCM`/`DecryptGCM` with random 96-bit nonces, AAD support, and nil/zero-value `GCM` guards returning `ErrUninitialized`; validates key length (16/24/32 bytes) and minimum ciphertext length without panicking. |
+| `security/aescrypt` | AES-GCM (AEAD) | Reusable `NewGCM` and one-shot `EncryptGCM`/`DecryptGCM` built on `cipher.NewGCMWithRandomNonce` (random 96-bit nonces prepended to ciphertext and tag, wire format pinned by a known-answer test, works in FIPS 140-only mode), AAD support, and nil/zero-value `GCM` guards returning `ErrUninitialized`; validates key length (16/24/32 bytes) and minimum ciphertext length without panicking. |
 | `security/sig` | HMAC signing | Always backed by `crypto/hmac.Equal`; `sig.Signer` guards zero/nil receivers (`ErrUninitialized`) and nil readers (`ErrNilReader`); `sig.New` probes the hash factory under `recover` so nil, panicking, or non-unique factories fail at construction (`ErrNilHasher`/`ErrInvalidHasher`). |
 | `security/passwd` | Password hashing & policy | Argon2id (`argon2id/65536/3/2/32` default) with validated `Argon2Params`, `(*Hasher).Hash`/`(*Verifier).Verify` with `Verify` returning `(needsUpgrade, err)` where only a `nil` error means success (`ErrMismatch`, `ErrInvalidHash`, `ErrHash`, …), `Argon2Params.Validate`/`String`, strict base64 & CR/LF rejection, bounded Argon2id parameter validation with key-derivation errors returned (never panicking), `MaxPasswordBytes` (4096) cap enforced in `Hash`/`Verify` (`ErrPasswordTooLong`) before hashing, default strategy parsed once and cached, rune-based `MinLengthCheck`/`MaxLengthCheck`, `DefaultPolicy()` constructor (8–1024 runes, always within `MaxPasswordBytes`), error-returning `CheckFunc`/`PolicyFunc` defined types whose violations wrap sentinels and are split with `Violations`. |
 | `security/rng` | CSPRNG helpers | Backed by `crypto/rand`; return errors only on invalid lengths/bounds (`ErrInvalidLength` for `Bytes`/`Hex`/`Base64URL`, `ErrInvalidBound` for `IntN`), never for random-source failure (Go 1.24+ `crypto/rand` crashes instead); `IntN` is unbiased via rejection sampling over `crypto/rand.Read`. |
@@ -126,6 +126,7 @@ go mod tidy
 go build ./...
 go vet ./...
 go test -race -count=1 ./...
+GODEBUG=fips140=only go test -count=1 ./security/aescrypt/... ./security/token/...
 golangci-lint fmt --diff
 golangci-lint run ./...
 ```
@@ -133,6 +134,7 @@ golangci-lint run ./...
 Testing expectations:
 - **Every package must have tests** covering happy paths, error/malformed inputs, security boundaries (e.g., spoofing, tampering, open redirect, nil inputs), and concurrency where applicable.
 - **Test helpers must call `t.Helper()`**.
+- **FIPS 140-only mode**: Packages listed in the `GODEBUG=fips140=only` test step (currently `security/aescrypt` and `security/token`) must keep passing with FIPS 140 enforced; use FIPS-approved constructions such as `cipher.NewGCMWithRandomNonce`. Add a package to that step (in both `build.sh` and `.github/workflows/build.yml`) once it passes.
 - **Fuzz testing**: Parsers and cryptographic verification paths must maintain native `Fuzz*` targets (`internal/netutil`, `security/aescrypt`, `security/passwd`, `security/token`, `http/middleware/proxy`, `logging/handler/logfmt`, `config/dotenv`). Run modified fuzz targets with `go test -fuzz=<Target> -fuzztime=2s <pkg>`.
 
 ---
@@ -176,5 +178,5 @@ Release & Go module rules:
   - Keep top-level `permissions: contents: read` and `persist-credentials: false` on all read-only jobs; grant `contents: write` only on the `release` job.
   - **SHA-pin all GitHub Actions** to exact commit SHAs with trailing version comments (e.g., `# v7`, `# v4.2.0`) so Dependabot can update them safely.
   - Pin `golangci-lint-action` to an explicit minor version (avoid `version: latest`).
-  - Maintain `Build & Test` (`-race`), `Lint & Format`, `Vulnerability Check` (`govulncheck`), `Commit Conventions` (PRs via Cocogitto), and `Release` (`master` pushes via Cocogitto) jobs.
+  - Maintain `Build & Test` (`-race`, plus a `GODEBUG=fips140=only` step), `Lint & Format`, `Vulnerability Check` (`govulncheck`), `Commit Conventions` (PRs via Cocogitto), and `Release` (`master` pushes via Cocogitto) jobs.
 - **Dependabot** (`.github/dependabot.yml`): Keep weekly updates active for both `gomod` and `github-actions`.

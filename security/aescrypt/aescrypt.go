@@ -1,5 +1,9 @@
 // Package aescrypt provides authenticated AES-GCM (AEAD) encryption and decryption helpers.
 //
+// Each encryption uses a fresh random 96-bit nonce, prepended to the output
+// (nonce || ciphertext || tag), via crypto/cipher.NewGCMWithRandomNonce, which is also
+// approved in FIPS 140-only mode.
+//
 // Prefer NewGCM for repeated operations with the same key, or use EncryptGCM / DecryptGCM
 // for one-shot encryption and decryption.
 package aescrypt
@@ -9,8 +13,6 @@ import (
 	"crypto/cipher"
 	"errors"
 	"fmt"
-
-	"github.com/dustedcodes/go-pkg/security/rng"
 )
 
 var (
@@ -22,33 +24,28 @@ var (
 	ErrDecryptionFailed = errors.New("aescrypt: failed to decrypt and authenticate ciphertext")
 	// ErrUninitialized indicates that a nil or zero-value GCM cipher was used without calling NewGCM.
 	ErrUninitialized = errors.New("aescrypt: GCM cipher is not initialized")
-	// ErrCipher indicates an internal failure while setting up the cipher or generating a nonce.
-	ErrCipher = errors.New("aescrypt: cipher operation failed")
+	// ErrCipher indicates an unexpected internal failure while setting up the AES-GCM cipher.
+	ErrCipher = errors.New("aescrypt: cipher setup failed")
 )
-
-func validateKeyLength(key []byte) error {
-	keyLen := len(key)
-	if keyLen != 16 && keyLen != 24 && keyLen != 32 {
-		return fmt.Errorf("%w (got %d)", ErrInvalidKeyLength, keyLen)
-	}
-	return nil
-}
 
 // GCM is a reusable, goroutine-safe AES-GCM (AEAD) cipher initialized once from a key.
 type GCM struct {
 	aead cipher.AEAD
 }
 
-// NewGCM validates key (16, 24, or 32 bytes) and returns a reusable AES-GCM cipher.
+// NewGCM validates key (16, 24, or 32 bytes for AES-128/192/256) and returns a reusable
+// AES-GCM cipher. The key is expanded and copied, so later changes to key have no effect.
 func NewGCM(key []byte) (*GCM, error) {
-	if err := validateKeyLength(key); err != nil {
-		return nil, err
+	switch len(key) {
+	case 16, 24, 32:
+	default:
+		return nil, fmt.Errorf("%w (got %d)", ErrInvalidKeyLength, len(key))
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("%w (creating AES cipher): %w", ErrCipher, err)
 	}
-	aead, err := cipher.NewGCM(block)
+	aead, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, fmt.Errorf("%w (creating GCM): %w", ErrCipher, err)
 	}
@@ -56,16 +53,15 @@ func NewGCM(key []byte) (*GCM, error) {
 }
 
 // Encrypt encrypts and authenticates plain with a random nonce prepended to the ciphertext.
-// additionalData may be nil.
+// additionalData may be nil. The output is len(plain)+28 bytes and never aliases plain.
+// A key must not encrypt more than 2^32 messages, to keep the risk of a nonce collision
+// negligible.
 func (g *GCM) Encrypt(plain, additionalData []byte) ([]byte, error) {
 	if g == nil || g.aead == nil {
 		return nil, ErrUninitialized
 	}
-	nonce, err := rng.Bytes(g.aead.NonceSize())
-	if err != nil {
-		return nil, fmt.Errorf("%w (generating GCM nonce): %w", ErrCipher, err)
-	}
-	return g.aead.Seal(nonce, nonce, plain, additionalData), nil
+	//nolint:gosec // G407 false positive: NewGCMWithRandomNonce requires a nil nonce and generates a random one itself.
+	return g.aead.Seal(nil, nil, plain, additionalData), nil
 }
 
 // Decrypt verifies and decrypts ciphertext produced by Encrypt.
@@ -74,12 +70,10 @@ func (g *GCM) Decrypt(ciphertext, additionalData []byte) ([]byte, error) {
 	if g == nil || g.aead == nil {
 		return nil, ErrUninitialized
 	}
-	nonceSize := g.aead.NonceSize()
-	if len(ciphertext) < nonceSize+g.aead.Overhead() {
+	if len(ciphertext) < g.aead.Overhead() {
 		return nil, ErrCiphertextTooShort
 	}
-	nonce, sealed := ciphertext[:nonceSize], ciphertext[nonceSize:]
-	plain, err := g.aead.Open(nil, nonce, sealed, additionalData)
+	plain, err := g.aead.Open(nil, nil, ciphertext, additionalData)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrDecryptionFailed, err)
 	}

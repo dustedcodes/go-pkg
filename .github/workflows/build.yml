@@ -37,6 +37,10 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test -race -count=1 -cover ./...
+      - name: Test (FIPS 140-only mode)
+        env:
+          GODEBUG: fips140=only
+        run: go test -count=1 ./security/aescrypt/... ./security/token/...
 
   lint:
     name: Lint & Format
