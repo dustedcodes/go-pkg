@@ -861,31 +861,32 @@ pt, err := gcm.Decrypt(ct, ad) // errors.Is(err, aescrypt.ErrDecryptionFailed) i
 
 **How it works**
 
-- **Hashing:** The default is **Argon2id** with 64 MiB memory, 3 iterations, 2 threads and a 32-byte key, plus a random salt. Hashes are stored as one self-describing string:
+- **Hashing:** **Argon2id** with a random 32-byte salt. The default is 64 MiB memory, 3 iterations, 2 threads and a 32-byte key. Hashes are stored in the standard **PHC string format**, the same format the Argon2 reference implementation, libsodium and most other languages' Argon2 libraries produce and accept:
 
   ```
-  argon2id/65536/3/2/32.<base64 salt>.<base64 hash>
+  $argon2id$v=19$m=65536,t=3,p=2$<base64 salt>$<base64 hash>
   ```
 
   Because the parameters live inside the hash, you can raise costs later without invalidating existing hashes.
-- **Verification:** Parses the stored string, re-derives the hash with *its* parameters and compares in constant time. The parameters read from a stored hash are bounds-checked (Argon2 memory 1 MiB–1 GiB, time/threads 1–64, key length 16–256), so a tampered row in your database can't make the server allocate gigabytes or spin for minutes.
-- **Result:** `Verify` returns `(needsUpgrade bool, err error)`, following the `bcrypt.CompareHashAndPassword` idiom: a `nil` error means the password matched, anything else is a failed login. The error tells you why: `ErrMismatch` (wrong password), `ErrInvalidHash` (stored hash is malformed or uses an unsupported/out-of-bounds strategy), `ErrEmptyPassword`, `ErrHash` (key derivation failed) or `ErrUninitialized` (nil `*Hasher` or `*Verifier`; zero-value `Hasher{}` and `Verifier{}` are valid and use default Argon2id). Errors never contain the password or the stored hash.
-- **`needsUpgrade`:** `true` only when the password matched but the stored hash uses different Argon2id parameters than the verifier's target. That's your cue to re-hash.
-- **Policy:** A `CheckFunc` is `func(password string) error`, returning `nil` when the rule is satisfied. `Policy(checks...)` runs every check and returns `nil` or all violations joined with `errors.Join`. Each built-in violation wraps a sentinel (`ErrTooShort`, `ErrTooLong`, `ErrTooFewUppercase`, `ErrTooFewLowercase`, `ErrTooFewDigits`, `ErrTooFewSpecialChars`) for `errors.Is`, and its `Error()` text is a message fit to show the user. `Violations(err)` splits the result back into the individual violations. Lengths are counted in **runes**, not bytes.
+- **Verification:** Parses the stored string, re-derives the hash with *its* parameters and compares in constant time. A stored hash is untrusted input: it is limited to 512 bytes before parsing, must be in canonical form (no leading zeros, padding or line breaks), its salt must be 8–64 bytes, and its Argon2 parameters are bounds-checked (memory 1 MiB–1 GiB, time/threads 1–64, key length 16–256), so a tampered row in your database can't make the server allocate gigabytes or spin for minutes.
+- **One `Hasher`, one set of parameters:** A `Hasher` both hashes and verifies with the same `Argon2Params`, so the parameters it hashes with are always the ones `Verify` measures `needsUpgrade` against. A zero-value `Hasher{}`, like the package-level `Hash` and `Verify`, uses `DefaultArgon2Params()`.
+- **Result:** `Verify` returns `(needsUpgrade bool, err error)`, following the `bcrypt.CompareHashAndPassword` idiom: a `nil` error means the password matched, anything else is a failed login. The error tells you why: `ErrMismatch` (wrong password), `ErrInvalidHash` (stored hash is malformed or out of bounds), `ErrEmptyPassword`, `ErrPasswordExceedsMaxBytes` or `ErrUninitialized` (nil `*Hasher`). Errors never contain the password or the stored hash.
+- **`needsUpgrade`:** `true` only when the password matched but the stored hash uses different Argon2id parameters than the `Hasher`'s. That's your cue to re-hash.
+- **Policy:** A `CheckFunc` is `func(password string) error`, returning `nil` when the rule is satisfied. `Policy(checks...)` combines checks into a `CheckFunc` that runs every check and returns `nil` or all violations joined with `errors.Join`; policies can be nested. Each built-in violation wraps a sentinel (`ErrTooShort`, `ErrTooLong`, `ErrTooFewUppercase`, `ErrTooFewLowercase`, `ErrTooFewDigits`, `ErrTooFewSpecialChars`) for `errors.Is`, and its `Error()` text is a message fit to show the user. `Violations(err)` splits the result back into the individual violations. Lengths are counted in **runes**, not bytes.
+- **Default policy:** Following NIST SP 800-63B, `DefaultPolicy()` only enforces a length of 8 to 1024 runes. It doesn't require character classes, which push users towards predictable passwords like `Password1!`. The composition checks remain available if you must enforce them.
 
 **API**
 
 | | |
 |---|---|
 | `Hash(pw) (string, error)`, `Verify(pw, hash) (needsUpgrade bool, err error)` | Package-level defaults |
-| `NewHasher()`, `NewHasherWithParams(Argon2Params)` → `(*Hasher).Hash` | Custom cost |
-| `NewVerifier()`, `NewVerifierWithParams(Argon2Params)` → `(*Verifier).Verify` | `needsUpgrade` measured against those params |
-| `DefaultArgon2Params()`, `Argon2Params.Validate()`, `.String()` | Parameter helpers |
-| `DefaultPolicy()` | 8 to 1024 runes, at least one upper, lower, digit and special character |
-| `Policy(...) PolicyFunc`, `MinLengthCheck`, `MaxLengthCheck`, `UppercaseCheck`, `LowercaseCheck`, `DigitCheck`, `SpecialCharCheck` (each a `CheckFunc`) | Building blocks; any `func(string) error` is a valid custom check |
+| `NewHasher(Argon2Params) (*Hasher, error)` → `(*Hasher).Hash`, `(*Hasher).Verify` | Custom cost; `needsUpgrade` measured against the same params |
+| `DefaultArgon2Params()`, `Argon2Params.Validate()` | Parameter helpers |
+| `DefaultPolicy() CheckFunc` | 8 to 1024 runes |
+| `Policy(...) CheckFunc`, `MinLengthCheck`, `MaxLengthCheck`, `UppercaseCheck`, `LowercaseCheck`, `DigitCheck`, `SpecialCharCheck` (each a `CheckFunc`) | Building blocks; any `func(string) error` is a valid custom check. `SpecialCharCheck` counts any Unicode punctuation, symbol or space |
 | `Violations(err) []error` | The individual violations inside a policy error |
 
-Sentinels: `ErrEmptyPassword`, `ErrPasswordTooLong` (password longer than `MaxPasswordBytes`, 4096 bytes, in `Hash` or `Verify`), `ErrUninitialized`, `ErrInvalidParams` (from `Argon2Params.Validate`, `NewHasherWithParams` and `NewVerifierWithParams`), `ErrHash` (generating the salt or deriving the key failed), `ErrMismatch` and `ErrInvalidHash` (from `Verify`), and the policy sentinels listed above.
+Sentinels: `ErrEmptyPassword`, `ErrPasswordExceedsMaxBytes` (password longer than `MaxPasswordBytes`, 4096 bytes, in `Hash` or `Verify`), `ErrUninitialized`, `ErrInvalidParams` (from `Argon2Params.Validate` and `NewHasher`), `ErrMismatch` and `ErrInvalidHash` (from `Verify`), and the policy sentinels listed above.
 
 ```go
 import "github.com/dustedcodes/go-pkg/security/passwd"
@@ -918,14 +919,26 @@ if needsUpgrade {
 }
 ```
 
+With custom parameters, use the same `Hasher` for both:
+
+```go
+hasher, err := passwd.NewHasher(passwd.Argon2Params{MemoryKiB: 128 * 1024, Time: 3, Threads: 4, KeyLen: 32})
+if err != nil {
+	return err
+}
+hash, err := hasher.Hash(pw)
+needsUpgrade, err := hasher.Verify(pw, hash)
+```
+
 **Be aware**
 
 - **Each hash costs 64 MiB of RAM and noticeable CPU time.** Rate-limit login and registration endpoints, and set container memory limits with concurrent logins in mind.
-- `Hash` and `Verify` reject passwords longer than `MaxPasswordBytes` (4096 bytes) with `ErrPasswordTooLong` before any hashing, so oversized input can't burn CPU. `DefaultPolicy()` caps length at 1024 runes, which always fits; add your own `MaxLengthCheck` (e.g. 128) to custom policies on public endpoints for friendlier error messages.
+- **Don't reveal which usernames exist through timing.** If your login handler returns immediately for an unknown username but runs Argon2id for a known one, the difference in response time tells an attacker which accounts exist. For unknown users, call `Verify` against a fixed dummy hash (create one with `Hash` at startup) and discard the result, so both paths cost the same.
+- `Hash` and `Verify` reject passwords longer than `MaxPasswordBytes` (4096 bytes) with `ErrPasswordExceedsMaxBytes` before any hashing, so oversized input can't burn CPU. `DefaultPolicy()` caps length at 1024 runes, which always fits; add your own `MaxLengthCheck` (e.g. 128) to custom policies on public endpoints for friendlier error messages.
 - `Hash("")` returns `ErrEmptyPassword`, and `Verify` always rejects empty passwords.
 - **Treat every non-nil `Verify` error as a failed login** and return the same response for all of them. Distinguishing `ErrMismatch` from `ErrInvalidHash` is for your logs, not for the user.
 - **Always handle `needsUpgrade`.** It's how hashes with older Argon2id parameters get migrated transparently when you raise cost settings, without forcing password resets.
-- If you use `NewHasherWithParams`, verify with `NewVerifierWithParams` using the same params. Otherwise `needsUpgrade` will flag every hash.
+- Passwords are hashed as the exact bytes given, with no Unicode normalization. If users may type the same non-ASCII password on systems that encode accents differently (composed vs decomposed), normalize (e.g. NFC) before calling `Hash` and `Verify`.
 
 ---
 
@@ -1189,7 +1202,7 @@ func run() error {
 - [ ] HSTS starts short and is increased gradually; `includeSubDomains` only once every subdomain serves HTTPS.
 - [ ] `assets.Options.DevMode` and `htmlview.Options.HotReload` are `false`.
 - [ ] Login and registration endpoints are rate-limited (Argon2id costs 64 MiB per hash) and use `passwd.MaxLengthCheck`.
-- [ ] Only a `nil` error from `passwd.Verify` counts as a successful login, and `needsUpgrade` is acted on.
+- [ ] Only a `nil` error from `passwd.Verify` counts as a successful login, `needsUpgrade` is acted on, and unknown usernames are verified against a dummy hash.
 - [ ] Token, encryption and HMAC keys come from a secret store, are 32 bytes from `rng.Bytes`, and you have a rotation plan (token key IDs).
 - [ ] `httplogger` `IncludeQuery` / `IncludeHeaders` don't expose secrets or personal data.
 - [ ] `logfmt` `Color` is off in production.

@@ -78,7 +78,6 @@ graph TD
     httplogger --> chain
     httplogger --> proxy
     httplogger --> slogctx
-    passwd --> rng
     token --> aescrypt
 ```
 
@@ -199,7 +198,7 @@ func main() {
 
 Cryptographic and authentication helpers:
 - `security/aescrypt` — Authenticated AES-GCM encryption (`NewGCM`, `EncryptGCM`/`DecryptGCM`).
-- `security/passwd` — Password hashing (`Hash`/`Verify`, `Hasher`/`Verifier`; **Argon2id** with configurable `Argon2Params`, `ErrMismatch`/`ErrInvalidHash` sentinels, and automatic upgrade detection when parameters change) and rune-aware, error-returning password policy checks (`Policy`, `CheckFunc`, `Violations`).
+- `security/passwd` — Password hashing (`Hash`/`Verify`, `Hasher`; **Argon2id** in PHC string format with configurable `Argon2Params`, `ErrMismatch`/`ErrInvalidHash` sentinels, and automatic upgrade detection when parameters change) and rune-aware, error-returning password policy checks (`Policy`, `CheckFunc`, `Violations`).
 - `security/rng` — Cryptographically secure random byte, hex, Base64URL, and uniform integer generation (`Bytes`, `Hex`, `Base64URL`, `IntN`).
 - `security/sig` — HMAC signing and constant-time verification via `Signer` (`New`, `NewSHA256`, `Sign`, `SignHex`, `SignReader`, `Verify`, `VerifyHex`).
 - `security/token` — Authenticated, encrypted, expiring tokens (`NewGenerator` / `NewValidator` for versioned AES-GCM tokens with zero-downtime key rotation via key IDs).

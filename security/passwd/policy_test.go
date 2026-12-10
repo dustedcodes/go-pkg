@@ -2,157 +2,156 @@ package passwd
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
-func Test_SpecialCharCheck(t *testing.T) {
-	symbols := "!@£$%^&*()_-+={}[]€#:;\"'|\\?/<>,.~`§±"
-
-	policy := SpecialCharCheck(1)
-
-	for _, r := range symbols {
-		s := string(r)
-		if err := policy(s); err != nil {
-			t.Error("Character was expected to pass special character validation:", s, err)
+func TestDefaultPolicy(t *testing.T) {
+	policy := DefaultPolicy()
+	for _, ok := range []string{
+		"password", // NIST SP 800-63B: no composition rules
+		"correct horse battery staple",
+		"ü1234567",
+		strings.Repeat("é", 1024),
+	} {
+		if err := policy(ok); err != nil {
+			t.Errorf("DefaultPolicy(%q) = %v, want nil", ok, err)
 		}
 	}
-	if err := policy("abc"); !errors.Is(err, ErrTooFewSpecialChars) {
-		t.Errorf("SpecialCharCheck(1)(abc) = %v, want ErrTooFewSpecialChars", err)
+	if err := policy("1234567"); !errors.Is(err, ErrTooShort) {
+		t.Errorf("DefaultPolicy(7 runes) = %v, want ErrTooShort", err)
+	}
+	if err := policy(strings.Repeat("a", 1025)); !errors.Is(err, ErrTooLong) {
+		t.Errorf("DefaultPolicy(1025 runes) = %v, want ErrTooLong", err)
 	}
 }
 
-func Test_Happy(t *testing.T) {
-	password := "Just4Now"
-
-	policyCheck := Policy(
-		MinLengthCheck(8),
-		DigitCheck(1),
-		LowercaseCheck(1),
-		UppercaseCheck(1),
-	)
-
-	if err := policyCheck(password); err != nil {
-		t.Error("Password was expected to pass the password policy check:", password, err)
+// TestDefaultPolicyFitsMaxPasswordBytes ensures every password DefaultPolicy accepts can be
+// hashed, even when made of 4-byte runes.
+func TestDefaultPolicyFitsMaxPasswordBytes(t *testing.T) {
+	longest := strings.Repeat("🔑", 1024)
+	if err := DefaultPolicy()(longest); err != nil {
+		t.Fatalf("DefaultPolicy(1024 × 4-byte runes) = %v", err)
 	}
-	if v := Violations(policyCheck(password)); v != nil {
-		t.Errorf("Violations(nil) = %v, want nil", v)
+	if _, err := mustHasher(t, fastParams).Hash(longest); err != nil {
+		t.Fatalf("Hash of the longest DefaultPolicy password failed: %v", err)
 	}
 }
 
-func Test_Unhappy(t *testing.T) {
-	cases := []struct {
-		password string
-		want     error
+func TestChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		check    CheckFunc
+		pass     []string
+		fail     []string
+		sentinel error
+		message  string
 	}{
-		{"to0sHo3t", ErrTooShort},
-		{"LongButNoDigits", ErrTooFewDigits},
-		{"longanddigitsbutnouppercase10", ErrTooFewUppercase},
-		{"LONGBUTNOLOWERCASE10", ErrTooFewLowercase},
+		{"uppercase", UppercaseCheck(2), []string{"ABc", "ÄÖ"}, []string{"Abc", "abc"}, ErrTooFewUppercase, "Password must have at least 2 uppercase letters"},
+		{"lowercase", LowercaseCheck(1), []string{"aBC", "ß"}, []string{"ABC", "123"}, ErrTooFewLowercase, "Password must have at least 1 lowercase letter"},
+		{"digit", DigitCheck(3), []string{"a123", "١٢٣"}, []string{"a12", ""}, ErrTooFewDigits, "Password must have at least 3 digits"},
+		{"special", SpecialCharCheck(1), []string{"a!", "a b", "£", "€", "¿", "«", "§", "±", "`"}, []string{"abc", "é", "é", "123"}, ErrTooFewSpecialChars, "Password must have at least 1 special character"},
+		{"min length", MinLengthCheck(3), []string{"abc", "äöü"}, []string{"ab", ""}, ErrTooShort, "Password does not meet the minimum length of 3 characters"},
+		{"max length", MaxLengthCheck(1), []string{"a", "🔑", ""}, []string{"ab"}, ErrTooLong, "Password must not exceed 1 character"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, pw := range tc.pass {
+				if err := tc.check(pw); err != nil {
+					t.Errorf("check(%q) = %v, want nil", pw, err)
+				}
+			}
+			for _, pw := range tc.fail {
+				err := tc.check(pw)
+				if !errors.Is(err, tc.sentinel) {
+					t.Errorf("check(%q) = %v, want %v", pw, err, tc.sentinel)
+				} else if err.Error() != tc.message {
+					t.Errorf("check(%q) message = %q, want %q", pw, err.Error(), tc.message)
+				}
+			}
+		})
 	}
+}
 
-	policyCheck := Policy(
-		MinLengthCheck(10),
-		DigitCheck(1),
-		LowercaseCheck(1),
+func TestLengthChecksCountRunes(t *testing.T) {
+	pw := "äöüß" // 4 runes, 8 bytes
+	if utf8.RuneCountInString(pw) != 4 || len(pw) != 8 {
+		t.Fatal("test input is not 4 runes / 8 bytes")
+	}
+	if err := MinLengthCheck(5)(pw); !errors.Is(err, ErrTooShort) {
+		t.Errorf("MinLengthCheck(5) = %v, want ErrTooShort", err)
+	}
+	if err := MaxLengthCheck(4)(pw); err != nil {
+		t.Errorf("MaxLengthCheck(4) = %v, want nil", err)
+	}
+}
+
+func TestPolicyReportsAllViolationsInOrder(t *testing.T) {
+	custom := errors.New("must not contain the username")
+	policy := Policy(
+		MinLengthCheck(12),
+		nil,
 		UppercaseCheck(1),
+		func(pw string) error {
+			if strings.Contains(pw, "bob") {
+				return custom
+			}
+			return nil
+		},
+		DigitCheck(1),
 	)
 
-	for _, tc := range cases {
-		err := policyCheck(tc.password)
-		if !errors.Is(err, tc.want) {
-			t.Errorf("policy(%q) = %v, want %v", tc.password, err, tc.want)
+	if err := policy("ValidPassword1"); err != nil {
+		t.Fatalf("policy(valid) = %v, want nil", err)
+	}
+	violations := Violations(policy("bob"))
+	got := make([]error, 0, len(violations))
+	for _, v := range violations {
+		for _, sentinel := range []error{ErrTooShort, ErrTooFewUppercase, custom, ErrTooFewDigits} {
+			if errors.Is(v, sentinel) {
+				got = append(got, sentinel)
+			}
+		}
+	}
+	if want := []error{ErrTooShort, ErrTooFewUppercase, custom, ErrTooFewDigits}; !slices.Equal(got, want) {
+		t.Fatalf("violations = %v, want %v", violations, want)
+	}
+}
+
+func TestPoliciesNest(t *testing.T) {
+	inner := Policy(UppercaseCheck(1), DigitCheck(1))
+	outer := Policy(MinLengthCheck(8), inner, SpecialCharCheck(1))
+
+	violations := Violations(outer("abc"))
+	if len(violations) != 4 {
+		t.Fatalf("nested policy produced %d flattened violations, want 4: %v", len(violations), violations)
+	}
+	for i, sentinel := range []error{ErrTooShort, ErrTooFewUppercase, ErrTooFewDigits, ErrTooFewSpecialChars} {
+		if !errors.Is(violations[i], sentinel) {
+			t.Errorf("violation %d = %v, want %v", i, violations[i], sentinel)
 		}
 	}
 }
 
-func Test_Violations_ListsEachFailedRuleInOrder(t *testing.T) {
-	err := DefaultPolicy()("abc")
-	got := Violations(err)
-	want := []error{ErrTooShort, ErrTooFewUppercase, ErrTooFewDigits, ErrTooFewSpecialChars}
-	if len(got) != len(want) {
-		t.Fatalf("Violations = %v, want %d entries", got, len(want))
-	}
-	for i := range want {
-		if !errors.Is(got[i], want[i]) {
-			t.Errorf("violation %d = %v, want %v", i, got[i], want[i])
+func TestPolicyEmpty(t *testing.T) {
+	for name, policy := range map[string]CheckFunc{"no checks": Policy(), "only nil": Policy(nil, nil)} {
+		if err := policy("anything"); err != nil {
+			t.Errorf("%s: policy = %v, want nil", name, err)
 		}
-	}
-	if got[0].Error() != "Password does not meet the minimum length of 8 characters" {
-		t.Errorf("violation message = %q, want user-facing text", got[0].Error())
-	}
-
-	// A single CheckFunc error is returned as a one-element slice.
-	single := Violations(DigitCheck(2)("a1"))
-	if len(single) != 1 || single[0].Error() != "Password must have at least 2 digits" {
-		t.Errorf("Violations(single) = %v", single)
-	}
-
-	// Mutating the returned slice must not affect subsequent calls.
-	got[0] = errors.New("mutated")
-	again := Violations(err)
-	if !errors.Is(again[0], ErrTooShort) {
-		t.Errorf("mutating Violations result corrupted err: got %v, want ErrTooShort", again[0])
-	}
-
-	// Nested policies and manually nested errors.Join are flattened in order.
-	composed := Policy(CheckFunc(DefaultPolicy()), MaxLengthCheck(2))
-	nestedErr := composed("abc")
-	nested := Violations(nestedErr)
-	wantNested := []error{ErrTooShort, ErrTooFewUppercase, ErrTooFewDigits, ErrTooFewSpecialChars, ErrTooLong}
-	if len(nested) != len(wantNested) {
-		t.Fatalf("composed Violations = %v, want %d entries", nested, len(wantNested))
-	}
-	for i := range wantNested {
-		if !errors.Is(nested[i], wantNested[i]) {
-			t.Errorf("composed violation %d = %v, want %v", i, nested[i], wantNested[i])
-		}
-	}
-
-	manualNested := errors.Join(DefaultPolicy()("abc"), MaxLengthCheck(2)("abc"))
-	if flat := Violations(manualNested); len(flat) != len(wantNested) {
-		t.Fatalf("manual nested Violations = %v, want %d entries", flat, len(wantNested))
 	}
 }
 
-func Test_MinLengthCheck_CountsRunesNotBytes(t *testing.T) {
-	check := MinLengthCheck(8)
-	// 3 multi-byte emoji = 12 UTF-8 bytes, but only 3 runes -> must fail minLength 8.
-	if err := check("🔐🔑🛡"); !errors.Is(err, ErrTooShort) {
-		t.Errorf("expected 3-rune multi-byte password to fail MinLengthCheck(8), got %v", err)
+func TestViolations(t *testing.T) {
+	if got := Violations(nil); got != nil {
+		t.Errorf("Violations(nil) = %v, want nil", got)
 	}
-	if err := check("éééééééé"); err != nil {
-		t.Errorf("expected 8-rune Unicode password to pass MinLengthCheck(8), got %v", err)
+	single := MinLengthCheck(5)("abc")
+	if got := Violations(single); len(got) != 1 || !errors.Is(got[0], ErrTooShort) {
+		t.Errorf("Violations(single) = %v, want [ErrTooShort violation]", got)
 	}
-	if err := DefaultPolicy()("ValidPass1!"); err != nil {
-		t.Errorf("expected ValidPass1! to satisfy DefaultPolicy(), got %v", err)
-	}
-}
-
-func Test_MaxLengthCheckAndNilPolicySkip(t *testing.T) {
-	p := Policy(nil, MinLengthCheck(4), MaxLengthCheck(8))
-	if err := p("12345678"); err != nil {
-		t.Errorf("expected 8-rune password to pass, got %v", err)
-	}
-	if err := p("123456789"); !errors.Is(err, ErrTooLong) {
-		t.Errorf("expected 9-rune password to fail MaxLengthCheck(8), got %v", err)
-	}
-	if err := MinLengthCheck(1)(""); err == nil || err.Error() != "Password does not meet the minimum length of 1 character" {
-		t.Errorf("MinLengthCheck(1) message = %v", err)
-	}
-	if err := MaxLengthCheck(1)("ab"); err == nil || err.Error() != "Password must not exceed 1 character" {
-		t.Errorf("MaxLengthCheck(1) message = %v", err)
-	}
-}
-
-func Test_Policy_AcceptsCustomCheck(t *testing.T) {
-	errNoPassword := errors.New("must not contain 'password'")
-	custom := func(pw string) error {
-		if pw == "password" {
-			return errNoPassword
-		}
-		return nil
-	}
-	if err := Policy(custom)("password"); !errors.Is(err, errNoPassword) {
-		t.Errorf("custom check err = %v, want errNoPassword", err)
+	joined := errors.Join(single, errors.Join(DigitCheck(1)("a"), nil))
+	if got := Violations(joined); len(got) != 2 {
+		t.Errorf("Violations(nested join) = %v, want 2 violations", got)
 	}
 }

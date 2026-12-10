@@ -8,286 +8,298 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"golang.org/x/crypto/argon2"
 )
 
-func Test_createPasswordHashingStrategy_WithUnknownStrategy_ReturnsError(t *testing.T) {
-	fn, err := createPasswordHashingStrategy("unknown")
-	if fn != nil {
-		t.Error("createPasswordHashingStrategy should not have instantiated a hashing function.")
+// fastParams are the cheapest allowed parameters, keeping tests fast.
+var fastParams = Argon2Params{MemoryKiB: minArgon2MemKiB, Time: 1, Threads: 1, KeyLen: 16}
+
+// knownAnswer is "password" hashed with salt "somesalt", m=1024, t=2, p=2, and a 32-byte
+// key, computed independently with OpenSSL 4.1's ARGON2ID KDF:
+//
+//	openssl kdf -keylen 32 -kdfopt pass:password -kdfopt salt:somesalt \
+//	  -kdfopt iter:2 -kdfopt memcost:1024 -kdfopt lanes:2 ARGON2ID
+const knownAnswer = "$argon2id$v=19$m=1024,t=2,p=2$c29tZXNhbHQ$kEfNQbPvk6Q7hokW6Jrvn1Mjb9kdT/I7OXVDKsviazk"
+
+func mustHasher(tb testing.TB, p Argon2Params) *Hasher {
+	tb.Helper()
+	h, err := NewHasher(p)
+	if err != nil {
+		tb.Fatalf("NewHasher(%+v) failed: %v", p, err)
 	}
-	if err == nil {
-		t.Error("createPasswordHashingStrategy was expected to return an error.")
+	return h
+}
+
+func mustHash(tb testing.TB, h *Hasher, password string) string {
+	tb.Helper()
+	encoded, err := h.Hash(password)
+	if err != nil {
+		tb.Fatalf("Hash failed: %v", err)
+	}
+	return encoded
+}
+
+func b64(b []byte) string { return base64.RawStdEncoding.EncodeToString(b) }
+
+func TestKnownAnswer(t *testing.T) {
+	h := mustHasher(t, Argon2Params{MemoryKiB: 1024, Time: 2, Threads: 2, KeyLen: 32})
+
+	needsUpgrade, err := h.Verify("password", knownAnswer)
+	if err != nil || needsUpgrade {
+		t.Fatalf("Verify(known answer) = (%v, %v), want (false, nil)", needsUpgrade, err)
+	}
+	if _, err := h.Verify("Password", knownAnswer); !errors.Is(err, ErrMismatch) {
+		t.Fatalf("Verify(wrong password) err = %v, want ErrMismatch", err)
+	}
+	// The default hasher accepts it but asks for an upgrade to the default parameters.
+	if needsUpgrade, err := Verify("password", knownAnswer); err != nil || !needsUpgrade {
+		t.Fatalf("package Verify(known answer) = (%v, %v), want (true, nil)", needsUpgrade, err)
 	}
 }
 
-func Test_createPasswordHashingStrategy_WithKnownStrategy_ReturnsHashFunc(t *testing.T) {
-	for _, s := range []string{"argon2id/1024/1/1/16", defaultStrategy} {
-		fn, err := createPasswordHashingStrategy(s)
-		if fn == nil {
-			t.Errorf("expected hash function for strategy %q", s)
-		}
-		if err != nil {
-			t.Errorf("unexpected error for strategy %q: %v", s, err)
-		}
+func TestHashFormat(t *testing.T) {
+	h := mustHasher(t, Argon2Params{MemoryKiB: 2048, Time: 2, Threads: 3, KeyLen: 24})
+	encoded := mustHash(t, h, "correct horse")
+
+	fields := strings.Split(encoded, "$")
+	if len(fields) != 6 || fields[0] != "" || fields[1] != "argon2id" || fields[2] != "v=19" || fields[3] != "m=2048,t=2,p=3" {
+		t.Fatalf("Hash = %q, want $argon2id$v=19$m=2048,t=2,p=3$<salt>$<hash>", encoded)
+	}
+	salt, err := base64.RawStdEncoding.Strict().DecodeString(fields[4])
+	if err != nil || len(salt) != saltLen {
+		t.Fatalf("salt %q: %d bytes, err %v; want %d bytes", fields[4], len(salt), err, saltLen)
+	}
+	// Recompute with the argon2 API's own argument order, so a swapped parameter is caught.
+	want := argon2.IDKey([]byte("correct horse"), salt, 2, 2048, 3, 24)
+	if fields[5] != b64(want) {
+		t.Fatalf("hash %q, want %q", fields[5], b64(want))
+	}
+	if other := mustHash(t, h, "correct horse"); other == encoded {
+		t.Fatal("two hashes of the same password are identical; salt is not random")
 	}
 }
 
-func Test_createPasswordHashingStrategy_RejectsInvalidBounds(t *testing.T) {
-	bad := []string{
-		"",
-		"pbkdf2/hmacsha256/1S/RS", // legacy PBKDF2 no longer supported
-		"argon2id/65536/3/2",      // missing keyLen
-		"argon2id/100/3/2/32",     // memory too low
-		"argon2id/2000000/3/2/32", // memory too high
-		"argon2id/65536/0/2/32",   // time too low
-		"argon2id/65536/65/2/32",  // time too high
-		"argon2id/65536/3/0/32",   // threads too low
-		"argon2id/65536/3/65/32",  // threads too high
-		"argon2id/65536/3/2/8",    // keyLen too small
-		"argon2id/65536/3/2/512",  // keyLen too large
-	}
-	for _, s := range bad {
-		if _, err := createPasswordHashingStrategy(s); err == nil {
-			t.Errorf("expected error for invalid strategy %q", s)
-		}
-	}
-}
-
-func Test_parsePasswordHash_ParsesStringCorrectly(t *testing.T) {
-	strategy, salt, hash := "blah", []byte{1, 3, 5}, []byte{9, 5, 0}
-	str := fmt.Sprintf(
-		"%v.%v.%v",
-		strategy,
-		base64.StdEncoding.EncodeToString(salt),
-		base64.StdEncoding.EncodeToString(hash))
-
-	pwdHash, err := parsePasswordHash(str)
-	if err != nil {
-		t.Fatalf("parsePasswordHash returned an unexpected error: %v", err)
-	}
-	if pwdHash.strategy != strategy {
-		t.Errorf("strategy = %q, want %q", pwdHash.strategy, strategy)
-	}
-
-	if !bytes.Equal(salt, pwdHash.salt) {
-		t.Errorf("Expected: %x, Actual: %x", salt, pwdHash.salt)
-	}
-
-	if !bytes.Equal(hash, pwdHash.hash) {
-		t.Errorf("Expected: %x, Actual: %x", hash, pwdHash.hash)
-	}
-
-	// Ensure parse error does not leak the raw input hash string.
-	secretInput := "super-secret-invalid-hash"
-	_, err = parsePasswordHash(secretInput)
-	if err == nil || strings.Contains(err.Error(), secretInput) {
-		t.Errorf("parsePasswordHash error should not leak raw input: %v", err)
-	}
-}
-
-func Test_DefaultArgon2id_RoundTrip(t *testing.T) {
-	hasher := NewHasher()
-	verifier := NewVerifier()
-
-	stored, err := hasher.Hash("CorrectHorseBatteryStaple!99")
-	if err != nil {
-		t.Fatalf("Hash failed: %v", err)
-	}
-	if !strings.HasPrefix(stored, "argon2id/") {
-		t.Fatalf("expected argon2id default strategy, got %q", stored)
-	}
-
-	needsUpgrade, err := verifier.Verify("CorrectHorseBatteryStaple!99", stored)
-	if err != nil {
-		t.Fatalf("Verify failed: %v", err)
-	}
-	if needsUpgrade {
-		t.Error("Verify needsUpgrade = true, want false")
-	}
-
-	needsUpgrade, err = verifier.Verify("wrong-password", stored)
-	if !errors.Is(err, ErrMismatch) {
-		t.Errorf("Verify wrong password err = %v, want ErrMismatch", err)
-	}
-	if needsUpgrade {
-		t.Error("Verify wrong password needsUpgrade = true, want false")
-	}
-}
-
-func Test_ValidatePassword_WithLegacyPBKDF2_ReturnsInvalidHash(t *testing.T) {
-	password := "Just4Now!2019"
-	pwdHash := "pbkdf2/hmacsha256/12/G8.dg5ahoV589/FfUTOh1BmO6CJRWl5yY/HkPpjLC7KRyM=.jLyCcDQoSCRAZGQ6epILRXydRYeg6kT+6GsGTuJQe9+iqkxl9cnLrMPtBig4ZuwmEhjP/uye0s0YIw6sS/xcJg=="
-
-	verifier := NewVerifier()
-	requiresUpgrade, err := verifier.Verify(password, pwdHash)
-	if !errors.Is(err, ErrInvalidHash) {
-		t.Errorf("Verify err = %v, want ErrInvalidHash", err)
-	}
-	if requiresUpgrade {
-		t.Error("Verify requiresUpgrade = true, want false")
-	}
-}
-
-func Test_ValidatePassword_WithWrongPassword_ReturnsErrMismatch(t *testing.T) {
-	fastHasher, err := NewHasherWithParams(Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 32})
-	if err != nil {
-		t.Fatalf("NewHasherWithParams failed: %v", err)
-	}
-	pwdHash, err := fastHasher.Hash("Just4Now!2019")
-	if err != nil {
-		t.Fatalf("Hash failed: %v", err)
-	}
-
-	verifier := NewVerifier()
-	requiresUpgrade, err := verifier.Verify("wrong-PassWord", pwdHash)
-	if !errors.Is(err, ErrMismatch) {
-		t.Errorf("Verify err = %v, want ErrMismatch", err)
-	}
-	if requiresUpgrade {
-		t.Error("Verify requiresUpgrade = true, want false")
-	}
-}
-
-func Test_ValidatePassword_WithCorrectPasswordAndOutdatedParams_RequestsUpgrade(t *testing.T) {
-	password := "Just4Now!2019"
-	oldHasher, err := NewHasherWithParams(Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 32})
-	if err != nil {
-		t.Fatalf("NewHasherWithParams failed: %v", err)
-	}
-	pwdHash, err := oldHasher.Hash(password)
-	if err != nil {
-		t.Fatalf("Hash failed: %v", err)
-	}
-
-	verifier := NewVerifier()
-	requiresUpgrade, err := verifier.Verify(password, pwdHash)
-	if err != nil {
-		t.Fatalf("Verify failed: %v", err)
-	}
-	if !requiresUpgrade {
-		t.Error("Verify requiresUpgrade = false, want true")
-	}
-}
-
-func Test_ZeroValueNilReceiverAndHashVerifyHelpers(t *testing.T) {
-	if _, err := Hash(""); !errors.Is(err, ErrEmptyPassword) {
-		t.Fatalf("Hash empty err = %v, want ErrEmptyPassword", err)
-	}
-	var nilHasher *Hasher
-	if _, err := nilHasher.Hash("secret"); !errors.Is(err, ErrUninitialized) {
-		t.Fatalf("nil Hasher.Hash err = %v, want ErrUninitialized", err)
-	}
-	var nilVerifier *Verifier
-	if up, err := nilVerifier.Verify("secret", "hash"); up || !errors.Is(err, ErrUninitialized) {
-		t.Fatalf("nil Verifier.Verify = (%v, %v), want (false, ErrUninitialized)", up, err)
-	}
-
-	h, err := Hash("CorrectHorseBatteryStaple!")
-	if err != nil {
-		t.Fatalf("Hash failed: %v", err)
-	}
-	needsUpgrade, err := Verify("CorrectHorseBatteryStaple!", h)
-	if err != nil {
-		t.Fatalf("Verify failed: %v", err)
-	}
-	if needsUpgrade {
-		t.Error("Verify needsUpgrade = true, want false")
-	}
-
-	// Zero-value Hasher and Verifier must work without panicking.
-	var zh Hasher
-	var zv Verifier
-	h2, err := zh.Hash("ZeroValuePass!1")
-	if err != nil {
-		t.Fatalf("zero Hasher.Hash failed: %v", err)
-	}
-	upgrade2, err := zv.Verify("ZeroValuePass!1", h2)
-	if err != nil {
-		t.Fatalf("zero Verifier.Verify failed: %v", err)
-	}
-	if upgrade2 {
-		t.Error("zero Verifier.Verify needsUpgrade = true, want false")
-	}
-}
-
-func Test_StrictBase64EmptySaltAndCustomArgon2Params(t *testing.T) {
-	// Empty salt, empty hash, CR/LF injection, and non-canonical padding must be rejected.
-	for _, bad := range []string{
-		"argon2id/65536/3/2/32..YWJj",
-		"argon2id/65536/3/2/32.YWJj.",
-		"argon2id/65536/3/2/32.AB==.YWJj",
-		"argon2id/65536/3/2/32.YW\nJj.YWJj",
-		"argon2id/65536/3/2/32.YWJj.YW\r\nJj",
+func TestRoundTripAtBounds(t *testing.T) {
+	for _, p := range []Argon2Params{
+		fastParams,
+		{MemoryKiB: minArgon2MemKiB, Time: 1, Threads: maxArgon2Threads, KeyLen: maxArgon2KeyLen},
+		{MemoryKiB: minArgon2MemKiB, Time: maxArgon2Time, Threads: 1, KeyLen: minArgon2KeyLen},
 	} {
-		if _, err := parsePasswordHash(bad); err == nil {
-			t.Errorf("expected parsePasswordHash error for %q", bad)
-		}
-	}
-
-	// Invalid Argon2Params rejected.
-	if _, err := NewHasherWithParams(Argon2Params{MemoryKiB: 1, Time: 1, Threads: 1, KeyLen: 32}); err == nil {
-		t.Error("expected error for out-of-bounds MemoryKiB")
-	}
-	if _, err := NewVerifierWithParams(Argon2Params{MemoryKiB: 1024, Time: 0, Threads: 1, KeyLen: 32}); err == nil {
-		t.Error("expected error for out-of-bounds Time")
-	}
-
-	// Custom fast Argon2id parameters round-trip and trigger needsUpgrade on default verifier.
-	fastParams := Argon2Params{MemoryKiB: 4096, Time: 1, Threads: 1, KeyLen: 32}
-	fastHasher, err := NewHasherWithParams(fastParams)
-	if err != nil {
-		t.Fatalf("NewHasherWithParams failed: %v", err)
-	}
-	fastVerifier, err := NewVerifierWithParams(fastParams)
-	if err != nil {
-		t.Fatalf("NewVerifierWithParams failed: %v", err)
-	}
-
-	stored, err := fastHasher.Hash("CustomParams!1")
-	if err != nil {
-		t.Fatalf("fastHasher.Hash failed: %v", err)
-	}
-	needsUpgrade, err := fastVerifier.Verify("CustomParams!1", stored)
-	if err != nil {
-		t.Fatalf("fastVerifier.Verify failed: %v", err)
-	}
-	if needsUpgrade {
-		t.Error("fastVerifier.Verify needsUpgrade = true, want false")
-	}
-
-	// Default validator sees fastParams as outdated -> needsUpgrade=true.
-	upgradeDef, err := Verify("CustomParams!1", stored)
-	if err != nil {
-		t.Fatalf("Verify failed: %v", err)
-	}
-	if !upgradeDef {
-		t.Error("Verify needsUpgrade = false, want true")
+		t.Run(fmt.Sprintf("%+v", p), func(t *testing.T) {
+			h := mustHasher(t, p)
+			encoded := mustHash(t, h, "pässwörd 🔑")
+			if len(encoded) > maxEncodedHashLen {
+				t.Fatalf("encoded hash is %d bytes, over maxEncodedHashLen %d", len(encoded), maxEncodedHashLen)
+			}
+			if needsUpgrade, err := h.Verify("pässwörd 🔑", encoded); err != nil || needsUpgrade {
+				t.Fatalf("Verify = (%v, %v), want (false, nil)", needsUpgrade, err)
+			}
+		})
 	}
 }
 
-func Test_HasherAndVerifier_Concurrent(t *testing.T) {
-	params := Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 32}
-	h, err := NewHasherWithParams(params)
+func TestDefaultHasher(t *testing.T) {
+	encoded, err := Hash("correct horse")
 	if err != nil {
-		t.Fatalf("NewHasherWithParams: %v", err)
+		t.Fatal(err)
 	}
-	v, err := NewVerifierWithParams(params)
-	if err != nil {
-		t.Fatalf("NewVerifierWithParams: %v", err)
+	if !strings.HasPrefix(encoded, "$argon2id$v=19$m=65536,t=3,p=2$") {
+		t.Fatalf("Hash = %q, want default parameters m=65536,t=3,p=2", encoded)
 	}
-	stored, err := h.Hash("concurrent-secret")
-	if err != nil {
-		t.Fatalf("Hash: %v", err)
+	for name, verify := range map[string]func(string, string) (bool, error){
+		"package":    Verify,
+		"zero value": (&Hasher{}).Verify,
+		"explicit":   mustHasher(t, DefaultArgon2Params()).Verify,
+	} {
+		if needsUpgrade, err := verify("correct horse", encoded); err != nil || needsUpgrade {
+			t.Errorf("%s Verify = (%v, %v), want (false, nil)", name, needsUpgrade, err)
+		}
+	}
+}
+
+func TestNeedsUpgrade(t *testing.T) {
+	old := mustHasher(t, fastParams)
+	encoded := mustHash(t, old, "pw")
+
+	for name, tc := range map[string]struct {
+		params Argon2Params
+		want   bool
+	}{
+		"same params":   {fastParams, false},
+		"more memory":   {Argon2Params{MemoryKiB: 2048, Time: 1, Threads: 1, KeyLen: 16}, true},
+		"more time":     {Argon2Params{MemoryKiB: 1024, Time: 2, Threads: 1, KeyLen: 16}, true},
+		"more threads":  {Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 2, KeyLen: 16}, true},
+		"longer key":    {Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 32}, true},
+		"lower targets": {Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 16}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			needsUpgrade, err := mustHasher(t, tc.params).Verify("pw", encoded)
+			if err != nil || needsUpgrade != tc.want {
+				t.Fatalf("Verify = (%v, %v), want (%v, nil)", needsUpgrade, err, tc.want)
+			}
+		})
+	}
+	// A mismatch never reports needsUpgrade.
+	if needsUpgrade, err := mustHasher(t, DefaultArgon2Params()).Verify("wrong", encoded); !errors.Is(err, ErrMismatch) || needsUpgrade {
+		t.Fatalf("Verify(wrong) = (%v, %v), want (false, ErrMismatch)", needsUpgrade, err)
+	}
+}
+
+func TestArgon2ParamsValidate(t *testing.T) {
+	valid := []Argon2Params{
+		DefaultArgon2Params(),
+		{MemoryKiB: minArgon2MemKiB, Time: minArgon2Time, Threads: minArgon2Threads, KeyLen: minArgon2KeyLen},
+		{MemoryKiB: maxArgon2MemKiB, Time: maxArgon2Time, Threads: maxArgon2Threads, KeyLen: maxArgon2KeyLen},
+	}
+	for _, p := range valid {
+		if err := p.Validate(); err != nil {
+			t.Errorf("Validate(%+v) = %v, want nil", p, err)
+		}
+	}
+	d := DefaultArgon2Params()
+	for name, p := range map[string]Argon2Params{
+		"zero":         {},
+		"memory low":   {MemoryKiB: minArgon2MemKiB - 1, Time: d.Time, Threads: d.Threads, KeyLen: d.KeyLen},
+		"memory high":  {MemoryKiB: maxArgon2MemKiB + 1, Time: d.Time, Threads: d.Threads, KeyLen: d.KeyLen},
+		"time zero":    {MemoryKiB: d.MemoryKiB, Time: 0, Threads: d.Threads, KeyLen: d.KeyLen},
+		"time high":    {MemoryKiB: d.MemoryKiB, Time: maxArgon2Time + 1, Threads: d.Threads, KeyLen: d.KeyLen},
+		"threads zero": {MemoryKiB: d.MemoryKiB, Time: d.Time, Threads: 0, KeyLen: d.KeyLen},
+		"threads high": {MemoryKiB: d.MemoryKiB, Time: d.Time, Threads: maxArgon2Threads + 1, KeyLen: d.KeyLen},
+		"key short":    {MemoryKiB: d.MemoryKiB, Time: d.Time, Threads: d.Threads, KeyLen: minArgon2KeyLen - 1},
+		"key long":     {MemoryKiB: d.MemoryKiB, Time: d.Time, Threads: d.Threads, KeyLen: maxArgon2KeyLen + 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := p.Validate(); !errors.Is(err, ErrInvalidParams) {
+				t.Errorf("Validate = %v, want ErrInvalidParams", err)
+			}
+			if h, err := NewHasher(p); !errors.Is(err, ErrInvalidParams) || h != nil {
+				t.Errorf("NewHasher = (%v, %v), want (nil, ErrInvalidParams)", h, err)
+			}
+		})
+	}
+}
+
+func TestPasswordLimits(t *testing.T) {
+	h := mustHasher(t, fastParams)
+	encoded := mustHash(t, h, "pw")
+
+	if _, err := h.Hash(""); !errors.Is(err, ErrEmptyPassword) {
+		t.Errorf("Hash(\"\") err = %v, want ErrEmptyPassword", err)
+	}
+	if _, err := h.Verify("", encoded); !errors.Is(err, ErrEmptyPassword) {
+		t.Errorf("Verify(\"\") err = %v, want ErrEmptyPassword", err)
 	}
 
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			if _, hashErr := h.Hash("concurrent-secret"); hashErr != nil {
-				t.Errorf("concurrent Hash failed: %v", hashErr)
+	longest := strings.Repeat("a", MaxPasswordBytes)
+	if _, err := h.Verify(longest, mustHash(t, h, longest)); err != nil {
+		t.Errorf("Hash/Verify at MaxPasswordBytes failed: %v", err)
+	}
+	tooLong := longest + "a"
+	if _, err := h.Hash(tooLong); !errors.Is(err, ErrPasswordExceedsMaxBytes) {
+		t.Errorf("Hash(MaxPasswordBytes+1) err = %v, want ErrPasswordExceedsMaxBytes", err)
+	}
+	// Checked before the stored hash is even parsed.
+	if _, err := h.Verify(tooLong, "garbage"); !errors.Is(err, ErrPasswordExceedsMaxBytes) {
+		t.Errorf("Verify(MaxPasswordBytes+1) err = %v, want ErrPasswordExceedsMaxBytes", err)
+	}
+}
+
+func TestNilHasher(t *testing.T) {
+	var h *Hasher
+	if _, err := h.Hash("pw"); !errors.Is(err, ErrUninitialized) {
+		t.Errorf("nil Hash err = %v, want ErrUninitialized", err)
+	}
+	if _, err := h.Verify("pw", knownAnswer); !errors.Is(err, ErrUninitialized) {
+		t.Errorf("nil Verify err = %v, want ErrUninitialized", err)
+	}
+}
+
+func TestVerifyRejectsInvalidHashes(t *testing.T) {
+	salt16, key16 := bytes.Repeat([]byte{1}, 16), bytes.Repeat([]byte{2}, 16)
+	valid := encodeHash(fastParams, salt16, key16)
+	prefix := "$argon2id$v=19$"
+	tail := "$" + b64(salt16) + "$" + b64(key16)
+
+	for name, encoded := range map[string]string{
+		"empty":              "",
+		"too long":           valid + strings.Repeat("A", maxEncodedHashLen),
+		"argon2i":            strings.Replace(valid, "argon2id", "argon2i", 1),
+		"version 16":         strings.Replace(valid, "v=19", "v=16", 1),
+		"no version":         "$argon2id$m=1024,t=1,p=1" + tail,
+		"missing hash":       prefix + "m=1024,t=1,p=1$" + b64(salt16),
+		"extra field":        valid + "$AAAA",
+		"trailing dollar":    valid + "$",
+		"param order":        prefix + "t=1,m=1024,p=1" + tail,
+		"missing param":      prefix + "m=1024,t=1" + tail,
+		"extra param":        prefix + "m=1024,t=1,p=1,k=1" + tail,
+		"leading zero":       prefix + "m=01024,t=1,p=1" + tail,
+		"plus sign":          prefix + "m=+1024,t=1,p=1" + tail,
+		"space":              prefix + "m=1024, t=1,p=1" + tail,
+		"memory low":         prefix + "m=1023,t=1,p=1" + tail,
+		"memory high":        prefix + "m=1048577,t=1,p=1" + tail,
+		"memory overflow":    prefix + "m=4294967296,t=1,p=1" + tail,
+		"time zero":          prefix + "m=1024,t=0,p=1" + tail,
+		"time high":          prefix + "m=1024,t=65,p=1" + tail,
+		"threads zero":       prefix + "m=1024,t=1,p=0" + tail,
+		"threads high":       prefix + "m=1024,t=1,p=65" + tail,
+		"threads overflow":   prefix + "m=1024,t=1,p=256" + tail,
+		"salt too short":     encodeHash(fastParams, make([]byte, minSaltLen-1), key16),
+		"salt too long":      encodeHash(fastParams, make([]byte, maxSaltLen+1), key16),
+		"key too short":      encodeHash(fastParams, salt16, make([]byte, minArgon2KeyLen-1)),
+		"key too long":       encodeHash(fastParams, salt16, make([]byte, maxArgon2KeyLen+1)),
+		"padded base64":      valid + "==",
+		"url-safe base64":    prefix + "m=1024,t=1,p=1$" + b64(salt16) + "$" + strings.Repeat("_", 22),
+		"non-canonical bits": valid[:len(valid)-1] + "B",
+		"CR in salt":         prefix + "m=1024,t=1,p=1$" + b64(salt16)[:4] + "\r" + b64(salt16)[4:] + "$" + b64(key16),
+		"LF in hash":         valid[:len(valid)-4] + "\n" + valid[len(valid)-4:],
+		"trailing newline":   valid + "\n",
+		"leading space":      " " + valid,
+		"no leading dollar":  valid[1:],
+		"legacy format":      "argon2id/65536/3/2/32." + base64.StdEncoding.EncodeToString(salt16) + "." + base64.StdEncoding.EncodeToString(key16),
+	} {
+		t.Run(name, func(t *testing.T) {
+			needsUpgrade, err := Verify("pw", encoded)
+			if !errors.Is(err, ErrInvalidHash) || needsUpgrade {
+				t.Fatalf("Verify(%q) = (%v, %v), want (false, ErrInvalidHash)", encoded, needsUpgrade, err)
 			}
-			if up, verErr := v.Verify("concurrent-secret", stored); verErr != nil || up {
-				t.Errorf("concurrent Verify = (%v, %v), want (false, nil)", up, verErr)
+		})
+	}
+	// The unmodified string is well-formed: a wrong password is a mismatch, not invalid.
+	if _, err := Verify("pw", valid); !errors.Is(err, ErrMismatch) {
+		t.Fatalf("Verify(valid) err = %v, want ErrMismatch", err)
+	}
+}
+
+func TestErrorsDoNotLeakSecrets(t *testing.T) {
+	h := mustHasher(t, fastParams)
+	encoded := mustHash(t, h, "hunter2-secret")
+	for _, err := range []error{
+		func() error { _, err := h.Verify("wrong-secret", encoded); return err }(),
+		func() error { _, err := h.Verify("hunter2-secret", encoded+"x"); return err }(),
+	} {
+		if msg := err.Error(); strings.Contains(msg, "secret") || strings.Contains(msg, "argon2id$") {
+			t.Errorf("error %q leaks the password or stored hash", msg)
+		}
+	}
+}
+
+func TestConcurrent(t *testing.T) {
+	h := mustHasher(t, fastParams)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for j := range 5 {
+				pw := fmt.Sprintf("pw-%d-%d", i, j)
+				encoded, err := h.Hash(pw)
+				if err != nil {
+					t.Errorf("Hash: %v", err)
+					return
+				}
+				if _, err := h.Verify(pw, encoded); err != nil {
+					t.Errorf("Verify: %v", err)
+					return
+				}
 			}
 		})
 	}
@@ -295,118 +307,38 @@ func Test_HasherAndVerifier_Concurrent(t *testing.T) {
 }
 
 func FuzzVerify(f *testing.F) {
-	fastHasher, _ := NewHasherWithParams(Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 32})
-	validArgon, _ := fastHasher.Hash("seed-password")
-	f.Add("seed-password", validArgon)
-	f.Add("seed-password", "pbkdf2/sha256/100/32.YWJjZGVmZ2hpamtsbW5vcA.YWJjZGVmZ2hpamtsbW5vcA")
-	f.Add("seed-password", "")
-	f.Add("", validArgon)
-	f.Add("seed-password", "argon2id/9999999/3/2/32.YWJj.YWJj")
-	f.Add("seed-password", "argon2id/1024/1/1/32..YWJj")
-	f.Add("seed-password", "unknown/1/2/3.YWJj.YWJj")
+	const password = "correct horse"
+	h := mustHasher(f, fastParams)
+	// A fixed salt keeps the seed identical in every fuzz worker process.
+	salt := bytes.Repeat([]byte{7}, saltLen)
+	valid := encodeHash(fastParams, salt, deriveKey(password, salt, fastParams))
+	f.Add(password, valid)
+	f.Add(password, knownAnswer)
+	f.Add("x", "$argon2id$v=19$m=1024,t=1,p=1$AAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAA")
+	f.Add("", "")
 
-	v := NewVerifier()
-	f.Fuzz(func(t *testing.T, password, stored string) {
-		parsed, err := parsePasswordHash(stored)
+	f.Fuzz(func(t *testing.T, pw, encoded string) {
+		if p, salt, hash, err := decodeHash(encoded); err == nil {
+			if p.Validate() != nil || encodeHash(p, salt, hash) != encoded {
+				t.Fatalf("decodeHash accepted non-canonical or out-of-bounds %q", encoded)
+			}
+		}
+		needsUpgrade, err := h.Verify(pw, encoded)
 		if err != nil {
-			if password != "" {
-				if up, verErr := v.Verify(password, stored); up || !errors.Is(verErr, ErrInvalidHash) {
-					t.Fatalf("Verify(%q, malformed) = (%v, %v), want (false, ErrInvalidHash)", password, up, verErr)
+			if needsUpgrade {
+				t.Fatalf("Verify(%q, %q) reported needsUpgrade with error %v", pw, encoded, err)
+			}
+			for _, sentinel := range []error{ErrMismatch, ErrInvalidHash, ErrEmptyPassword, ErrPasswordExceedsMaxBytes} {
+				if errors.Is(err, sentinel) {
+					return
 				}
 			}
-			return
+			t.Fatalf("Verify(%q, %q) error %v wraps no expected sentinel", pw, encoded, err)
 		}
-		// Avoid DoS-sized valid Argon2 parameters during rapid fuzzing while still testing strategy parsing.
-		if _, stratErr := createPasswordHashingStrategy(parsed.strategy); stratErr != nil {
-			if password != "" {
-				if up, verErr := v.Verify(password, stored); up || !errors.Is(verErr, ErrInvalidHash) {
-					t.Fatalf("Verify(%q, bad strategy) = (%v, %v), want (false, ErrInvalidHash)", password, up, verErr)
-				}
-			}
-			return
-		}
-		if strings.HasPrefix(parsed.strategy, "argon2id/1024/1/1/") {
-			_, _ = v.Verify(password, stored)
+		// Finding another password or hash that verifies would mean a broken comparison.
+		genuine := (pw == password && encoded == valid) || (pw == "password" && encoded == knownAnswer)
+		if !genuine {
+			t.Fatalf("Verify accepted password %q for hash %q", pw, encoded)
 		}
 	})
-}
-
-func Test_PasswordLengthCap(t *testing.T) {
-	// Cheap parameters keep the boundary test fast; the cap is independent of the strategy.
-	h, err := NewHasherWithParams(Argon2Params{MemoryKiB: 1024, Time: 1, Threads: 1, KeyLen: 16})
-	if err != nil {
-		t.Fatalf("NewHasherWithParams failed: %v", err)
-	}
-
-	atLimit := strings.Repeat("a", MaxPasswordBytes)
-	stored, err := h.Hash(atLimit)
-	if err != nil {
-		t.Fatalf("Hash at limit failed: %v", err)
-	}
-	if _, verErr := NewVerifier().Verify(atLimit, stored); verErr != nil {
-		t.Fatalf("Verify at limit failed: %v", verErr)
-	}
-
-	tooLong := atLimit + "a"
-	if _, hashErr := h.Hash(tooLong); !errors.Is(hashErr, ErrPasswordTooLong) {
-		t.Errorf("h.Hash(tooLong) err = %v, want ErrPasswordTooLong", hashErr)
-	}
-	if _, hashErr := Hash(tooLong); !errors.Is(hashErr, ErrPasswordTooLong) {
-		t.Errorf("Hash(tooLong) err = %v, want ErrPasswordTooLong", hashErr)
-	}
-	needsUpgrade, err := NewVerifier().Verify(tooLong, stored)
-	if !errors.Is(err, ErrPasswordTooLong) {
-		t.Errorf("Verify(tooLong) err = %v, want ErrPasswordTooLong", err)
-	}
-	if needsUpgrade {
-		t.Error("Verify(tooLong) needsUpgrade = true, want false")
-	}
-
-	// Every password accepted by DefaultPolicy must also be accepted by Hash.
-	maxRunes := strings.Repeat("€", MaxPasswordBytes/4-4) + "Aa1!"
-	if polErr := DefaultPolicy()(maxRunes); polErr != nil {
-		t.Fatalf("DefaultPolicy(maxRunes) failed: %v", polErr)
-	}
-	if len(maxRunes) > MaxPasswordBytes {
-		t.Errorf("len(maxRunes) = %d, exceeds MaxPasswordBytes %d", len(maxRunes), MaxPasswordBytes)
-	}
-	if polErr := DefaultPolicy()(maxRunes + "x"); !errors.Is(polErr, ErrTooLong) {
-		t.Errorf("DefaultPolicy(maxRunes+x) err = %v, want ErrTooLong", polErr)
-	}
-}
-
-func Test_DefaultStrategyIsParsedOnce(t *testing.T) {
-	if NewHasher().computeHash == nil {
-		t.Fatal("NewHasher() should carry the cached default hash function")
-	}
-	first, err := createPasswordHashingStrategy(defaultStrategy)
-	if err != nil {
-		t.Fatalf("createPasswordHashingStrategy first call failed: %v", err)
-	}
-	second, err := createPasswordHashingStrategy(defaultStrategy)
-	if err != nil {
-		t.Fatalf("createPasswordHashingStrategy second call failed: %v", err)
-	}
-	if fmt.Sprintf("%p", first) != fmt.Sprintf("%p", second) {
-		t.Error("default strategy hash function should be cached and reused")
-	}
-}
-
-func Test_VerifyRejectsEmptyStoredHash(t *testing.T) {
-	// Even if an empty stored hash slipped past parsing and the strategy derived an
-	// empty key, the constant-time comparison must not treat empty == empty as a match.
-	v := &Verifier{
-		computeHashFactory: func(string) (hashFunc, error) {
-			return func([]byte, []byte) ([]byte, error) { return []byte{}, nil }, nil
-		},
-	}
-	hash := &passwordHash{salt: []byte("salt"), hash: []byte{}, strategy: defaultStrategy}
-
-	needsUpgrade, err := v.verifyPassword("password", hash)
-	if !errors.Is(err, ErrMismatch) {
-		t.Fatalf("verifyPassword err = %v, want ErrMismatch", err)
-	}
-	if needsUpgrade {
-		t.Error("needsUpgrade = true, want false on mismatch")
-	}
 }

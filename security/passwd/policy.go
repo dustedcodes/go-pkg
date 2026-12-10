@@ -3,7 +3,6 @@ package passwd
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"unicode"
 	"unicode/utf8"
 )
@@ -24,13 +23,10 @@ var (
 	ErrTooFewSpecialChars = errors.New("passwd: too few special characters")
 )
 
-// CheckFunc checks a single password rule. It returns nil if password satisfies the
-// rule, or an error describing the violation.
+// CheckFunc checks a password against one rule, or a whole policy of rules (see Policy).
+// It returns nil if password satisfies it, or an error describing the violations; use
+// Violations to split the error into individual violations.
 type CheckFunc func(password string) error
-
-// PolicyFunc validates a password against a set of rules. It returns nil if password
-// satisfies every rule, or an error joining all violations (see Violations).
-type PolicyFunc func(password string) error
 
 // violation is a rule failure whose Error method returns a message suitable for end
 // users, while Unwrap exposes the rule's sentinel error for errors.Is.
@@ -43,7 +39,7 @@ func (v *violation) Error() string { return v.msg }
 func (v *violation) Unwrap() error { return v.rule }
 
 // Violations returns the individual rule violations contained in an error returned by
-// a PolicyFunc or CheckFunc, in check order, flattening any nested joined errors.
+// a CheckFunc, in check order, flattening any nested joined errors.
 // Each violation's Error method returns a message suitable for showing to end users.
 // It returns nil if err is nil, and always returns a fresh slice.
 func Violations(err error) []error {
@@ -112,15 +108,14 @@ func DigitCheck(minCount int) CheckFunc {
 	return newCheck(unicode.IsDigit, minCount, pluralize("digit", minCount), ErrTooFewDigits)
 }
 
-// SpecialCharCheck returns a CheckFunc that requires at least minCount special characters.
-// Any character from the set !@£$%^&*()_-+={}[]€#:;"'|\?/<>,.~`§± counts as special.
+// SpecialCharCheck returns a CheckFunc that requires at least minCount special characters:
+// any Unicode punctuation, symbol, or space character (e.g. !, ?, £, €, ¿, «, or a space).
 // Violations wrap ErrTooFewSpecialChars.
 func SpecialCharCheck(minCount int) CheckFunc {
-	const special = "!@£$%^&*()_-+={}[]€#:;\"'|\\?/<>,.~`§±"
-	check := func(r rune) bool {
-		return strings.ContainsRune(special, r)
+	isSpecial := func(r rune) bool {
+		return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r)
 	}
-	return newCheck(check, minCount, pluralize("special character", minCount), ErrTooFewSpecialChars)
+	return newCheck(isSpecial, minCount, pluralize("special character", minCount), ErrTooFewSpecialChars)
 }
 
 // MinLengthCheck returns a CheckFunc that requires at least minLength characters (runes).
@@ -152,9 +147,10 @@ func MaxLengthCheck(maxLength int) CheckFunc {
 	}
 }
 
-// Policy combines multiple password checks into a single PolicyFunc that runs every
+// Policy combines multiple password checks into a single CheckFunc that runs every
 // check and joins all violations with errors.Join. Nil entries in checks are skipped.
-func Policy(checks ...CheckFunc) PolicyFunc {
+// Policies can be nested: Violations flattens their combined result.
+func Policy(checks ...CheckFunc) CheckFunc {
 	nonNil := make([]CheckFunc, 0, len(checks))
 	for _, f := range checks {
 		if f != nil {
@@ -175,15 +171,12 @@ func Policy(checks ...CheckFunc) PolicyFunc {
 var defaultPolicy = Policy(
 	MinLengthCheck(8),
 	MaxLengthCheck(MaxPasswordBytes/utf8.UTFMax),
-	UppercaseCheck(1),
-	LowercaseCheck(1),
-	DigitCheck(1),
-	SpecialCharCheck(1),
 )
 
 // DefaultPolicy returns the default password policy: 8 to 1024 runes (MaxPasswordBytes/4, so
-// every compliant password is accepted by Hash), at least one uppercase letter, lowercase
-// letter, digit, and special character.
-func DefaultPolicy() PolicyFunc {
+// every compliant password is accepted by Hash). Following NIST SP 800-63B, it imposes no
+// character-class composition rules; add UppercaseCheck, DigitCheck, etc. via Policy if you
+// must.
+func DefaultPolicy() CheckFunc {
 	return defaultPolicy
 }
