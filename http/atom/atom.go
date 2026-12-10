@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/dustedcodes/go-pkg/internal/xmlenc"
 )
 
 // ContentType is the standard HTTP Content-Type header for Atom 1.0 XML feeds.
 const ContentType = "application/atom+xml; charset=utf-8"
-
-const defaultAtomXMLNS = "http://www.w3.org/2005/Atom"
 
 // Standard Atom Link relation values (RFC 4287).
 const (
@@ -227,20 +227,28 @@ func (s *Source) SetUpdated(updated time.Time) *Source {
 
 // Text represents an Atom text construct (plain text or escaped HTML).
 type Text struct {
-	// Type specifies the text representation ("text" or "html").
+	// Type specifies the text representation: TypeText (or empty) or TypeHTML.
 	Type string `xml:"type,attr,omitempty"`
 	// Body holds the text content.
 	Body string `xml:",chardata"`
 }
 
+// Text construct types supported by Text.Type. An empty Type means TypeText.
+const (
+	// TypeText marks plain text.
+	TypeText = "text"
+	// TypeHTML marks HTML that is escaped in the XML and rendered by the feed reader.
+	TypeHTML = "html"
+)
+
 // NewText creates a new Atom text element of type 'text'.
 func NewText(body string) *Text {
-	return &Text{Type: "text", Body: body}
+	return &Text{Type: TypeText, Body: body}
 }
 
 // NewHTML creates a new Atom text element of type 'html'.
 func NewHTML(body string) *Text {
-	return &Text{Type: "html", Body: body}
+	return &Text{Type: TypeHTML, Body: body}
 }
 
 // Entry represents an individual entry within an Atom feed.
@@ -368,10 +376,9 @@ func (e *Entry) SetSource(source *Source) *Entry {
 
 // Feed represents a top-level Atom feed document.
 type Feed struct {
-	// XMLName sets the root XML element name to <feed>.
-	XMLName xml.Name `xml:"feed"`
-	// XMLNS sets the Atom XML namespace (defaults to "http://www.w3.org/2005/Atom" when empty).
-	XMLNS string `xml:"xmlns,attr"`
+	// XMLName fixes the root element to <feed> in the Atom namespace, so the
+	// xmlns="http://www.w3.org/2005/Atom" attribute is always written.
+	XMLName xml.Name `xml:"http://www.w3.org/2005/Atom feed"`
 	// ID is a permanent, universally unique identifier for the feed (required).
 	ID string `xml:"id"`
 	// Title conveys a human-readable title for the feed (required).
@@ -403,7 +410,6 @@ type Feed struct {
 // NewFeed creates a new Atom feed with the standard Atom namespace.
 func NewFeed(id string, title *Text, updated time.Time) *Feed {
 	return &Feed{
-		XMLNS:   defaultAtomXMLNS,
 		ID:      id,
 		Title:   title,
 		Updated: updated.Format(time.RFC3339),
@@ -509,37 +515,31 @@ type XMLOptions struct {
 	OmitHeader bool
 }
 
-func (f *Feed) toXML(indent bool) ([]byte, error) {
-	feedCopy := *f
-	if feedCopy.XMLNS == "" {
-		feedCopy.XMLNS = defaultAtomXMLNS
-	}
-	if indent {
-		return xml.MarshalIndent(&feedCopy, "", "  ")
-	}
-	return xml.Marshal(&feedCopy)
-}
-
 var (
 	// ErrEncode is returned by ToXML when the Atom feed cannot be encoded as XML.
 	ErrEncode = errors.New("atom: failed encoding XML")
 	// ErrUninitialized is returned by ToXML when called on a nil Feed.
 	ErrUninitialized = errors.New("atom: feed is nil")
+	// ErrInvalid is returned by ToXML when the feed lacks an element RFC 4287
+	// requires or holds a malformed value. The error message names the field,
+	// e.g. "atom: invalid feed: feed.entries[2].id is required".
+	ErrInvalid = errors.New("atom: invalid feed")
 )
 
-// ToXML returns the XML representation of the Atom feed.
-// If f.XMLNS is empty, it defaults to "http://www.w3.org/2005/Atom" without mutating f.
-// Returns ErrUninitialized when f is nil.
+// ToXML validates the feed against the requirements of RFC 4287 and returns
+// its XML representation. It returns an error wrapping ErrInvalid, naming the
+// offending field, instead of producing a feed that readers would reject, and
+// ErrUninitialized when f is nil. The feed is never modified.
 func (f *Feed) ToXML(opts XMLOptions) ([]byte, error) {
 	if f == nil {
 		return nil, ErrUninitialized
 	}
-	data, err := f.toXML(opts.Indent)
+	if err := f.validate(); err != nil {
+		return nil, err
+	}
+	data, err := xmlenc.Marshal(f, opts.Indent, !opts.OmitHeader)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrEncode, err)
-	}
-	if !opts.OmitHeader {
-		return append([]byte(xml.Header), data...), nil
 	}
 	return data, nil
 }

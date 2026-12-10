@@ -1,107 +1,290 @@
 package atom
 
 import (
+	"encoding/xml"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
-func Test_AtomFeed(t *testing.T) {
-	pubTime, _ := time.Parse(time.RFC3339, "2022-10-27T22:07:58+01:00")
-	feed := NewFeed(
-		"https://example.org/feed.atom",
-		NewText("Example Feed"),
-		pubTime).
-		SetAuthor(
-			NewPerson("John Doe").
-				SetEmail("john.doe@example.org").
-				SetURI("https://example.org/john-doe")).
-		SetGenerator(
-			NewGenerator("Unit Test").
-				SetURI("https://example.org/unit-test").
-				SetVersion("v1")).
-		SetRights(
-			NewText("Copyright © 2021 Example.org")).
-		AddEntry(
-			NewEntry(
-				"https://example.org/entry/1",
-				NewText("Entry 1"),
-				pubTime).
-				SetContent(NewText("Entry 1 Content"))).
-		AddEntry(
-			NewEntry(
-				"https://example.org/entry/2",
-				NewText("Entry 2"),
-				pubTime).
-				SetContent(NewText("Entry 2 Content")))
+var testTime = time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 
-	bytes, err := feed.ToXML(XMLOptions{Indent: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+// fullFeed returns a valid feed that sets every field the package supports.
+func fullFeed() *Feed {
+	return NewFeed("urn:uuid:feed", NewText("Feed"), testTime).
+		SetAuthor(NewPerson("Jane").SetEmail("jane@example.org").SetURI("https://example.org/jane")).
+		AddLink(NewLink("https://example.org/feed.atom").SetRel(RelSelf).SetType(ContentType).
+			SetHrefLang("en").SetTitle("Atom Feed").SetLength(1024)).
+		AddCategory(NewCategory("go").SetScheme("https://example.org/tags").SetLabel("Go")).
+		AddContributor(NewPerson("Bob")).
+		SetGenerator(NewGenerator("Unit Test").SetURI("https://example.org/gen").SetVersion("v1")).
+		SetIcon("https://example.org/icon.png").
+		SetLogo("https://example.org/logo.png").
+		SetRights(NewText("© 2026 Example")).
+		SetSubtitle(NewHTML("<b>Sub</b>")).
+		AddEntry(NewEntry("urn:uuid:entry-1", NewText("Post 1"), testTime).
+			SetAuthor(NewPerson("Alice")).
+			SetContent(NewHTML("<p>Body</p>")).
+			AddLink(NewLink("https://example.org/1").SetRel(RelAlternate)).
+			SetSummary(NewText("Excerpt")).
+			AddCategory(NewCategory("news")).
+			AddContributor(NewPerson("Carol")).
+			SetPublished(testTime.Add(-time.Hour)).
+			SetRights(NewText("CC-BY")).
+			SetSource(NewSource("urn:uuid:origin").SetTitle("Origin").SetUpdated(testTime))).
+		AddEntry(NewEntry("urn:uuid:entry-2", NewText("Post 2"), testTime).
+			AddLink(NewLink("https://example.org/2")))
+}
 
-	expected := `<?xml version="1.0" encoding="UTF-8"?>
+const fullFeedGolden = `<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
-  <id>https://example.org/feed.atom</id>
-  <title type="text">Example Feed</title>
-  <updated>2022-10-27T22:07:58+01:00</updated>
+  <id>urn:uuid:feed</id>
+  <title type="text">Feed</title>
+  <updated>2026-05-01T12:00:00Z</updated>
   <author>
-    <name>John Doe</name>
-    <email>john.doe@example.org</email>
-    <uri>https://example.org/john-doe</uri>
+    <name>Jane</name>
+    <email>jane@example.org</email>
+    <uri>https://example.org/jane</uri>
   </author>
-  <generator uri="https://example.org/unit-test" version="v1">Unit Test</generator>
-  <rights type="text">Copyright © 2021 Example.org</rights>
+  <link href="https://example.org/feed.atom" rel="self" type="application/atom+xml; charset=utf-8" hreflang="en" title="Atom Feed" length="1024"></link>
+  <category term="go" scheme="https://example.org/tags" label="Go"></category>
+  <contributor>
+    <name>Bob</name>
+  </contributor>
+  <generator uri="https://example.org/gen" version="v1">Unit Test</generator>
+  <icon>https://example.org/icon.png</icon>
+  <logo>https://example.org/logo.png</logo>
+  <rights type="text">© 2026 Example</rights>
+  <subtitle type="html">&lt;b&gt;Sub&lt;/b&gt;</subtitle>
   <entry>
-    <id>https://example.org/entry/1</id>
-    <title type="text">Entry 1</title>
-    <updated>2022-10-27T22:07:58+01:00</updated>
-    <content type="text">Entry 1 Content</content>
+    <id>urn:uuid:entry-1</id>
+    <title type="text">Post 1</title>
+    <updated>2026-05-01T12:00:00Z</updated>
+    <author>
+      <name>Alice</name>
+    </author>
+    <content type="html">&lt;p&gt;Body&lt;/p&gt;</content>
+    <link href="https://example.org/1" rel="alternate"></link>
+    <summary type="text">Excerpt</summary>
+    <category term="news"></category>
+    <contributor>
+      <name>Carol</name>
+    </contributor>
+    <published>2026-05-01T11:00:00Z</published>
+    <rights type="text">CC-BY</rights>
+    <source>
+      <id>urn:uuid:origin</id>
+      <title>Origin</title>
+      <updated>2026-05-01T12:00:00Z</updated>
+    </source>
   </entry>
   <entry>
-    <id>https://example.org/entry/2</id>
-    <title type="text">Entry 2</title>
-    <updated>2022-10-27T22:07:58+01:00</updated>
-    <content type="text">Entry 2 Content</content>
+    <id>urn:uuid:entry-2</id>
+    <title type="text">Post 2</title>
+    <updated>2026-05-01T12:00:00Z</updated>
+    <link href="https://example.org/2"></link>
   </entry>
 </feed>`
 
-	if string(bytes) != expected {
-		t.Errorf("got:\n%s\nwant:\n%s", string(bytes), expected)
+func TestToXMLGolden(t *testing.T) {
+	got, err := fullFeed().ToXML(XMLOptions{Indent: true})
+	if err != nil {
+		t.Fatalf("ToXML: %v", err)
+	}
+	if string(got) != fullFeedGolden {
+		t.Errorf("got:\n%s\nwant:\n%s", got, fullFeedGolden)
 	}
 }
 
-func Test_AtomFeed_ZeroDefaults(t *testing.T) {
-	entry := NewEntry("id1", NewText("Title"), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)).
-		SetPublished(time.Time{})
-	if entry.Published != "" {
-		t.Errorf("expected empty Published for zero time, got %q", entry.Published)
+func TestToXMLOptions(t *testing.T) {
+	feed := NewFeed("urn:uuid:f", NewText("F"), testTime).SetAuthor(NewPerson("A"))
+	const body = `<feed xmlns="http://www.w3.org/2005/Atom"><id>urn:uuid:f</id><title type="text">F</title>` +
+		`<updated>2026-05-01T12:00:00Z</updated><author><name>A</name></author></feed>`
+	tests := []struct {
+		name string
+		opts XMLOptions
+		want string
+	}{
+		{"zero value is compact with header", XMLOptions{}, xml.Header + body},
+		{"omit header", XMLOptions{OmitHeader: true}, body},
 	}
-
-	data, err := (&Feed{ID: "id", Title: NewText("Feed")}).ToXML(XMLOptions{OmitHeader: true})
-	if err != nil {
-		t.Fatalf("ToXML failed: %v", err)
-	}
-	if !strings.Contains(string(data), `xmlns="http://www.w3.org/2005/Atom"`) {
-		t.Errorf("expected default xmlns in %q", string(data))
-	}
-
-	// Empty Text.Type must be omitted rather than marshaling invalid type="".
-	plainData, err := (&Feed{ID: "id", Title: &Text{Body: "Hello"}, Subtitle: NewHTML("<b>Hi</b>")}).ToXML(XMLOptions{OmitHeader: true})
-	if err != nil {
-		t.Fatalf("ToXML failed: %v", err)
-	}
-	xmlStr := string(plainData)
-	if !strings.Contains(xmlStr, "<title>Hello</title>") {
-		t.Errorf("expected omitted empty type attribute in %q", xmlStr)
-	}
-	if !strings.Contains(xmlStr, `<subtitle type="html">&lt;b&gt;Hi&lt;/b&gt;</subtitle>`) {
-		t.Errorf("expected html subtitle in %q", xmlStr)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := feed.ToXML(tt.opts)
+			if err != nil {
+				t.Fatalf("ToXML: %v", err)
+			}
+			if string(got) != tt.want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, tt.want)
+			}
+		})
 	}
 }
 
-func Test_NilReceiversDoNotPanic(t *testing.T) {
+func TestToXMLRoundTrip(t *testing.T) {
+	want := fullFeed()
+	data, err := want.ToXML(XMLOptions{})
+	if err != nil {
+		t.Fatalf("ToXML: %v", err)
+	}
+	var got Feed
+	if err := xml.Unmarshal(data, &got); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	want.XMLName = xml.Name{Space: "http://www.w3.org/2005/Atom", Local: "feed"}
+	if !reflect.DeepEqual(&got, want) {
+		t.Errorf("round trip mismatch:\ngot:  %+v\nwant: %+v", got, *want)
+	}
+}
+
+func TestToXMLRejectsForeignNamespaceOnUnmarshal(t *testing.T) {
+	var f Feed
+	err := xml.Unmarshal([]byte(`<feed xmlns="http://example.org/not-atom"><id>x</id></feed>`), &f)
+	if err == nil {
+		t.Fatal("Unmarshal accepted a <feed> outside the Atom namespace")
+	}
+}
+
+func TestToXMLEscaping(t *testing.T) {
+	feed := NewFeed("urn:uuid:f", NewText(`<script>alert("x")</script> & co`), testTime).
+		SetAuthor(NewPerson("A")).
+		AddLink(NewLink(`https://example.org/?a=1&b="2"`)).
+		AddEntry(NewEntry("urn:uuid:e", NewText("bell\x07"), testTime).SetContent(NewHTML("<img src=x onerror=alert(1)>")))
+	data, err := feed.ToXML(XMLOptions{OmitHeader: true})
+	if err != nil {
+		t.Fatalf("ToXML: %v", err)
+	}
+	out := string(data)
+	for _, want := range []string{
+		`<title type="text">&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt; &amp; co</title>`,
+		`href="https://example.org/?a=1&amp;b=&#34;2&#34;"`,
+		`<title type="text">bell` + "\uFFFD" + `</title>`,
+		`<content type="html">&lt;img src=x onerror=alert(1)&gt;</content>`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "<script>") || strings.Contains(out, "<img") {
+		t.Errorf("unescaped markup in output:\n%s", out)
+	}
+	var back Feed
+	if err := xml.Unmarshal(data, &back); err != nil {
+		t.Fatalf("escaped output is not well-formed XML: %v", err)
+	}
+	if back.Title.Body != `<script>alert("x")</script> & co` {
+		t.Errorf("title round trip = %q", back.Title.Body)
+	}
+}
+
+func TestToXMLValidation(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(f *Feed)
+		want   string
+	}{
+		{"feed id missing", func(f *Feed) { f.ID = "" }, "feed.id is required"},
+		{"feed id blank", func(f *Feed) { f.ID = " \t" }, "feed.id is required"},
+		{"feed title missing", func(f *Feed) { f.Title = nil }, "feed.title is required"},
+		{"feed title xhtml", func(f *Feed) { f.Title.Type = "xhtml" }, "feed.title.type must be"},
+		{"feed updated missing", func(f *Feed) { f.Updated = "" }, "feed.updated is required"},
+		{"feed updated malformed", func(f *Feed) { f.Updated = "yesterday" }, "feed.updated must be an RFC 3339 timestamp"},
+		{"feed updated zero", func(f *Feed) { f.Updated = time.Time{}.Format(time.RFC3339) }, "feed.updated must not be the zero time"},
+		{"feed author name", func(f *Feed) { f.Author.Name = "" }, "feed.author.name is required"},
+		{"feed contributor nil", func(f *Feed) { f.Contributors[0] = nil }, "feed.contributors[0] is nil"},
+		{"feed link href", func(f *Feed) { f.Links[0].Href = "" }, "feed.links[0].href is required"},
+		{"feed link nil", func(f *Feed) { f.Links[0] = nil }, "feed.links[0] is nil"},
+		{"feed link length", func(f *Feed) { f.Links[0].Length = -1 }, "feed.links[0].length must not be negative"},
+		{"feed category term", func(f *Feed) { f.Categories[0].Term = "" }, "feed.categories[0].term is required"},
+		{"feed category nil", func(f *Feed) { f.Categories[0] = nil }, "feed.categories[0] is nil"},
+		{"feed subtitle type", func(f *Feed) { f.Subtitle.Type = "markdown" }, "feed.subtitle.type must be"},
+		{"feed rights type", func(f *Feed) { f.Rights.Type = "xhtml" }, "feed.rights.type must be"},
+		{"entry nil", func(f *Feed) { f.Entries[1] = nil }, "feed.entries[1] is nil"},
+		{"entry id", func(f *Feed) { f.Entries[1].ID = "" }, "feed.entries[1].id is required"},
+		{"entry title", func(f *Feed) { f.Entries[0].Title = nil }, "feed.entries[0].title is required"},
+		{"entry updated", func(f *Feed) { f.Entries[0].Updated = "2026-05-01" }, "feed.entries[0].updated must be an RFC 3339 timestamp"},
+		{"entry published", func(f *Feed) { f.Entries[0].Published = "May 1st" }, "feed.entries[0].published must be an RFC 3339 timestamp"},
+		{"entry author name", func(f *Feed) { f.Entries[0].Author.Name = "" }, "feed.entries[0].author.name is required"},
+		{"entry author required without feed author", func(f *Feed) { f.Author = nil }, "feed.entries[1].author is required when the feed has no author"},
+		{"entry contributor", func(f *Feed) { f.Entries[0].Contributors[0].Name = "" }, "feed.entries[0].contributors[0].name is required"},
+		{"entry content type", func(f *Feed) { f.Entries[0].Content.Type = "xhtml" }, "feed.entries[0].content.type must be"},
+		{"entry without content or alternate", func(f *Feed) { f.Entries[1].Links[0].Rel = RelRelated }, "feed.entries[1] needs content or a link with rel=\"alternate\""},
+		{"entry link href", func(f *Feed) { f.Entries[0].Links[0].Href = "" }, "feed.entries[0].links[0].href is required"},
+		{"entry summary type", func(f *Feed) { f.Entries[0].Summary.Type = "x" }, "feed.entries[0].summary.type must be"},
+		{"entry rights type", func(f *Feed) { f.Entries[0].Rights.Type = "x" }, "feed.entries[0].rights.type must be"},
+		{"entry category", func(f *Feed) { f.Entries[0].Categories[0].Term = "" }, "feed.entries[0].categories[0].term is required"},
+		{"entry source id", func(f *Feed) { f.Entries[0].Source.ID = "" }, "feed.entries[0].source.id is required"},
+		{"entry source updated", func(f *Feed) { f.Entries[0].Source.Updated = "x" }, "feed.entries[0].source.updated must be an RFC 3339 timestamp"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := fullFeed()
+			tt.mutate(f)
+			data, err := f.ToXML(XMLOptions{})
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatalf("err = %v, want ErrInvalid", err)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %q, want it to contain %q", err, tt.want)
+			}
+			if data != nil {
+				t.Errorf("data = %q, want nil on error", data)
+			}
+		})
+	}
+}
+
+func TestToXMLValidOptionalVariants(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(f *Feed)
+	}{
+		{"no entries without feed author", func(f *Feed) { f.Author = nil; f.Entries = nil }},
+		{"every entry has an author", func(f *Feed) { f.Author = nil; f.Entries[1].Author = NewPerson("Dan") }},
+		{"empty text type means text", func(f *Feed) { f.Title.Type = "" }},
+		{"content without links", func(f *Feed) { f.Entries[0].Links = nil }},
+		{"offset timestamps", func(f *Feed) { f.Updated = "2022-10-27T22:07:58+01:00" }},
+		{"zero optional dates are omitted", func(f *Feed) {
+			f.Entries[0].SetPublished(time.Time{})
+			f.Entries[0].Source.SetUpdated(time.Time{})
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := fullFeed()
+			tt.mutate(f)
+			if _, err := f.ToXML(XMLOptions{}); err != nil {
+				t.Errorf("ToXML: %v", err)
+			}
+		})
+	}
+}
+
+func TestZeroTimeClearsOptionalDates(t *testing.T) {
+	e := NewEntry("id", NewText("T"), testTime).SetPublished(testTime).SetPublished(time.Time{})
+	if e.Published != "" {
+		t.Errorf("Published = %q, want empty", e.Published)
+	}
+	s := NewSource("s").SetUpdated(testTime).SetUpdated(time.Time{})
+	if s.Updated != "" {
+		t.Errorf("Source.Updated = %q, want empty", s.Updated)
+	}
+}
+
+func TestToXMLDoesNotModifyFeed(t *testing.T) {
+	f := fullFeed()
+	before := fullFeed()
+	if _, err := f.ToXML(XMLOptions{Indent: true}); err != nil {
+		t.Fatalf("ToXML: %v", err)
+	}
+	if !reflect.DeepEqual(f, before) {
+		t.Error("ToXML modified the feed")
+	}
+}
+
+func TestNilReceiversDoNotPanic(t *testing.T) {
 	var f *Feed
 	if _, err := f.ToXML(XMLOptions{}); !errors.Is(err, ErrUninitialized) {
 		t.Errorf("nil Feed.ToXML err = %v, want ErrUninitialized", err)
@@ -134,64 +317,5 @@ func Test_NilReceiversDoNotPanic(t *testing.T) {
 	var s *Source
 	if s.SetTitle("t").SetUpdated(time.Now()) != nil {
 		t.Error("fluent methods on nil *Source must return nil")
-	}
-}
-
-func Test_AtomBuildersAndMetadata(t *testing.T) {
-	ts := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
-	feed := NewFeed("https://example.org/feed", NewText("Feed"), ts).
-		SetSubtitle(NewText("Sub")).
-		SetIcon("https://example.org/icon.png").
-		SetLogo("https://example.org/logo.png").
-		AddLink(
-			NewLink("https://example.org/feed.atom").
-				SetRel(RelSelf).
-				SetType(ContentType).
-				SetHrefLang("en").
-				SetTitle("Atom Feed").
-				SetLength(1024),
-		).
-		AddCategory(NewCategory("go").SetScheme("https://example.org/tags").SetLabel("Go")).
-		AddContributor(NewPerson("Jane")).
-		AddEntry(
-			NewEntry("https://example.org/1", NewText("Post 1"), ts).
-				SetAuthor(NewPerson("Alice")).
-				SetPublished(ts).
-				SetSummary(NewText("Excerpt")).
-				SetRights(NewText("CC-BY")).
-				AddLink(NewLink("https://example.org/1").SetRel(RelAlternate)).
-				AddCategory(NewCategory("news")).
-				AddContributor(NewPerson("Bob")).
-				SetSource(NewSource("https://origin.example.org").SetTitle("Origin").SetUpdated(ts)),
-		)
-
-	// Clearing Source.Updated with zero time works cleanly.
-	if got := NewSource("s").SetUpdated(ts).SetUpdated(time.Time{}).Updated; got != "" {
-		t.Errorf("Source.Updated = %q, want empty", got)
-	}
-
-	data, err := feed.ToXML(XMLOptions{})
-	if err != nil {
-		t.Fatalf("ToXML failed: %v", err)
-	}
-	xmlStr := string(data)
-	for _, want := range []string{
-		`<?xml version="1.0" encoding="UTF-8"?>`,
-		`<subtitle type="text">Sub</subtitle>`,
-		`<icon>https://example.org/icon.png</icon>`,
-		`<logo>https://example.org/logo.png</logo>`,
-		`rel="self"`,
-		`hreflang="en"`,
-		`length="1024"`,
-		`scheme="https://example.org/tags"`,
-		`label="Go"`,
-		`<contributor><name>Jane</name></contributor>`,
-		`<published>2026-05-01T12:00:00Z</published>`,
-		`<summary type="text">Excerpt</summary>`,
-		`<source><id>https://origin.example.org</id><title>Origin</title><updated>2026-05-01T12:00:00Z</updated></source>`,
-	} {
-		if !strings.Contains(xmlStr, want) {
-			t.Errorf("Atom XML missing %q:\n%s", want, xmlStr)
-		}
 	}
 }

@@ -153,11 +153,11 @@ trusted, err := env.Prefixes("TRUSTED_PROXIES", nil)
 
 **Purpose:** Build Atom 1.0 (RFC 4287) syndication feeds.
 
-**How it works:** Plain structs with `encoding/xml` tags, plus fluent `New*`/`Set*`/`Add*` builders. Timestamps passed as `time.Time` are formatted as RFC 3339. `ToXML` marshals the feed and adds the Atom namespace if it's missing, without mutating the feed.
+**How it works:** Plain structs with `encoding/xml` tags, plus fluent `New*`/`Set*`/`Add*` builders that suit building a feed up in a loop. Timestamps passed as `time.Time` are formatted as RFC 3339. The Atom namespace is part of `Feed.XMLName`, so every feed is written as `<feed xmlns="http://www.w3.org/2005/Atom">`. `ToXML` first checks the feed against RFC 4287 and then marshals it, without modifying the feed.
 
 **Key types:** `Feed`, `Entry`, `Text` (`NewText` for plain text, `NewHTML` for escaped HTML), `Person`, `Link`, `Category`, `Generator`, `Source`, `XMLOptions`.
-**Constants:** `ContentType` (`application/atom+xml; charset=utf-8`), `RelAlternate`, `RelSelf`, `RelEnclosure`, `RelRelated`, `RelVia`.
-**Sentinels:** `ErrEncode` (returned by `ToXML` if XML encoding fails), `ErrUninitialized` (returned by `ToXML` on a nil `*Feed`).
+**Constants:** `ContentType` (`application/atom+xml; charset=utf-8`), `RelAlternate`, `RelSelf`, `RelEnclosure`, `RelRelated`, `RelVia`, `TypeText`, `TypeHTML`.
+**Sentinels:** `ErrInvalid` (returned by `ToXML` when the feed breaks RFC 4287; the message names the field, e.g. `feed.entries[2].id is required`), `ErrEncode` (XML encoding failed), `ErrUninitialized` (nil `*Feed`).
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/atom"
@@ -187,8 +187,10 @@ w.Write(body)
 **Be aware**
 
 - `XMLOptions{}` (the zero value) produces compact XML with the XML declaration. Set `Indent: true` for human-readable output or `OmitHeader: true` to drop the declaration.
+- `ToXML` rejects (with `ErrInvalid`) feeds that readers would reject: a missing or blank `id`, a missing `title`, a missing, malformed or zero `updated` (so don't pass a zero `time.Time` to `NewFeed`/`NewEntry`), a malformed `published`, no author on the feed unless every entry has one, an entry with neither content nor an alternate link (a link without `rel` counts as alternate), links without `href` or with a negative length, people without a name, categories without a term, `nil` items in slices, and text types other than `text`/`html` (`xhtml` is not supported).
 - Passing a zero `time.Time` to `SetPublished` / `Source.SetUpdated` clears the field so it's omitted.
 - `ID` values should be permanent. Changing them makes feed readers show entries as new.
+- `NewHTML` content is escaped in the XML and rendered as HTML by the feed reader. Sanitize user-supplied HTML before putting it in a feed.
 
 ---
 

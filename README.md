@@ -63,6 +63,7 @@ graph TD
     end
 
     netutil["internal/netutil"]
+    xmlenc["internal/xmlenc"]
 
     env --> netutil
     firewall --> chain
@@ -79,6 +80,9 @@ graph TD
     httplogger --> proxy
     httplogger --> slogctx
     token --> aescrypt
+    atom --> xmlenc
+    rss --> xmlenc
+    sitemap --> xmlenc
 ```
 
 ### `config`
@@ -90,7 +94,7 @@ Configuration helpers for loading and parsing environment variables:
 ### `http`
 
 Utilities and middleware built on top of `net/http`:
-- `http/atom`, `http/rss`, `http/sitemap` — Feed and XML sitemap generators.
+- `http/atom`, `http/rss`, `http/sitemap` — Fluent Atom, RSS and XML sitemap builders (`ToXML`); Atom feeds are validated against RFC 4287 before encoding (`ErrInvalid`).
 - `http/htmlview` — Buffered HTML template view rendering helpers with optional dev hot reload (`New` with `template.FuncMap` & error returns, `Render`, `WriteView`).
 - `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`), SHA-256 cache buster, `ETag`/conditional requests, race-free `CSSPath`/`JSPath`/`CSSBundle`/`JSBundle` accessors, and static file server confined with `os.OpenRoot`/`os.OpenInRoot` (`New`, `NewFS`, `(*Middleware).Handler`, `Options.ExtraMIMETypes`).
 - `http/middleware/firewall` — Request size limiting (`LimitRequestSize`), fail-closed CIDR allowlisting (`AllowPrefixes`), and fail-closed `Host` allowlisting (`AllowHosts`).
