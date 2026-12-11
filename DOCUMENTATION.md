@@ -639,13 +639,11 @@ handler := chain.Compose(
 | `ForwardedHeadersFromTrusted(trusted, proxyCount)` | Middleware: populates `r.URL.Scheme`/`r.URL.Host` and rewrites `r.RemoteAddr` from trusted RFC 7239 `Forwarded` or `X-Forwarded-Proto`/`X-Forwarded-Host`/`X-Forwarded-For` (`r.Host` is left untouched) |
 | `IsHTTPS(r, trusted) bool` | TLS, or trusted `Forwarded` `proto=https` / last `X-Forwarded-Proto` token `https` |
 | `IsTrustedRequest(r, trusted) bool` | Original peer is trusted (`false` for nil `r` or an empty list) |
-| `IsTrustedPeer(remoteAddr, trusted) bool` | Same check for a raw address string (bare IP, `ip:port` or `[ipv6]:port`) |
 | `PeerAddr(r) netip.AddrPort` | The original TCP peer before any rewrite. Port `0` means `RemoteAddr` had none; `.Addr().IsValid()` is `false` for nil `r` or a non-IP `RemoteAddr` (e.g. a Unix socket) |
 | `PeerAddrFromContext(ctx) (netip.AddrPort, bool)` | The original peer stored by the middleware; `false` if no rewrite happened |
-| `ClientIPFromXFF(values, trusted) netip.Addr` | The right-to-left XFF algorithm on its own. Returns an invalid `netip.Addr` if there are no entries or the selected entry isn't an IP |
 | `ParseForwarded(header string) []ForwardedElement` | Strict RFC 7239 `Forwarded` header parser. Returned values are untrusted input |
 
-Sentinel: `ErrInvalidPrefix`, returned by `ParseTrustedProxies` for an empty or invalid entry. The error gives the entry's index but never its raw value.
+Sentinel: `ErrInvalidPrefix`, returned by `ParseTrustedProxies` for an empty or invalid entry. The error gives the entry's index and the reason but never its raw value (e.g. `proxy: invalid trusted proxy entry at index 1: invalid CIDR prefix`).
 
 **Usage**
 
@@ -669,8 +667,9 @@ handler := fwd(mux)
 
 **Be aware**
 
-- **Get the trusted-proxy list right.** Too wide (e.g. `0.0.0.0/0`) and anyone can spoof their IP and scheme. Too narrow and every request looks like it comes from your load balancer.
-- `proxyCount` in `ForwardedHeadersFromTrusted` is the maximum number of trusted hops in front of you, *including* the immediate peer. With `0`, forwarding headers are ignored.
+- **Get the trusted-proxy list right.** Too wide (e.g. `0.0.0.0/0`) and anyone can spoof their IP and scheme. Too narrow and every request looks like it comes from your load balancer. Trust is only as narrow as the list: if it holds a whole cluster or VPC CIDR, *any* workload in that range can set forwarding headers, so list only the proxies' own addresses where you can.
+- `proxyCount` in `ForwardedHeadersFromTrusted` is the maximum number of trusted hops in front of you, *including* the immediate peer. Values below `1` are treated as `1`; to ignore forwarding headers, pass an empty trusted list or leave the middleware out.
+- `X-Forwarded-Proto` and `X-Forwarded-Host` are read from their **last** token regardless of `proxyCount`. If several proxies *append* to these headers instead of overwriting them, the innermost proxy wins. In multi-proxy setups prefer RFC 7239 `Forwarded`, whose `host`/`proto` come from the outermost trusted hop.
 - In `RealIPFromTrusted`, header priority is strict: once a configured header has a value, lower-priority headers are ignored even if that value is malformed.
 
 ---

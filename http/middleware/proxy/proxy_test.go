@@ -2,13 +2,15 @@ package proxy
 
 import (
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
-func TestForwardedHeaders_MultiHeaderSpoofingProtection(t *testing.T) {
+func TestForwardedHeadersMultiHeaderXFF(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 	var gotRemoteAddr, gotScheme string
 	h := ForwardedHeadersFromTrusted(trusted, 1)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +35,7 @@ func TestForwardedHeaders_MultiHeaderSpoofingProtection(t *testing.T) {
 	}
 }
 
-func TestRealIPFromTrusted_ValidatesIPAndDoesNotFallThroughOnMalformedPrimary(t *testing.T) {
+func TestRealIPFromTrustedMalformedPrimary(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
 	var gotRemoteAddr string
 	h := RealIPFromTrusted(trusted, "X-Real-IP", "CF-Connecting-IP")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -61,7 +63,7 @@ func TestRealIPFromTrusted_ValidatesIPAndDoesNotFallThroughOnMalformedPrimary(t 
 	}
 }
 
-func TestForwardedHeaders_MultiHopProxyCountAndSpoofingResistance(t *testing.T) {
+func TestForwardedHeadersProxyCount(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("::ffff:10.0.0.0/104")}
 	var gotRemoteAddr string
 	h := ForwardedHeadersFromTrusted(trusted, 2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +90,7 @@ func TestForwardedHeaders_MultiHopProxyCountAndSpoofingResistance(t *testing.T) 
 	}
 }
 
-func TestTrustedProxies_IgnoresUntrustedPeersAndHonorsTrustedCIDRs(t *testing.T) {
+func TestTrustedProxyCIDRs(t *testing.T) {
 	trusted := []netip.Prefix{
 		netip.MustParsePrefix("10.0.0.0/8"),
 		netip.MustParsePrefix("fd00::/8"),
@@ -183,22 +185,82 @@ func TestPeerAddrFromContextAndParseTrustedProxies(t *testing.T) {
 	}
 }
 
+func TestParseTrustedProxiesErrors(t *testing.T) {
+	for name, tc := range map[string]struct{ entry, reason string }{
+		"empty":        {"  ", "empty entry"},
+		"invalid IP":   {"not-an-ip-secret", "invalid IP address"},
+		"invalid CIDR": {"10.0.0.0/99", "invalid CIDR prefix"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseTrustedProxies("10.0.0.0/8", tc.entry)
+			if !errors.Is(err, ErrInvalidPrefix) {
+				t.Fatalf("ParseTrustedProxies() error = %v, want ErrInvalidPrefix", err)
+			}
+			want := "proxy: invalid trusted proxy entry at index 1: " + tc.reason
+			if err.Error() != want {
+				t.Errorf("error = %q, want %q", err, want)
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Errorf("error %q echoes the raw entry", err)
+			}
+		})
+	}
+}
+
+func TestForwardedHeadersClampsProxyCount(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	for _, count := range []int{0, -1} {
+		var gotAddr, gotScheme string
+		h := ForwardedHeadersFromTrusted(trusted, count)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			gotAddr = r.RemoteAddr
+			gotScheme = r.URL.Scheme
+		}))
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+		req.RemoteAddr = "10.0.0.1:443"
+		req.Header.Set("X-Forwarded-For", "203.0.113.5, 10.0.0.2")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		// Behaves like proxyCount 1: the immediate peer's entry is used, nothing skipped.
+		if gotAddr != "10.0.0.2" || gotScheme != "https" {
+			t.Errorf("proxyCount %d: addr=%q scheme=%q, want 10.0.0.2 https", count, gotAddr, gotScheme)
+		}
+	}
+}
+
+func TestIsHTTPSMappedPrefix(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("::ffff:10.0.0.0/104")}
+	for _, remote := range []string{"10.0.0.5:443", "[::ffff:10.0.0.5]:443"} {
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+		req.RemoteAddr = remote
+		req.Header.Set("X-Forwarded-Proto", "https")
+		if !IsHTTPS(req, trusted) {
+			t.Errorf("IsHTTPS(%s) with ::ffff:10.0.0.0/104 = false, want true", remote)
+		}
+		if !IsTrustedRequest(req, trusted) {
+			t.Errorf("IsTrustedRequest(%s) with ::ffff:10.0.0.0/104 = false, want true", remote)
+		}
+	}
+	if IsTrustedRequest(nil, trusted) || IsHTTPS(nil, trusted) {
+		t.Error("nil request must fail closed")
+	}
+}
+
 func TestSharedTrustHelpers(t *testing.T) {
 	trusted, err := ParseTrustedProxies("10.0.0.0/8", "fd00::/8")
 	if err != nil {
 		t.Fatalf("ParseTrustedProxies failed: %v", err)
 	}
 
-	// IsTrustedPeer handles bare IP, host:port, bracketed IPv6, and fails closed when empty.
-	if IsTrustedPeer("10.0.0.1:443", nil) {
+	// isTrustedPeer handles bare IP, host:port, bracketed IPv6, and fails closed when empty.
+	if isTrustedPeer("10.0.0.1:443", nil) {
 		t.Error("expected empty trustedProxies to fail closed")
 	}
 	for _, addr := range []string{"10.1.2.3", "10.1.2.3:443", "fd12::1", "[fd12::1]", "[fd12::1]:8443"} {
-		if !IsTrustedPeer(addr, trusted) {
-			t.Errorf("IsTrustedPeer(%q) = false, want true", addr)
+		if !isTrustedPeer(addr, trusted) {
+			t.Errorf("isTrustedPeer(%q) = false, want true", addr)
 		}
 	}
-	if IsTrustedPeer("198.51.100.1:443", trusted) {
+	if isTrustedPeer("198.51.100.1:443", trusted) {
 		t.Error("untrusted IPv4 should return false")
 	}
 
@@ -210,9 +272,9 @@ func TestSharedTrustHelpers(t *testing.T) {
 		t.Error("direct TLS request must be detected as HTTPS even when Proto is empty")
 	}
 
-	// IsTrustedPeer normalizes IPv4-mapped IPv6 CIDR prefixes.
-	if !IsTrustedPeer("10.1.2.3:443", []netip.Prefix{netip.MustParsePrefix("::ffff:10.0.0.0/104")}) {
-		t.Error("IsTrustedPeer should match IPv4 against ::ffff:10.0.0.0/104 prefix")
+	// isTrustedPeer normalizes IPv4-mapped IPv6 CIDR prefixes.
+	if !isTrustedPeer("10.1.2.3:443", []netip.Prefix{netip.MustParsePrefix("::ffff:10.0.0.0/104")}) {
+		t.Error("isTrustedPeer should match IPv4 against ::ffff:10.0.0.0/104 prefix")
 	}
 
 	reqSpoof := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
@@ -237,22 +299,22 @@ func TestSharedTrustHelpers(t *testing.T) {
 		t.Error("trusted proxy with trailing X-Forwarded-Proto: http must return false")
 	}
 
-	// ClientIPFromXFF walks right-to-left skipping trusted proxies and normalizes host:port/IPv6.
-	gotIP := ClientIPFromXFF([]string{"1.2.3.4", "203.0.113.42:5555, 10.0.0.2:443"}, trusted)
+	// clientIPFromXFF walks right-to-left skipping trusted proxies and normalizes host:port/IPv6.
+	gotIP := clientIPFromXFF([]string{"1.2.3.4", "203.0.113.42:5555, 10.0.0.2:443"}, trusted)
 	if gotIP != netip.MustParseAddr("203.0.113.42") {
-		t.Errorf("ClientIPFromXFF = %v, want 203.0.113.42", gotIP)
+		t.Errorf("clientIPFromXFF = %v, want 203.0.113.42", gotIP)
 	}
-	if got := ClientIPFromXFF([]string{"[2001:db8::1]:8080"}, trusted); got != netip.MustParseAddr("2001:db8::1") {
-		t.Errorf("ClientIPFromXFF bracketed IPv6 = %v, want 2001:db8::1", got)
+	if got := clientIPFromXFF([]string{"[2001:db8::1]:8080"}, trusted); got != netip.MustParseAddr("2001:db8::1") {
+		t.Errorf("clientIPFromXFF bracketed IPv6 = %v, want 2001:db8::1", got)
 	}
-	if gotAllTrusted := ClientIPFromXFF([]string{"10.0.0.1, 10.0.0.2"}, trusted); gotAllTrusted != netip.MustParseAddr("10.0.0.1") {
-		t.Errorf("ClientIPFromXFF all trusted = %v, want 10.0.0.1", gotAllTrusted)
+	if gotAllTrusted := clientIPFromXFF([]string{"10.0.0.1, 10.0.0.2"}, trusted); gotAllTrusted != netip.MustParseAddr("10.0.0.1") {
+		t.Errorf("clientIPFromXFF all trusted = %v, want 10.0.0.1", gotAllTrusted)
 	}
-	if gotEmpty := ClientIPFromXFF(nil, trusted); gotEmpty.IsValid() {
-		t.Errorf("ClientIPFromXFF empty = %v, want invalid", gotEmpty)
+	if gotEmpty := clientIPFromXFF(nil, trusted); gotEmpty.IsValid() {
+		t.Errorf("clientIPFromXFF empty = %v, want invalid", gotEmpty)
 	}
-	if gotBad := ClientIPFromXFF([]string{"unknown, 10.0.0.2"}, trusted); gotBad.IsValid() {
-		t.Errorf("ClientIPFromXFF malformed = %v, want invalid", gotBad)
+	if gotBad := clientIPFromXFF([]string{"unknown, 10.0.0.2"}, trusted); gotBad.IsValid() {
+		t.Errorf("clientIPFromXFF malformed = %v, want invalid", gotBad)
 	}
 
 	// RealIPFromTrusted resists leftmost X-Forwarded-For spoofing across multiple headers.
@@ -280,11 +342,11 @@ func FuzzProxyParsers(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, remoteAddr, entry, xff string) {
 		prefixes, err := ParseTrustedProxies(entry)
 		if err == nil {
-			_ = IsTrustedPeer(remoteAddr, prefixes)
-			_ = ClientIPFromXFF([]string{xff}, prefixes)
+			_ = isTrustedPeer(remoteAddr, prefixes)
+			_ = clientIPFromXFF([]string{xff}, prefixes)
 		}
-		_ = IsTrustedPeer(remoteAddr, nil)
-		_ = ClientIPFromXFF([]string{xff}, nil)
+		_ = isTrustedPeer(remoteAddr, nil)
+		_ = clientIPFromXFF([]string{xff}, nil)
 	})
 }
 

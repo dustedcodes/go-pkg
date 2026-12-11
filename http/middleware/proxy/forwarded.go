@@ -195,7 +195,7 @@ func trustedForwardedSuffix(
 	idx := len(elements) - 1
 	for hops := 1; idx > 0 && (maxHops < 0 || hops < maxHops); hops++ {
 		f := strings.TrimSpace(elements[idx].For)
-		if f == "" || !IsTrustedPeer(f, trustedProxies) {
+		if f == "" || !isTrustedPeer(f, trustedProxies) {
 			break
 		}
 		idx--

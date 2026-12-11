@@ -34,15 +34,15 @@ func TestParsePrefixInvalid(t *testing.T) {
 		raw  string
 		want error
 	}{
-		{"", ErrEmptyEntry},
-		{"   ", ErrEmptyEntry},
-		{"secret-bad/99", ErrInvalidCIDR},
-		{"10.0.0.0/33", ErrInvalidCIDR},
-		{"fe80::1%eth0/128", ErrInvalidCIDR},
-		{"secret-bad-ip", ErrInvalidIP},
-		{"[::1]", ErrInvalidIP},
-		{"10.0.0.1:80", ErrInvalidIP},
-		{"fe80::1%eth0", ErrInvalidIP},
+		{"", errEmptyEntry},
+		{"   ", errEmptyEntry},
+		{"secret-bad/99", errInvalidCIDR},
+		{"10.0.0.0/33", errInvalidCIDR},
+		{"fe80::1%eth0/128", errInvalidCIDR},
+		{"secret-bad-ip", errInvalidIP},
+		{"[::1]", errInvalidIP},
+		{"10.0.0.1:80", errInvalidIP},
+		{"fe80::1%eth0", errInvalidIP},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
 			_, err := ParsePrefix(tc.raw)
@@ -105,7 +105,7 @@ func FuzzParsePrefix(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw string) {
 		p, err := ParsePrefix(raw)
 		if err != nil {
-			if !errors.Is(err, ErrEmptyEntry) && !errors.Is(err, ErrInvalidCIDR) && !errors.Is(err, ErrInvalidIP) {
+			if !errors.Is(err, errEmptyEntry) && !errors.Is(err, errInvalidCIDR) && !errors.Is(err, errInvalidIP) {
 				t.Fatalf("ParsePrefix(%q) error %v does not wrap a sentinel", raw, err)
 			}
 			return

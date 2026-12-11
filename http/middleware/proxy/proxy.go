@@ -93,9 +93,10 @@ func ParseTrustedProxies(entries ...string) ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
-// IsTrustedPeer reports whether remoteAddr (a bare IP, bracketed IPv6, or host:port)
-// falls within any prefix in trustedProxies. It fails closed when trustedProxies is empty.
-func IsTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
+// isTrustedPeer reports whether remoteAddr (a bare IP, bracketed IPv6, or host:port)
+// falls within any prefix in trustedProxies. It fails closed when trustedProxies is empty
+// or remoteAddr is not an IP address.
+func isTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
 	if len(trustedProxies) == 0 {
 		return false
 	}
@@ -107,7 +108,9 @@ func IsTrustedPeer(remoteAddr string, trustedProxies []netip.Prefix) bool {
 }
 
 // isTrustedAddr reports whether addr falls within any prefix in trustedProxies,
-// failing closed for an invalid addr or empty trustedProxies.
+// failing closed for an invalid addr or empty trustedProxies. Prefixes are normalized on
+// every call so the exported helpers accept un-normalized input; this costs ~4ns per
+// prefix without allocating, so the middlewares' pre-normalized lists share this path.
 func isTrustedAddr(addr netip.Addr, trustedProxies []netip.Prefix) bool {
 	if !addr.IsValid() {
 		return false
@@ -153,18 +156,16 @@ func lastHeaderToken(values []string) string {
 	return ""
 }
 
-// IsHTTPS reports whether r arrived over HTTPS — either directly via TLS or (for HTTP
-// requests where r.Proto starts with "HTTP") via a trusted RFC 7239 Forwarded proto
-// parameter or the last X-Forwarded-Proto token ("https") from a peer within trustedProxies.
+// IsHTTPS reports whether r arrived over HTTPS: either directly via TLS or, when the
+// original immediate peer is within trustedProxies, via the trusted RFC 7239 Forwarded
+// proto parameter or else the last X-Forwarded-Proto token. It fails closed when r is nil
+// or trustedProxies is empty.
 func IsHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
 	if r == nil {
 		return false
 	}
 	if r.TLS != nil {
 		return true
-	}
-	if !strings.HasPrefix(r.Proto, "HTTP") {
-		return false
 	}
 	if !IsTrustedRequest(r, trustedProxies) {
 		return false
@@ -177,19 +178,19 @@ func IsHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
 	return strings.EqualFold(lastHeaderToken(r.Header.Values("X-Forwarded-Proto")), https)
 }
 
-// ClientIPFromXFF extracts the client IP from one or more X-Forwarded-For header values
-// by walking right-to-left and skipping entries that fall within trustedProxies.
+// clientIPFromXFF extracts the client IP from one or more X-Forwarded-For style header
+// values by walking right-to-left and skipping entries that fall within trustedProxies.
 // Entries may be bare IPs, host:port, or bracketed IPv6. If all entries are within
 // trustedProxies, the leftmost entry is used. It returns the zero netip.Addr (IsValid
 // false) when there are no entries or the selected entry is not a valid IP address.
-func ClientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) netip.Addr {
+func clientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) netip.Addr {
 	ips := headerTokens(xffValues)
 	if len(ips) == 0 {
 		return netip.Addr{}
 	}
 	selected := ips[0]
 	for _, ip := range slices.Backward(ips) {
-		if !IsTrustedPeer(ip, trustedProxies) {
+		if !isTrustedPeer(ip, trustedProxies) {
 			selected = ip
 			break
 		}
@@ -204,8 +205,8 @@ func ClientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) netip.Ad
 //
 // When r.RemoteAddr is updated, the original peer address is preserved in r.Context()
 // (via PeerAddrFromContext) so downstream trusted-proxy middlewares compose safely in any order.
-// All values for each header are combined and walked right-to-left via ClientIPFromXFF
-// skipping trusted proxy prefixes, so both single-value headers (e.g., "X-Real-IP",
+// All values for each header are combined and walked right-to-left, skipping entries
+// within trustedProxies, so both single-value headers (e.g., "X-Real-IP",
 // "CF-Connecting-IP") and multi-value headers (e.g., "X-Forwarded-For") resist leftmost
 // client IP spoofing. Once a configured header contains a non-empty value, lower-priority
 // headers are not consulted even if that value is malformed.
@@ -230,7 +231,7 @@ func RealIPFromTrusted(
 					if lastHeaderToken(vals) == "" {
 						continue
 					}
-					if addr := ClientIPFromXFF(vals, trusted); addr.IsValid() {
+					if addr := clientIPFromXFF(vals, trusted); addr.IsValid() {
 						r = withOriginalPeerAddr(r)
 						r.RemoteAddr = addr.String()
 					}
@@ -244,9 +245,9 @@ func RealIPFromTrusted(
 
 // ForwardedHeadersFromTrusted initializes r.URL.Scheme (from r.TLS) and r.URL.Host
 // (from r.Host) for downstream handlers, and applies RFC 7239 Forwarded and legacy
-// X-Forwarded-Proto / X-Forwarded-Host / X-Forwarded-For overrides ONLY when proxyCount > 0
-// and the original immediate peer (PeerAddr(r)) is within trustedProxies. If trustedProxies
-// is empty or proxyCount <= 0, forwarding headers are ignored.
+// X-Forwarded-Proto / X-Forwarded-Host / X-Forwarded-For overrides ONLY when the original
+// immediate peer (PeerAddr(r)) is within trustedProxies. If trustedProxies is empty,
+// forwarding headers are ignored.
 //
 // RFC 7239 Forwarded takes precedence over legacy X-Forwarded-* headers per parameter
 // (proto, host, for), and only elements appended by trusted proxies (bounded by proxyCount)
@@ -255,16 +256,21 @@ func RealIPFromTrusted(
 // matching the request Host header; the resolved forwarded host is placed in r.URL.Host.
 //
 // Set proxyCount to the maximum number of trusted proxies in front of the service (including the
-// immediate peer). For proxyCount >= 2, trailing hops are skipped right-to-left only while they
+// immediate peer); values below 1 are treated as 1. For proxyCount >= 2, trailing hops are skipped right-to-left only while they
 // remain within trustedProxies, preventing spoofing when fewer proxies are traversed.
 // When r.RemoteAddr is updated, the original peer address is preserved in r.Context()
 // (via PeerAddrFromContext) so downstream middlewares (such as redirect.ForceHTTPSFromTrusted
 // and requestlog.Middleware) see both the resolved client address and the original TCP peer.
+//
+// X-Forwarded-Proto and X-Forwarded-Host are read from their last token regardless of
+// proxyCount, so with several proxies that append to (rather than overwrite) them the
+// innermost proxy wins; prefer the RFC 7239 Forwarded header in multi-proxy setups.
 func ForwardedHeadersFromTrusted(
 	trustedProxies []netip.Prefix,
 	proxyCount int,
 ) chain.Middleware {
 	trusted := netutil.NormalizePrefixes(trustedProxies)
+	proxyCount = max(proxyCount, 1)
 	return func(next http.Handler) http.Handler {
 		if next == nil {
 			next = http.NotFoundHandler()
@@ -286,7 +292,7 @@ func ForwardedHeadersFromTrusted(
 				r = &rCopy
 
 				// Skip if no trusted proxies are configured or peer is untrusted.
-				if proxyCount <= 0 || !IsTrustedRequest(r, trusted) {
+				if !IsTrustedRequest(r, trusted) {
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -338,7 +344,7 @@ func ForwardedHeadersFromTrusted(
 
 				idx := len(ips) - 1
 				for skipped := 0; skipped < proxyCount-1 && idx > 0; skipped++ {
-					if !IsTrustedPeer(ips[idx], trusted) {
+					if !isTrustedPeer(ips[idx], trusted) {
 						break
 					}
 					idx--

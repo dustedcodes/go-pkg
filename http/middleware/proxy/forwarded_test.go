@@ -160,7 +160,7 @@ func TestParseForwarded(t *testing.T) {
 	}
 }
 
-func TestForwardedHeaders_RFC7239AndSpoofingProtection(t *testing.T) {
+func TestForwardedHeadersRFC7239(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 
 	t.Run("Single trusted proxy RFC 7239 Forwarded sets RemoteAddr, URL.Scheme, and URL.Host", func(t *testing.T) {
