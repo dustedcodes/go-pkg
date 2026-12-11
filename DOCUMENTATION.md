@@ -404,7 +404,7 @@ digest, err := webfile.SHA256(file) // e.g. use as content-addressed storage key
 
 **Be aware**
 
-- Content sniffing is a heuristic, not validation. It stops a `.png` that's really HTML, but it isn't an image decoder. Pair it with a request-size limit (`firewall.LimitRequestSize`).
+- Content sniffing is a heuristic, not validation. It stops a `.png` that's really HTML, but it isn't an image decoder. Pair it with a request-body limit (`firewall.LimitRequestBody`).
 - To sign or verify an upload with a key, use `security/sig`: `signer.SignReader(file)` or `signer.VerifyReader(file, mac)`, then `file.Seek(0, io.SeekStart)` before reusing the file.
 
 ---
@@ -529,9 +529,11 @@ am, err := assets.New(root.FS(), assets.Options{DevMode: true, Logger: slog.Defa
 
 | Function | Behaviour |
 |---|---|
-| `LimitRequestSize(maxSize int64)` | Wraps `r.Body` in `http.MaxBytesReader`. Negative values become `0`. |
+| `LimitRequestBody(maxBytes int64)` | Rejects a declared `Content-Length` over the limit with `413` before calling `next`; otherwise wraps `r.Body` in `http.MaxBytesReader`. Negative values become `0`. |
 | `AllowPrefixes(allowed []netip.Prefix, onDeny http.Handler)` | Allows requests only if `r.RemoteAddr` is in a prefix; otherwise `onDeny`, or `403` if `onDeny` is nil |
-| `AllowHosts(allowedHosts []string, onDeny http.Handler)` | Allows requests only if `Host` matches (case-insensitive; see port matching below); otherwise `onDeny`, or `421 Misdirected Request` if nil |
+| `AllowHosts(allowedHosts []string, onDeny http.Handler) (chain.Middleware, error)` | Allows requests only if `Host` matches (case-insensitive; see port matching below); otherwise `onDeny`, or `421 Misdirected Request` if nil. Blank entries are skipped; an invalid entry (scheme, path, whitespace, …) returns an error wrapping `ErrInvalidHost` that names its index |
+
+Sentinel: `ErrInvalidHost`. When `AllowHosts` returns it, the middleware returned alongside **denies every request**, so ignoring the error still fails closed rather than leaving the allowlist out of the chain.
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/middleware/firewall"
@@ -540,10 +542,14 @@ admin, _ := proxy.ParseTrustedProxies("10.0.0.0/8", "192.168.0.0/16")
 
 mux.Handle("/admin/", chain.Compose(
 	firewall.AllowPrefixes(admin, nil),
-	firewall.LimitRequestSize(1<<20), // 1 MiB
+	firewall.LimitRequestBody(1<<20), // 1 MiB
 )(adminHandler))
 
-root := firewall.AllowHosts([]string{"example.com", "www.example.com"}, nil)(mux)
+allowHosts, err := firewall.AllowHosts([]string{"example.com", "www.example.com"}, nil)
+if err != nil {
+	log.Fatal(err) // e.g. "firewall: invalid allowed host at index 1" for "https://www.example.com"
+}
+root := allowHosts(mux)
 ```
 
 **Be aware**
@@ -551,7 +557,8 @@ root := firewall.AllowHosts([]string{"example.com", "www.example.com"}, nil)(mux
 - **Both allowlists fail closed.** An empty or all-blank list blocks every request. This is deliberate: a misconfigured env var shouldn't open your admin panel to the internet.
 - **Port matching (`AllowHosts` and the `redirect` host lists):** an entry without a port (`example.com`) matches that host on any port (`example.com:8080`), while an entry with a port (`example.com:8443`) only matches that exact port. Use port-less entries unless you deliberately serve different hosts on different ports.
 - `AllowPrefixes` checks `r.RemoteAddr`. Behind a load balancer this is the proxy's IP **unless** you run `proxy.RealIPFromTrusted` or `proxy.ForwardedHeadersFromTrusted` earlier in the chain.
-- `LimitRequestSize` only fails when the handler reads past the limit. Handlers must actually check the read error (e.g. from `json.Decoder` or `r.ParseForm`).
+- `LimitRequestBody` rejects an oversized declared `Content-Length` up front, but a chunked body (no declared length) only fails when the handler reads past the limit. Handlers must still check the read error (e.g. from `json.Decoder` or `r.ParseForm`); it wraps `*http.MaxBytesError`.
+- `AllowPrefixes` behind a proxy is only as trustworthy as the proxy middleware's trusted list: a client inside a trusted range can set the forwarded IP that `AllowPrefixes` then checks.
 
 ---
 
@@ -1234,6 +1241,11 @@ func run() error {
 		return err
 	}
 
+	allowHosts, err := firewall.AllowHosts(hosts, nil)
+	if err != nil {
+		return err
+	}
+
 	var forceHTTPS chain.Middleware // nil outside production; Compose skips it
 	if isProd {
 		if forceHTTPS, err = redirect.ForceHTTPSFromTrusted(trusted, hosts...); err != nil {
@@ -1259,10 +1271,10 @@ func run() error {
 		healthz.Probe("/ready", func(context.Context) error { return nil }),
 		proxy.ForwardedHeadersFromTrusted(trusted, 1), // 3. resolve client IP/scheme
 		requestlog.Middleware(logOpts),              // 4. log with the real client IP
-		firewall.AllowHosts(hosts, nil),             // 5. reject unknown Host headers
+		allowHosts,                                  // 5. reject unknown Host headers
 		forceHTTPS,                                  // 6. HTTP → HTTPS
 		headers.Security(headers.HSTSOneDay),        // 7. security headers
-		firewall.LimitRequestSize(1<<20),            // 8. cap request bodies at 1 MiB
+		firewall.LimitRequestBody(1<<20),            // 8. cap request bodies at 1 MiB
 		staticAssets.Handler,                        // 9. serve CSS/JS/static files
 	)(mux)
 

@@ -1,15 +1,18 @@
 package firewall
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/dustedcodes/go-pkg/http/middleware/chain"
 )
 
-func TestAllowPrefixes_IPv4IPv6CIDRAndFailClosed(t *testing.T) {
+func TestAllowPrefixes(t *testing.T) {
 	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -43,6 +46,8 @@ func TestAllowPrefixes_IPv4IPv6CIDRAndFailClosed(t *testing.T) {
 		{"2001:db8::1", http.StatusOK},
 		{"198.51.100.1:1234", http.StatusForbidden},
 		{"not-an-ip", http.StatusForbidden},
+		{"[fe80::1%eth0]:443", http.StatusForbidden},
+		{"", http.StatusForbidden},
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -54,8 +59,8 @@ func TestAllowPrefixes_IPv4IPv6CIDRAndFailClosed(t *testing.T) {
 	}
 }
 
-func TestLimitRequestSize(t *testing.T) {
-	handler := LimitRequestSize(5)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestLimitRequestBody(t *testing.T) {
+	handler := LimitRequestBody(5)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, err := io.ReadAll(r.Body); err != nil {
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			return
@@ -70,7 +75,7 @@ func TestLimitRequestSize(t *testing.T) {
 		t.Fatalf("status = %d, want 413", rec.Code)
 	}
 
-	// Nil r.Body must not panic when read or closed after LimitRequestSize.
+	// Nil r.Body must not panic when read or closed after LimitRequestBody.
 	recNilBody := httptest.NewRecorder()
 	reqNilBody := &http.Request{Method: http.MethodGet}
 	handler.ServeHTTP(recNilBody, reqNilBody)
@@ -79,13 +84,13 @@ func TestLimitRequestSize(t *testing.T) {
 	}
 }
 
-func TestAllowHosts_CaseInsensitiveAndFailClosed(t *testing.T) {
+func TestAllowHosts(t *testing.T) {
 	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 
 	// Empty or whitespace-only allowlist must fail closed with 421.
-	emptyMW := AllowHosts([]string{"", "  "}, nil)(okHandler)
+	emptyMW := mustAllowHosts(t, []string{"", "  "}, nil)(okHandler)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
 	emptyMW.ServeHTTP(rec, req)
@@ -93,7 +98,7 @@ func TestAllowHosts_CaseInsensitiveAndFailClosed(t *testing.T) {
 		t.Fatalf("empty allowlist status = %d, want 421", rec.Code)
 	}
 
-	mw := AllowHosts([]string{"Example.COM", "www.example.com"}, nil)(okHandler)
+	mw := mustAllowHosts(t, []string{"Example.COM", "www.example.com"}, nil)(okHandler)
 	cases := []struct {
 		host     string
 		wantCode int
@@ -117,7 +122,7 @@ func TestAllowHosts_CaseInsensitiveAndFailClosed(t *testing.T) {
 	}
 
 	// Custom unauthorized handler.
-	customMW := AllowHosts([]string{"example.com"}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	customMW := mustAllowHosts(t, []string{"example.com"}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 	}))(okHandler)
 	recCustom := httptest.NewRecorder()
@@ -130,9 +135,9 @@ func TestAllowHosts_CaseInsensitiveAndFailClosed(t *testing.T) {
 
 func TestNilNextFallsBackToNotFound(t *testing.T) {
 	rec := httptest.NewRecorder()
-	LimitRequestSize(1024)(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	LimitRequestBody(1024)(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusNotFound {
-		t.Errorf("LimitRequestSize(nil) status = %d, want 404", rec.Code)
+		t.Errorf("LimitRequestBody(nil) status = %d, want 404", rec.Code)
 	}
 
 	rec2 := httptest.NewRecorder()
@@ -145,17 +150,17 @@ func TestNilNextFallsBackToNotFound(t *testing.T) {
 
 	rec3 := httptest.NewRecorder()
 	req3 := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
-	AllowHosts([]string{"example.com"}, nil)(nil).ServeHTTP(rec3, req3)
+	mustAllowHosts(t, []string{"example.com"}, nil)(nil).ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusNotFound {
-		t.Errorf("AllowHosts(nil) status = %d, want 404", rec3.Code)
+		t.Errorf("mustAllowHosts(t, nil) status = %d, want 404", rec3.Code)
 	}
 }
 
-func TestAllowHosts_PortMatching(t *testing.T) {
+func TestAllowHostsPortMatching(t *testing.T) {
 	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	mw := AllowHosts([]string{"localhost", "admin.example.com:8443", "[::1]"}, nil)(okHandler)
+	mw := mustAllowHosts(t, []string{"localhost", "admin.example.com:8443", "[::1]"}, nil)(okHandler)
 	for _, tc := range []struct {
 		host     string
 		wantCode int
@@ -177,5 +182,82 @@ func TestAllowHosts_PortMatching(t *testing.T) {
 		if rec.Code != tc.wantCode {
 			t.Errorf("Host=%q status = %d, want %d", tc.host, rec.Code, tc.wantCode)
 		}
+	}
+}
+
+func mustAllowHosts(t *testing.T, hosts []string, onDeny http.Handler) chain.Middleware {
+	t.Helper()
+	mw, err := AllowHosts(hosts, onDeny)
+	if err != nil {
+		t.Fatalf("AllowHosts(%q) failed: %v", hosts, err)
+	}
+	return mw
+}
+
+func TestAllowHostsInvalidEntry(t *testing.T) {
+	called := false
+	ok := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
+	for _, bad := range []string{"https://example.com", "example.com/", "exa mple.com", "user@example.com", "example.com:99999", "example.com:"} {
+		mw, err := AllowHosts([]string{"example.com", bad}, nil)
+		if !errors.Is(err, ErrInvalidHost) {
+			t.Fatalf("AllowHosts(%q) error = %v, want ErrInvalidHost", bad, err)
+		}
+		if want := "firewall: invalid allowed host at index 1"; err.Error() != want {
+			t.Errorf("error = %q, want %q", err, want)
+		}
+		// The middleware returned with the error must still fail closed if the error is ignored.
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+		mw(ok).ServeHTTP(rec, req)
+		if called || rec.Code != http.StatusMisdirectedRequest {
+			t.Errorf("AllowHosts(%q) middleware: called=%v status=%d, want denied with 421", bad, called, rec.Code)
+		}
+	}
+}
+
+func TestLimitRequestBodyContentLength(t *testing.T) {
+	called := false
+	handler := LimitRequestBody(5)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if _, err := io.ReadAll(r.Body); err != nil {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); !ok {
+				t.Errorf("read error = %v, want *http.MaxBytesError", err)
+			}
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// A declared Content-Length over the limit is rejected before next runs.
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("0123456789")))
+	if rec.Code != http.StatusRequestEntityTooLarge || called {
+		t.Fatalf("declared oversize: status=%d called=%v, want 413 without calling next", rec.Code, called)
+	}
+
+	// A body within the limit passes.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("01234")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("body at limit: status=%d, want 200", rec.Code)
+	}
+
+	// An undeclared (chunked) length is still capped while reading.
+	called = false
+	req := httptest.NewRequest(http.MethodPost, "/", struct{ io.Reader }{strings.NewReader("0123456789")})
+	req.ContentLength = -1
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if !called || rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("chunked oversize: status=%d called=%v, want next to see the read error", rec.Code, called)
+	}
+}
+
+func TestEmptyAllowlistIgnoresNilNext(t *testing.T) {
+	rec := httptest.NewRecorder()
+	AllowPrefixes(nil, nil)(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("AllowPrefixes(nil)(nil) status = %d, want 403", rec.Code)
 	}
 }
