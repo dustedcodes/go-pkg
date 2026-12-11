@@ -5,12 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
 )
 
-func TestTrailingSlash_PreventsOpenRedirect(t *testing.T) {
+func TestTrailingSlashPreventsOpenRedirect(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -61,7 +62,7 @@ func TestTrailingSlash_PreventsOpenRedirect(t *testing.T) {
 	}
 }
 
-func TestForceHTTPS_AndHosts(t *testing.T) {
+func TestForceHTTPSAndHosts(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -100,7 +101,7 @@ func TestForceHTTPS_AndHosts(t *testing.T) {
 	}
 }
 
-func TestForceHTTPSFromTrusted_BlocksSpoofedForwardedProto(t *testing.T) {
+func TestForceHTTPSFromTrustedBlocksSpoofedForwardedProto(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -148,18 +149,18 @@ func TestForceHTTPSFromTrusted_BlocksSpoofedForwardedProto(t *testing.T) {
 	}
 }
 
-func TestRedirect_CaseInsensitiveMapCloneAndProxyComposition(t *testing.T) {
+func TestRedirectCaseInsensitiveMapCloneAndProxyComposition(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 
-	// Calling ForceHTTPSFromTrusted with no usable hosts returns ErrNoAllowedHosts.
-	if _, err := ForceHTTPSFromTrusted(trusted); !errors.Is(err, ErrNoAllowedHosts) {
-		t.Fatalf("zero hosts err = %v, want ErrNoAllowedHosts", err)
+	// Calling ForceHTTPSFromTrusted with no usable hosts returns ErrNoHosts.
+	if _, err := ForceHTTPSFromTrusted(trusted); !errors.Is(err, ErrNoHosts) {
+		t.Fatalf("zero hosts err = %v, want ErrNoHosts", err)
 	}
-	if _, err := ForceHTTPSFromTrusted(trusted, "", "   "); !errors.Is(err, ErrNoAllowedHosts) {
-		t.Fatalf("blank hosts err = %v, want ErrNoAllowedHosts", err)
+	if _, err := ForceHTTPSFromTrusted(trusted, "", "   "); !errors.Is(err, ErrNoHosts) {
+		t.Fatalf("blank hosts err = %v, want ErrNoHosts", err)
 	}
 
 	// Case-insensitive ForceHTTPSFromTrusted.
@@ -209,10 +210,10 @@ func TestRedirect_CaseInsensitiveMapCloneAndProxyComposition(t *testing.T) {
 	}
 }
 
-func TestHostsFromTrusted_Validation(t *testing.T) {
-	// Empty map -> ErrNoAllowedHosts.
-	if _, err := HostsFromTrusted(nil, nil); !errors.Is(err, ErrNoAllowedHosts) {
-		t.Fatalf("empty map err = %v, want ErrNoAllowedHosts", err)
+func TestHostsFromTrustedValidation(t *testing.T) {
+	// Empty map -> ErrNoHosts.
+	if _, err := HostsFromTrusted(nil, nil); !errors.Is(err, ErrNoHosts) {
+		t.Fatalf("empty map err = %v, want ErrNoHosts", err)
 	}
 	// Invalid destinations (scheme, path, whitespace, empty) -> ErrInvalidHost.
 	for _, bad := range []map[string]string{
@@ -294,7 +295,7 @@ func TestNilNextFallsBackToNotFound(t *testing.T) {
 	}
 }
 
-func TestRedirect_PortMatching(t *testing.T) {
+func TestRedirectPortMatching(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -342,5 +343,76 @@ func TestRedirect_PortMatching(t *testing.T) {
 	// A ported source redirecting to its port-less host is not a cycle.
 	if _, err := HostsFromTrusted(nil, map[string]string{"example.com:8080": "example.com"}); err != nil {
 		t.Errorf("ported source to bare host err = %v, want nil", err)
+	}
+}
+
+func TestErrorsIdentifyEntry(t *testing.T) {
+	_, err := ForceHTTPSFromTrusted(nil, "example.com", "", "https://www.example.com")
+	if want := "redirect: invalid host at index 2"; err == nil || err.Error() != want {
+		t.Errorf("ForceHTTPSFromTrusted error = %v, want %q", err, want)
+	}
+	if _, err := ForceHTTPSFromTrusted(nil, "", "  "); !errors.Is(err, ErrNoHosts) {
+		t.Errorf("blank hosts error = %v, want ErrNoHosts", err)
+	}
+
+	for _, tc := range []struct {
+		hosts map[string]string
+		want  string
+	}{
+		{map[string]string{"www.example.com": "example.com/x"}, `redirect: invalid host: redirect from "www.example.com"`},
+		{map[string]string{"Example.com": "example.COM"}, `redirect: host map contains a redirect cycle: "Example.com" redirects to itself`},
+		{map[string]string{"a.test": "b.test", "b.test": "a.test"}, `redirect: host map contains a redirect cycle: starting from "`},
+	} {
+		_, err := HostsFromTrusted(nil, tc.hosts)
+		if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+			t.Errorf("HostsFromTrusted(%v) error = %v, want prefix %q", tc.hosts, err, tc.want)
+		}
+	}
+}
+
+func TestHostsFromTrustedFlattensChains(t *testing.T) {
+	mw, err := HostsFromTrusted(nil, map[string]string{
+		"a.example.com":   "b.example.com:8443",
+		"b.example.com":   "c.example.com",
+		"www.example.com": "c.example.com",
+	})
+	if err != nil {
+		t.Fatalf("HostsFromTrusted failed: %v", err)
+	}
+	h := mw(nil)
+	for host, want := range map[string]string{
+		"a.example.com":      "http://c.example.com/p?q=1",
+		"b.example.com:8443": "http://c.example.com/p?q=1",
+		"www.example.com":    "http://c.example.com/p?q=1",
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/p?q=1", nil)
+		req.Host = host
+		h.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Location"); got != want {
+			t.Errorf("Host %q: Location = %q, want %q", host, got, want)
+		}
+	}
+}
+
+func TestAbsoluteURL(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, target, want string
+		rawPath                    string
+	}{
+		{"keeps path and query", http.MethodGet, "/a/b?x=1", "https://example.com/a/b?x=1", ""},
+		{"asterisk form gets a leading slash", http.MethodOptions, "*", "https://example.com/%2A", ""},
+		{"keeps escaped raw path", http.MethodGet, "/a%2Fb", "https://example.com/a%2Fb", ""},
+		{"relative raw path gets a leading slash", http.MethodGet, "/", "https://example.com/a%2Fb", "a%2Fb"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(tc.method, tc.target, nil)
+			if tc.rawPath != "" {
+				r.URL.Path, r.URL.RawPath = "a/b", tc.rawPath
+			}
+			if got := absoluteURL(r, httpsProto, "example.com"); got != tc.want {
+				t.Errorf("absoluteURL() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

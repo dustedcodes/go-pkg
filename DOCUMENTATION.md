@@ -558,6 +558,7 @@ root := allowHosts(mux)
 - **Port matching (`AllowHosts` and the `redirect` host lists):** an entry without a port (`example.com`) matches that host on any port (`example.com:8080`), while an entry with a port (`example.com:8443`) only matches that exact port. Use port-less entries unless you deliberately serve different hosts on different ports.
 - `AllowPrefixes` checks `r.RemoteAddr`. Behind a load balancer this is the proxy's IP **unless** you run `proxy.RealIPFromTrusted` or `proxy.ForwardedHeadersFromTrusted` earlier in the chain.
 - `LimitRequestBody` rejects an oversized declared `Content-Length` up front, but a chunked body (no declared length) only fails when the handler reads past the limit. Handlers must still check the read error (e.g. from `json.Decoder` or `r.ParseForm`); it wraps `*http.MaxBytesError`.
+- `AllowHosts` matches `r.Host`. Behind a proxy that rewrites `Host` to the upstream name (nginx's default without `proxy_set_header Host $host;`), every request is rejected with `421`.
 - `AllowPrefixes` behind a proxy is only as trustworthy as the proxy middleware's trusted list: a client inside a trusted range can set the forwarded IP that `AllowPrefixes` then checks.
 
 ---
@@ -708,7 +709,7 @@ rec := recoverer.HandlePanics(func(w http.ResponseWriter, r *http.Request, v any
 | Function | Behaviour |
 |---|---|
 | `ForceHTTPSFromTrusted(trusted, hosts...) (chain.Middleware, error)` | Redirects HTTP → HTTPS for the listed hosts (case-insensitive) |
-| `HostsFromTrusted(trusted, map[string]string) (chain.Middleware, error)` | Redirects source host → canonical host, e.g. `www.example.com` → `example.com` |
+| `HostsFromTrusted(trusted, map[string]string) (chain.Middleware, error)` | Redirects source host → canonical host, e.g. `www.example.com` → `example.com`. Chains are resolved at construction (`a → b → c` sends `a` straight to `c`), so every request takes one redirect |
 | `TrailingSlash` | `/about/` → `/about` (relative redirect) |
 
 **How it works**
@@ -717,7 +718,7 @@ rec := recoverer.HandlePanics(func(w http.ResponseWriter, r *http.Request, v any
 - The status code is `301`/`308`: `GET` and `HEAD` get a permanent redirect, and other methods get `308` so the method and body are kept.
 - HTTPS detection goes through `proxy.IsHTTPS`, so `X-Forwarded-Proto` only counts when it comes from a trusted proxy.
 - `TrailingSlash` issues a **relative** redirect and collapses leading `//`, so `//evil.com/` can't become a protocol-relative open redirect.
-- Configuration is checked at startup. You get `ErrNoAllowedHosts` (no hosts), `ErrInvalidHost` (host contains a scheme, path, whitespace, an empty port such as `example.com:`, …) or `ErrCycle` (`a → b → a` or `a → a`). The host map is cloned.
+- Configuration is checked at startup. You get `ErrNoHosts` (no hosts), `ErrInvalidHost` (host contains a scheme, path, whitespace, an empty port such as `example.com:`, …) or `ErrCycle` (`a → b → a` or `a → a`). Errors identify the culprit: `ForceHTTPSFromTrusted` gives the entry's index (`redirect: invalid host at index 2`), `HostsFromTrusted` the quoted source host. The host map is cloned.
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/middleware/redirect"
@@ -746,6 +747,8 @@ handler := chain.Compose(forceHTTPS, canonical, redirect.TrailingSlash)(mux)
 - `ForceHTTPSFromTrusted` only redirects hosts you listed. Requests for other hosts pass through unchanged, so pair it with `firewall.AllowHosts` if you want to reject them.
 - Hosts are matched like `firewall.AllowHosts`: a host listed without a port matches any port, a host listed with a port matches only that port. `ForceHTTPSFromTrusted` redirects to the listed host, so `http://example.com:8080/` with `example.com` listed goes to `https://example.com/` on the default HTTPS port. `HostsFromTrusted` cycle detection uses the same matching, so `{"example.com": "example.com:8080"}` is rejected with `ErrCycle`.
 - Without a correct trusted-proxy list, a service behind a TLS-terminating proxy will see every request as HTTP and **redirect forever**.
+- Hosts are matched against `r.Host`, the `Host` header the service actually received, never the forwarded host. If your proxy rewrites `Host` to the upstream name (nginx does unless you set `proxy_set_header Host $host;`), no configured host matches and the redirects silently never fire. The same applies to `firewall.AllowHosts`, which then rejects everything.
+- Unlike `firewall.AllowHosts`, a constructor error here returns a `nil` middleware: a redirect isn't access control, so there is no safe "deny-all" fallback. Don't ignore the error; downgrade protection comes from HSTS (`headers`).
 
 ---
 

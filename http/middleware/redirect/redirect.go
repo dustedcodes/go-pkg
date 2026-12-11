@@ -20,8 +20,8 @@ const (
 )
 
 var (
-	// ErrNoAllowedHosts is returned when a redirect middleware has no usable hosts.
-	ErrNoAllowedHosts = errors.New("redirect: at least one non-empty host is required")
+	// ErrNoHosts is returned when a redirect middleware has no usable hosts.
+	ErrNoHosts = errors.New("redirect: at least one non-empty host is required")
 	// ErrInvalidHost is returned when a configured host or redirect destination is invalid.
 	ErrInvalidHost = errors.New("redirect: invalid host")
 	// ErrCycle is returned when a host redirect map contains a self-redirect or cycle.
@@ -35,20 +35,9 @@ func redirectStatus(method string) int {
 	return http.StatusPermanentRedirect
 }
 
-func safeFullURL(
-	r *http.Request,
-	host, desiredScheme string,
-	trustedProxies []netip.Prefix,
-) string {
-	scheme := desiredScheme
-	if scheme == "" {
-		if proxy.IsHTTPS(r, trustedProxies) {
-			scheme = httpsProto
-		} else {
-			scheme = httpProto
-		}
-	}
-
+// absoluteURL builds the redirect target for r on scheme://host from validated parts
+// only (never r.Host or r.RequestURI), keeping r's path and query.
+func absoluteURL(r *http.Request, scheme, host string) string {
 	path := r.URL.Path
 	rawPath := r.URL.RawPath
 	if !strings.HasPrefix(path, "/") {
@@ -76,9 +65,9 @@ func safeFullURL(
 // ("example.com:8080") and redirects to the listed host on the default HTTPS port.
 // A host listed with a port ("example.com:8443") only matches requests on that exact port.
 //
-// ErrNoAllowedHosts is returned if no non-empty host remains after trimming, and
-// ErrInvalidHost is returned if any host contains a scheme, path, whitespace, or invalid
-// character. To disable the redirect (e.g. in local development), leave the middleware
+// ErrNoHosts is returned if no non-empty host remains after trimming, and an error wrapping
+// ErrInvalidHost (naming the entry's index) is returned if any host contains a scheme, path,
+// whitespace, or invalid character. To disable the redirect (e.g. in local development), leave the middleware
 // out of the chain instead of constructing it.
 //
 // This middleware composes safely with proxy.ForwardedHeadersFromTrusted in either order
@@ -89,16 +78,16 @@ func ForceHTTPSFromTrusted(
 ) (chain.Middleware, error) {
 	trusted := netutil.NormalizePrefixes(trustedProxies)
 	allowHosts := make(map[string]string, len(hosts))
-	for _, h := range hosts {
+	for i, h := range hosts {
 		if normalized := netutil.NormalizeHost(h); normalized != "" {
 			if !netutil.IsValidHost(normalized) {
-				return nil, ErrInvalidHost
+				return nil, fmt.Errorf("%w at index %d", ErrInvalidHost, i)
 			}
 			allowHosts[normalized] = normalized
 		}
 	}
 	if len(allowHosts) == 0 {
-		return nil, ErrNoAllowedHosts
+		return nil, ErrNoHosts
 	}
 	return func(next http.Handler) http.Handler {
 		if next == nil {
@@ -107,7 +96,7 @@ func ForceHTTPSFromTrusted(
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				if canonical, ok := netutil.MatchHost(allowHosts, r.Host); ok && !proxy.IsHTTPS(r, trusted) {
-					target := safeFullURL(r, canonical, httpsProto, trusted)
+					target := absoluteURL(r, httpsProto, canonical)
 					//nolint:gosec // canonical comes from the allowlisted hosts map.
 					http.Redirect(w, r, target, redirectStatus(r.Method))
 					return
@@ -118,8 +107,8 @@ func ForceHTTPSFromTrusted(
 	}, nil
 }
 
-// TrailingSlash redirects HTTP requests (where r.Proto starts with "HTTP") with a
-// trailing slash (other than "/") to a safe relative path without the trailing slash.
+// TrailingSlash redirects requests whose path has a trailing slash (other than "/") to a
+// safe relative path without it, keeping the query.
 func TrailingSlash(next http.Handler) http.Handler {
 	if next == nil {
 		next = http.NotFoundHandler()
@@ -127,7 +116,7 @@ func TrailingSlash(next http.Handler) http.Handler {
 	return http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
 			p := r.URL.Path
-			if strings.HasPrefix(r.Proto, "HTTP") && len(p) > 1 && strings.HasSuffix(p, "/") {
+			if len(p) > 1 && strings.HasSuffix(p, "/") {
 				// Strip trailing slashes and normalize backslashes/leading slashes so paths like
 				// "//evil.com/" or "/\evil.com/" can never become protocol-relative open redirects.
 				cleaned := strings.ReplaceAll(p, "\\", "/")
@@ -156,11 +145,13 @@ func TrailingSlash(next http.Handler) http.Handler {
 //
 // A source host without a port ("www.example.com") matches requests on any port, while a
 // source host with a port ("www.example.com:8080") only matches that exact port. Requests
-// are redirected to the destination host exactly as configured.
+// are redirected to the destination host exactly as configured. Chains are resolved on
+// construction, so {"a": "b", "b": "c"} sends requests for "a" straight to "c".
 //
-// Returns ErrNoAllowedHosts if hosts is empty, ErrInvalidHost if any source or destination
-// host is invalid (empty, contains a scheme, path, or whitespace), or ErrCycle if hosts
-// contains a self-redirect or multi-hop redirect cycle. To disable the redirect, leave the
+// Returns ErrNoHosts if hosts is empty, or an error naming the source host that wraps
+// ErrInvalidHost if a source or destination host is invalid (empty, contains a scheme,
+// path, or whitespace) or two sources normalize to the same host with different
+// destinations, or ErrCycle if hosts contains a self-redirect or multi-hop redirect cycle. To disable the redirect, leave the
 // middleware out of the chain instead of constructing it.
 //
 // The hosts map is cloned on construction so subsequent caller mutations cannot race.
@@ -170,7 +161,7 @@ func HostsFromTrusted(
 	hosts map[string]string,
 ) (chain.Middleware, error) {
 	if len(hosts) == 0 {
-		return nil, ErrNoAllowedHosts
+		return nil, ErrNoHosts
 	}
 	trusted := netutil.NormalizePrefixes(trustedProxies)
 	normalized := make(map[string]string, len(hosts))
@@ -178,32 +169,23 @@ func HostsFromTrusted(
 		k := netutil.NormalizeHost(src)
 		v := netutil.NormalizeHost(dst)
 		if !netutil.IsValidHost(k) || !netutil.IsValidHost(v) {
-			return nil, ErrInvalidHost
+			return nil, fmt.Errorf("%w: redirect from %q", ErrInvalidHost, src)
 		}
 		if k == v {
-			return nil, ErrCycle
+			return nil, fmt.Errorf("%w: %q redirects to itself", ErrCycle, src)
 		}
 		if prev, exists := normalized[k]; exists && prev != v {
-			return nil, fmt.Errorf("%w: conflicting redirect for %q", ErrInvalidHost, k)
+			return nil, fmt.Errorf("%w: conflicting redirects from %q", ErrInvalidHost, k)
 		}
 		normalized[k] = v
 	}
-	for start := range normalized {
-		visited := map[string]struct{}{start: {}}
-		curr := normalized[start]
-		for {
-			// Resolve hops exactly like the request path does so that a port-less source
-			// (e.g. "example.com") matching a ported destination ("example.com:8080") is caught.
-			nextHost, ok := netutil.MatchHost(normalized, curr)
-			if !ok {
-				break
-			}
-			if _, seen := visited[curr]; seen {
-				return nil, ErrCycle
-			}
-			visited[curr] = struct{}{}
-			curr = nextHost
+	final := make(map[string]string, len(normalized))
+	for src := range normalized {
+		dst, err := resolveChain(normalized, src)
+		if err != nil {
+			return nil, err
 		}
+		final[src] = dst
 	}
 	return func(next http.Handler) http.Handler {
 		if next == nil {
@@ -211,8 +193,12 @@ func HostsFromTrusted(
 		}
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				if dest, ok := netutil.MatchHost(normalized, r.Host); ok {
-					target := safeFullURL(r, dest, "", trusted)
+				if dest, ok := netutil.MatchHost(final, r.Host); ok {
+					scheme := httpProto
+					if proxy.IsHTTPS(r, trusted) {
+						scheme = httpsProto
+					}
+					target := absoluteURL(r, scheme, dest)
 					//nolint:gosec // dest comes from the validated caller-configured host redirect map.
 					http.Redirect(w, r, target, redirectStatus(r.Method))
 					return
@@ -221,4 +207,24 @@ func HostsFromTrusted(
 			},
 		)
 	}, nil
+}
+
+// resolveChain follows the redirects from src through m until a destination no source
+// matches, returning that final destination or ErrCycle. Hops are resolved with
+// netutil.MatchHost exactly like requests are, so a port-less source ("example.com")
+// matching a ported destination ("example.com:8080") counts as a hop.
+func resolveChain(m map[string]string, src string) (string, error) {
+	visited := map[string]struct{}{src: {}}
+	curr := m[src]
+	for {
+		next, ok := netutil.MatchHost(m, curr)
+		if !ok {
+			return curr, nil
+		}
+		if _, seen := visited[curr]; seen {
+			return "", fmt.Errorf("%w: starting from %q", ErrCycle, src)
+		}
+		visited[curr] = struct{}{}
+		curr = next
+	}
 }
