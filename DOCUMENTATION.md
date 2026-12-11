@@ -430,7 +430,7 @@ import "github.com/dustedcodes/go-pkg/http/middleware/chain"
 stack := chain.Compose(
 	recoverer.HandlePanics(nil), // outermost: catches panics from everything below
 	requestlog.Middleware(requestlog.Options{}),
-	headers.Security(headers.HSTSOneDay),
+	headers.Security(headers.Options{HSTSMaxAge: headers.HSTSOneDay}),
 	maybeAuth, // may be nil — skipped
 )
 http.ListenAndServe(":8080", stack(mux))
@@ -567,23 +567,23 @@ root := allowHosts(mux)
 
 **Purpose:** Add security response headers.
 
-**How it works:** Headers are set **before** calling the next handler, so individual routes can still override or remove them.
+**How it works:** `Security(opts Options)` computes the header list once at construction and sets it **before** calling the next handler, so individual routes can still override or remove headers.
 
-- `Security(hstsMaxAge time.Duration)` sets the safe baseline: `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and `Referrer-Policy: strict-origin-when-cross-origin`. It also sets `Strict-Transport-Security: max-age=N` (the duration truncated to whole seconds), but only if `hstsMaxAge` is at least one second, and without `includeSubDomains`.
-- `SecurityWithOptions(SecurityOptions)` gives full control while keeping the same safe zero-value defaults (`nosniff`, `SAMEORIGIN`, `strict-origin-when-cross-origin`). Set `DisableFrameOptions: true` or `DisableReferrerPolicy: true` to omit those headers; all other headers are set only when non-empty.
+- The zero value `Security(headers.Options{})` sets the safe baseline: `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and `Referrer-Policy: strict-origin-when-cross-origin`. Set `DisableFrameOptions: true` or `DisableReferrerPolicy: true` to omit those two.
+- `Strict-Transport-Security: max-age=N` (the duration truncated to whole seconds) is only set when `HSTSMaxAge` is at least one second, and `includeSubDomains` is opt-in. All other headers are set only when non-empty.
 
-`SecurityOptions` fields: `HSTSMaxAge`, `HSTSIncludeSubDomains`, `HSTSPreload`, `FrameOptions`, `DisableFrameOptions`, `ReferrerPolicy`, `DisableReferrerPolicy`, `ContentSecurityPolicy`, `ContentSecurityPolicyReportOnly`, `PermissionsPolicy`, `CrossOriginOpenerPolicy`, `CrossOriginResourcePolicy`.
+`Options` fields: `HSTSMaxAge`, `HSTSIncludeSubDomains`, `HSTSPreload`, `FrameOptions`, `DisableFrameOptions`, `ReferrerPolicy`, `DisableReferrerPolicy`, `ContentSecurityPolicy`, `ContentSecurityPolicyReportOnly`, `PermissionsPolicy`, `CrossOriginOpenerPolicy`, `CrossOriginEmbedderPolicy`, `CrossOriginResourcePolicy`.
 
-The package also exports constants for every standard value: `HSTSFiveMinutes`/`HSTSOneDay`/`HSTSOneWeek`/`HSTSOneYear`/`HSTSTwoYears` (`time.Duration` values; any other duration such as `90 * 24 * time.Hour` works too), `FrameOptions*`, `ReferrerPolicy*`, `COOP*`, `CORP*`.
+Headers with a fixed set of values are typed strings with a constant for every standard value: `FrameOptions` (`FrameOptions*`), `ReferrerPolicy` (`ReferrerPolicy*`), `CrossOriginOpenerPolicy` (`COOP*`), `CrossOriginEmbedderPolicy` (`COEP*`) and `CrossOriginResourcePolicy` (`CORP*`). CSP and Permissions-Policy are free-form `string`s. HSTS durations are `time.Duration` constants: `HSTSFiveMinutes`/`HSTSOneDay`/`HSTSOneWeek`/`HSTSOneYear`/`HSTSTwoYears` (any other duration such as `90 * 24 * time.Hour` works too).
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/middleware/headers"
 
-// Simple:
-h := headers.Security(headers.HSTSOneDay)
+// Baseline plus HSTS:
+h := headers.Security(headers.Options{HSTSMaxAge: headers.HSTSOneDay})
 
 // Custom — zero-value fields keep safe baseline defaults:
-h = headers.SecurityWithOptions(headers.SecurityOptions{
+h = headers.Security(headers.Options{
 	HSTSMaxAge:                      headers.HSTSOneYear,
 	ContentSecurityPolicyReportOnly: "default-src 'self'; report-uri /csp-report",
 	PermissionsPolicy:               "camera=(), microphone=(), geolocation=()",
@@ -598,6 +598,9 @@ h = headers.SecurityWithOptions(headers.SecurityOptions{
 - Try a new CSP in `ContentSecurityPolicyReportOnly` first.
 - `COOPSameOrigin` breaks OAuth/SSO and payment pop-ups. Use `COOPSameOriginAllowPopups` if you rely on them.
 - A global `CORPSameOrigin`/`CORPSameSite` blocks cross-origin embedding of your images and scripts, even with CORS headers.
+- `COEPRequireCORP` blocks every cross-origin resource that doesn't send CORP or CORS headers. Pair `COOPSameOrigin` with `COEPRequireCORP` or `COEPCredentialless` only if you need cross-origin isolation (e.g. `SharedArrayBuffer`).
+- `Strict-Transport-Security` is sent on every response, including plain HTTP ones. RFC 6797 says not to, but browsers ignore HSTS received over HTTP, so it's harmless; suppressing it would require trusted-proxy configuration here.
+- Overriding a header per route with a typed constant needs a conversion: `w.Header().Set("X-Frame-Options", string(headers.FrameOptionsDeny))`.
 
 ---
 
@@ -1276,7 +1279,7 @@ func run() error {
 		requestlog.Middleware(logOpts),              // 4. log with the real client IP
 		allowHosts,                                  // 5. reject unknown Host headers
 		forceHTTPS,                                  // 6. HTTP → HTTPS
-		headers.Security(headers.HSTSOneDay),        // 7. security headers
+		headers.Security(headers.Options{HSTSMaxAge: headers.HSTSOneDay}), // 7. security headers
 		firewall.LimitRequestBody(1<<20),            // 8. cap request bodies at 1 MiB
 		staticAssets.Handler,                        // 9. serve CSS/JS/static files
 	)(mux)

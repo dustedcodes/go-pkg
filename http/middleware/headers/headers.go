@@ -20,44 +20,66 @@ const (
 	HSTSTwoYears    = 2 * HSTSOneYear
 )
 
+// FrameOptions is an X-Frame-Options directive value.
+type FrameOptions string
+
 // Standard X-Frame-Options directive values.
 const (
-	FrameOptionsDeny       = "DENY"
-	FrameOptionsSameOrigin = "SAMEORIGIN"
+	FrameOptionsDeny       FrameOptions = "DENY"
+	FrameOptionsSameOrigin FrameOptions = "SAMEORIGIN"
 )
+
+// ReferrerPolicy is a Referrer-Policy directive value.
+type ReferrerPolicy string
 
 // Standard Referrer-Policy directive values.
 const (
-	ReferrerPolicyNoReferrer                  = "no-referrer"
-	ReferrerPolicyNoReferrerWhenDowngrade     = "no-referrer-when-downgrade"
-	ReferrerPolicyOrigin                      = "origin"
-	ReferrerPolicyOriginWhenCrossOrigin       = "origin-when-cross-origin"
-	ReferrerPolicySameOrigin                  = "same-origin"
-	ReferrerPolicyStrictOrigin                = "strict-origin"
-	ReferrerPolicyStrictOriginWhenCrossOrigin = "strict-origin-when-cross-origin"
-	ReferrerPolicyUnsafeURL                   = "unsafe-url"
+	ReferrerPolicyNoReferrer                  ReferrerPolicy = "no-referrer"
+	ReferrerPolicyNoReferrerWhenDowngrade     ReferrerPolicy = "no-referrer-when-downgrade"
+	ReferrerPolicyOrigin                      ReferrerPolicy = "origin"
+	ReferrerPolicyOriginWhenCrossOrigin       ReferrerPolicy = "origin-when-cross-origin"
+	ReferrerPolicySameOrigin                  ReferrerPolicy = "same-origin"
+	ReferrerPolicyStrictOrigin                ReferrerPolicy = "strict-origin"
+	ReferrerPolicyStrictOriginWhenCrossOrigin ReferrerPolicy = "strict-origin-when-cross-origin"
+	ReferrerPolicyUnsafeURL                   ReferrerPolicy = "unsafe-url"
 )
+
+// CrossOriginOpenerPolicy is a Cross-Origin-Opener-Policy (COOP) directive value.
+type CrossOriginOpenerPolicy string
 
 // Standard Cross-Origin-Opener-Policy (COOP) directive values.
 const (
-	COOPUnsafeNone            = "unsafe-none"
-	COOPSameOriginAllowPopups = "same-origin-allow-popups"
-	COOPSameOrigin            = "same-origin"
+	COOPUnsafeNone            CrossOriginOpenerPolicy = "unsafe-none"
+	COOPSameOriginAllowPopups CrossOriginOpenerPolicy = "same-origin-allow-popups"
+	COOPSameOrigin            CrossOriginOpenerPolicy = "same-origin"
 )
+
+// CrossOriginResourcePolicy is a Cross-Origin-Resource-Policy (CORP) directive value.
+type CrossOriginResourcePolicy string
 
 // Standard Cross-Origin-Resource-Policy (CORP) directive values.
 const (
-	CORPSameOrigin  = "same-origin"
-	CORPSameSite    = "same-site"
-	CORPCrossOrigin = "cross-origin"
+	CORPSameOrigin  CrossOriginResourcePolicy = "same-origin"
+	CORPSameSite    CrossOriginResourcePolicy = "same-site"
+	CORPCrossOrigin CrossOriginResourcePolicy = "cross-origin"
 )
 
-// SecurityOptions configures the HTTP security headers applied by SecurityWithOptions.
+// CrossOriginEmbedderPolicy is a Cross-Origin-Embedder-Policy (COEP) directive value.
+type CrossOriginEmbedderPolicy string
+
+// Standard Cross-Origin-Embedder-Policy (COEP) directive values.
+const (
+	COEPUnsafeNone     CrossOriginEmbedderPolicy = "unsafe-none"
+	COEPRequireCORP    CrossOriginEmbedderPolicy = "require-corp"
+	COEPCredentialless CrossOriginEmbedderPolicy = "credentialless" //nolint:gosec // G101 false positive: a COEP directive name, not a credential.
+)
+
+// Options configures the HTTP security headers applied by Security.
 // Its zero value provides safe defaults: X-Content-Type-Options: nosniff,
 // X-Frame-Options: SAMEORIGIN, and Referrer-Policy: strict-origin-when-cross-origin.
-// High-impact headers (HSTS, CSP, Permissions-Policy, COOP, and CORP) remain disabled
-// until explicitly configured.
-type SecurityOptions struct {
+// High-impact headers (HSTS, CSP, Permissions-Policy, COOP, COEP, and CORP) remain
+// disabled until explicitly configured.
+type Options struct {
 	// HSTSMaxAge sets the Strict-Transport-Security max-age. It is truncated to whole
 	// seconds; values below one second omit the header. Use constants such as
 	// HSTSFiveMinutes, HSTSOneDay, HSTSOneYear, or HSTSTwoYears.
@@ -83,7 +105,7 @@ type SecurityOptions struct {
 
 	// FrameOptions sets X-Frame-Options (e.g., FrameOptionsSameOrigin, FrameOptionsDeny).
 	// When empty, it defaults to FrameOptionsSameOrigin unless DisableFrameOptions is true.
-	FrameOptions string
+	FrameOptions FrameOptions
 
 	// DisableFrameOptions omits X-Frame-Options even when FrameOptions is empty.
 	DisableFrameOptions bool
@@ -91,7 +113,7 @@ type SecurityOptions struct {
 	// ReferrerPolicy sets Referrer-Policy (e.g., ReferrerPolicyStrictOriginWhenCrossOrigin,
 	// ReferrerPolicyNoReferrer). When empty, it defaults to
 	// ReferrerPolicyStrictOriginWhenCrossOrigin unless DisableReferrerPolicy is true.
-	ReferrerPolicy string
+	ReferrerPolicy ReferrerPolicy
 
 	// DisableReferrerPolicy omits Referrer-Policy even when ReferrerPolicy is empty.
 	DisableReferrerPolicy bool
@@ -114,41 +136,40 @@ type SecurityOptions struct {
 	//
 	// Caution: COOPSameOrigin severs window.opener for cross-origin popups and can break
 	// OAuth/SSO or payment popup flows.
-	CrossOriginOpenerPolicy string
+	CrossOriginOpenerPolicy CrossOriginOpenerPolicy
 
 	// CrossOriginResourcePolicy sets Cross-Origin-Resource-Policy (e.g., CORPSameOrigin,
 	// CORPSameSite, CORPCrossOrigin). Empty omits the header.
 	//
 	// Caution: Setting CORPSameOrigin or CORPSameSite globally blocks cross-origin loading
 	// of images, scripts, and other assets even when CORS headers allow it.
-	CrossOriginResourcePolicy string
+	CrossOriginResourcePolicy CrossOriginResourcePolicy
+
+	// CrossOriginEmbedderPolicy sets Cross-Origin-Embedder-Policy (e.g., COEPRequireCORP,
+	// COEPCredentialless). Empty omits the header. Together with COOPSameOrigin it makes
+	// the page cross-origin isolated (required for SharedArrayBuffer).
+	//
+	// Caution: COEPRequireCORP blocks every cross-origin resource that does not send
+	// Cross-Origin-Resource-Policy or CORS headers.
+	CrossOriginEmbedderPolicy CrossOriginEmbedderPolicy
 }
 
-// Security sets safe default HTTP security response headers on every response:
-// X-Content-Type-Options: nosniff, X-Frame-Options: SAMEORIGIN, and
-// Referrer-Policy: strict-origin-when-cross-origin.
-//
-// Strict-Transport-Security is only set when hstsMaxAge is at least one second and applies
-// only to the current host. To opt into includeSubDomains, preload, or additional
-// headers such as Content-Security-Policy, pass SecurityOptions to SecurityWithOptions.
-func Security(hstsMaxAge time.Duration) chain.Middleware {
-	return SecurityWithOptions(SecurityOptions{HSTSMaxAge: hstsMaxAge})
-}
-
-// SecurityWithOptions sets configurable HTTP security response headers on every response.
-// X-Content-Type-Options: nosniff is always set; X-Frame-Options defaults to SAMEORIGIN
+// Security sets HTTP security response headers on every response, computed once from
+// opts. X-Content-Type-Options: nosniff is always set; X-Frame-Options defaults to SAMEORIGIN
 // and Referrer-Policy defaults to strict-origin-when-cross-origin unless explicitly
 // disabled via DisableFrameOptions / DisableReferrerPolicy. All other headers are only set
-// when configured on opts. Headers are applied before calling the next handler so downstream
-// handlers may override or remove individual headers per route.
-func SecurityWithOptions(opts SecurityOptions) chain.Middleware {
-	var hstsValue string
+// when configured on opts; Strict-Transport-Security needs an HSTSMaxAge of at least one
+// second and applies only to the current host unless HSTSIncludeSubDomains is set.
+// Headers are applied before calling the next handler so downstream handlers may override
+// or remove individual headers per route.
+func Security(opts Options) chain.Middleware {
+	var hsts string
 	if seconds := int64(opts.HSTSMaxAge / time.Second); seconds > 0 {
-		hstsValue = "max-age=" + strconv.FormatInt(seconds, 10)
+		hsts = "max-age=" + strconv.FormatInt(seconds, 10)
 		if opts.HSTSIncludeSubDomains {
-			hstsValue += "; includeSubDomains"
+			hsts += "; includeSubDomains"
 			if opts.HSTSPreload && opts.HSTSMaxAge >= HSTSOneYear {
-				hstsValue += "; preload"
+				hsts += "; preload"
 			}
 		}
 	}
@@ -167,6 +188,24 @@ func SecurityWithOptions(opts SecurityOptions) chain.Middleware {
 		referrerPolicy = ReferrerPolicyStrictOriginWhenCrossOrigin
 	}
 
+	var set []header
+	for _, h := range []header{
+		{"Strict-Transport-Security", hsts},
+		{"X-Content-Type-Options", "nosniff"},
+		{"X-Frame-Options", string(frameOptions)},
+		{"Referrer-Policy", string(referrerPolicy)},
+		{"Content-Security-Policy", opts.ContentSecurityPolicy},
+		{"Content-Security-Policy-Report-Only", opts.ContentSecurityPolicyReportOnly},
+		{"Permissions-Policy", opts.PermissionsPolicy},
+		{"Cross-Origin-Opener-Policy", string(opts.CrossOriginOpenerPolicy)},
+		{"Cross-Origin-Embedder-Policy", string(opts.CrossOriginEmbedderPolicy)},
+		{"Cross-Origin-Resource-Policy", string(opts.CrossOriginResourcePolicy)},
+	} {
+		if h.value != "" {
+			set = append(set, h)
+		}
+	}
+
 	return func(next http.Handler) http.Handler {
 		if next == nil {
 			next = http.NotFoundHandler()
@@ -174,33 +213,14 @@ func SecurityWithOptions(opts SecurityOptions) chain.Middleware {
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				h := w.Header()
-				if hstsValue != "" {
-					h.Set("Strict-Transport-Security", hstsValue)
-				}
-				h.Set("X-Content-Type-Options", "nosniff")
-				if frameOptions != "" {
-					h.Set("X-Frame-Options", frameOptions)
-				}
-				if referrerPolicy != "" {
-					h.Set("Referrer-Policy", referrerPolicy)
-				}
-				if opts.ContentSecurityPolicy != "" {
-					h.Set("Content-Security-Policy", opts.ContentSecurityPolicy)
-				}
-				if opts.ContentSecurityPolicyReportOnly != "" {
-					h.Set("Content-Security-Policy-Report-Only", opts.ContentSecurityPolicyReportOnly)
-				}
-				if opts.PermissionsPolicy != "" {
-					h.Set("Permissions-Policy", opts.PermissionsPolicy)
-				}
-				if opts.CrossOriginOpenerPolicy != "" {
-					h.Set("Cross-Origin-Opener-Policy", opts.CrossOriginOpenerPolicy)
-				}
-				if opts.CrossOriginResourcePolicy != "" {
-					h.Set("Cross-Origin-Resource-Policy", opts.CrossOriginResourcePolicy)
+				for _, kv := range set {
+					h.Set(kv.name, kv.value)
 				}
 				next.ServeHTTP(w, r)
 			},
 		)
 	}
 }
+
+// header is one response header set by Security.
+type header struct{ name, value string }

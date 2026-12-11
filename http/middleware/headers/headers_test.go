@@ -13,13 +13,13 @@ func TestSecurity(t *testing.T) {
 	})
 
 	rec := httptest.NewRecorder()
-	Security(HSTSOneYear)(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	Security(Options{HSTSMaxAge: HSTSOneYear})(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	want := map[string]string{
 		"Strict-Transport-Security":           "max-age=31536000",
 		"X-Content-Type-Options":              "nosniff",
-		"X-Frame-Options":                     FrameOptionsSameOrigin,
-		"Referrer-Policy":                     ReferrerPolicyStrictOriginWhenCrossOrigin,
+		"X-Frame-Options":                     string(FrameOptionsSameOrigin),
+		"Referrer-Policy":                     string(ReferrerPolicyStrictOriginWhenCrossOrigin),
 		"Content-Security-Policy":             "",
 		"Content-Security-Policy-Report-Only": "",
 		"Permissions-Policy":                  "",
@@ -35,34 +35,34 @@ func TestSecurity(t *testing.T) {
 	// hstsMaxAge below one second omits HSTS header while keeping other defaults.
 	for _, maxAge := range []time.Duration{0, -1, -time.Hour, 999 * time.Millisecond} {
 		rec2 := httptest.NewRecorder()
-		Security(maxAge)(ok).ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/", nil))
+		Security(Options{HSTSMaxAge: maxAge})(ok).ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/", nil))
 		if got := rec2.Header().Get("Strict-Transport-Security"); got != "" {
 			t.Errorf("maxAge=%v: expected empty HSTS, got %q", maxAge, got)
 		}
-		if got := rec2.Header().Get("X-Frame-Options"); got != FrameOptionsSameOrigin {
-			t.Errorf("maxAge=%v: X-Frame-Options = %q, want %q", maxAge, got, FrameOptionsSameOrigin)
+		if got := rec2.Header().Get("X-Frame-Options"); got != string(FrameOptionsSameOrigin) {
+			t.Errorf("maxAge=%v: X-Frame-Options = %q, want %q", maxAge, got, string(FrameOptionsSameOrigin))
 		}
-		if got := rec2.Header().Get("Referrer-Policy"); got != ReferrerPolicyStrictOriginWhenCrossOrigin {
-			t.Errorf("maxAge=%v: Referrer-Policy = %q, want %q", maxAge, got, ReferrerPolicyStrictOriginWhenCrossOrigin)
+		if got := rec2.Header().Get("Referrer-Policy"); got != string(ReferrerPolicyStrictOriginWhenCrossOrigin) {
+			t.Errorf("maxAge=%v: Referrer-Policy = %q, want %q", maxAge, got, string(ReferrerPolicyStrictOriginWhenCrossOrigin))
 		}
 	}
 }
 
-func TestSecurityWithOptionsPreservesBaseline(t *testing.T) {
+func TestSecurityPreservesBaseline(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 
 	rec := httptest.NewRecorder()
-	SecurityWithOptions(SecurityOptions{
+	Security(Options{
 		ContentSecurityPolicyReportOnly: "default-src 'self'",
 	})(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	want := map[string]string{
 		"Strict-Transport-Security":           "",
 		"X-Content-Type-Options":              "nosniff",
-		"X-Frame-Options":                     FrameOptionsSameOrigin,
-		"Referrer-Policy":                     ReferrerPolicyStrictOriginWhenCrossOrigin,
+		"X-Frame-Options":                     string(FrameOptionsSameOrigin),
+		"Referrer-Policy":                     string(ReferrerPolicyStrictOriginWhenCrossOrigin),
 		"Content-Security-Policy":             "",
 		"Content-Security-Policy-Report-Only": "default-src 'self'",
 	}
@@ -73,12 +73,12 @@ func TestSecurityWithOptionsPreservesBaseline(t *testing.T) {
 	}
 }
 
-func TestSecurityWithOptions(t *testing.T) {
+func TestSecurityAllOptions(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	mw := SecurityWithOptions(SecurityOptions{
+	mw := Security(Options{
 		HSTSMaxAge:                      HSTSTwoYears,
 		HSTSIncludeSubDomains:           true,
 		HSTSPreload:                     true,
@@ -89,6 +89,7 @@ func TestSecurityWithOptions(t *testing.T) {
 		PermissionsPolicy:               "camera=()",
 		CrossOriginOpenerPolicy:         COOPSameOrigin,
 		CrossOriginResourcePolicy:       CORPSameSite,
+		CrossOriginEmbedderPolicy:       COEPRequireCORP,
 	})
 
 	rec := httptest.NewRecorder()
@@ -104,6 +105,7 @@ func TestSecurityWithOptions(t *testing.T) {
 		"Permissions-Policy":                  "camera=()",
 		"Cross-Origin-Opener-Policy":          "same-origin",
 		"Cross-Origin-Resource-Policy":        "same-site",
+		"Cross-Origin-Embedder-Policy":        "require-corp",
 	}
 	for k, v := range want {
 		if got := rec.Header().Get(k); got != v {
@@ -112,19 +114,19 @@ func TestSecurityWithOptions(t *testing.T) {
 	}
 }
 
-func TestSecurityWithOptionsZeroValueAndExplicitDisable(t *testing.T) {
+func TestSecurityZeroValueAndExplicitDisable(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	// Zero-value SecurityOptions applies safe baseline defaults.
+	// Zero-value Options applies safe baseline defaults.
 	rec := httptest.NewRecorder()
-	SecurityWithOptions(SecurityOptions{})(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	Security(Options{})(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	wantZero := map[string]string{
 		"X-Content-Type-Options":              "nosniff",
-		"X-Frame-Options":                     FrameOptionsSameOrigin,
-		"Referrer-Policy":                     ReferrerPolicyStrictOriginWhenCrossOrigin,
+		"X-Frame-Options":                     string(FrameOptionsSameOrigin),
+		"Referrer-Policy":                     string(ReferrerPolicyStrictOriginWhenCrossOrigin),
 		"Strict-Transport-Security":           "",
 		"Content-Security-Policy":             "",
 		"Content-Security-Policy-Report-Only": "",
@@ -140,7 +142,7 @@ func TestSecurityWithOptionsZeroValueAndExplicitDisable(t *testing.T) {
 
 	// Explicit DisableFrameOptions and DisableReferrerPolicy omit those headers.
 	recDisabled := httptest.NewRecorder()
-	SecurityWithOptions(SecurityOptions{
+	Security(Options{
 		FrameOptions:          FrameOptionsDeny,
 		DisableFrameOptions:   true,
 		ReferrerPolicy:        ReferrerPolicyNoReferrer,
@@ -165,12 +167,12 @@ func TestHSTSPreloadGuard(t *testing.T) {
 
 	tests := []struct {
 		name string
-		opts SecurityOptions
+		opts Options
 		want string
 	}{
 		{
 			name: "preload ignored without includeSubDomains",
-			opts: SecurityOptions{
+			opts: Options{
 				HSTSMaxAge:            HSTSOneYear,
 				HSTSIncludeSubDomains: false,
 				HSTSPreload:           true,
@@ -179,7 +181,7 @@ func TestHSTSPreloadGuard(t *testing.T) {
 		},
 		{
 			name: "preload ignored when max-age below one year",
-			opts: SecurityOptions{
+			opts: Options{
 				HSTSMaxAge:            HSTSOneDay,
 				HSTSIncludeSubDomains: true,
 				HSTSPreload:           true,
@@ -188,7 +190,7 @@ func TestHSTSPreloadGuard(t *testing.T) {
 		},
 		{
 			name: "preload included at exactly one year with includeSubDomains",
-			opts: SecurityOptions{
+			opts: Options{
 				HSTSMaxAge:            HSTSOneYear,
 				HSTSIncludeSubDomains: true,
 				HSTSPreload:           true,
@@ -200,7 +202,7 @@ func TestHSTSPreloadGuard(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			SecurityWithOptions(tc.opts)(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			Security(tc.opts)(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 			if got := rec.Header().Get("Strict-Transport-Security"); got != tc.want {
 				t.Errorf("Strict-Transport-Security = %q, want %q", got, tc.want)
 			}
@@ -211,18 +213,18 @@ func TestHSTSPreloadGuard(t *testing.T) {
 func TestDownstreamOverride(t *testing.T) {
 	custom := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Del("X-Frame-Options")
-		w.Header().Set("Referrer-Policy", ReferrerPolicyNoReferrer)
+		w.Header().Set("Referrer-Policy", string(ReferrerPolicyNoReferrer))
 		w.WriteHeader(http.StatusOK)
 	})
 
 	rec := httptest.NewRecorder()
-	Security(0)(custom).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	Security(Options{})(custom).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	if got := rec.Header().Get("X-Frame-Options"); got != "" {
 		t.Errorf("X-Frame-Options = %q, want empty after downstream Del", got)
 	}
-	if got := rec.Header().Get("Referrer-Policy"); got != ReferrerPolicyNoReferrer {
-		t.Errorf("Referrer-Policy = %q, want %q", got, ReferrerPolicyNoReferrer)
+	if got := rec.Header().Get("Referrer-Policy"); got != string(ReferrerPolicyNoReferrer) {
+		t.Errorf("Referrer-Policy = %q, want %q", got, string(ReferrerPolicyNoReferrer))
 	}
 }
 
@@ -238,7 +240,7 @@ func TestHSTSMaxAgeFormatsWholeSeconds(t *testing.T) {
 	}
 	for d, want := range cases {
 		rec := httptest.NewRecorder()
-		Security(d)(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		Security(Options{HSTSMaxAge: d})(ok).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 		if got := rec.Header().Get("Strict-Transport-Security"); got != want {
 			t.Errorf("Security(%v) HSTS = %q, want %q", d, got, want)
 		}
@@ -247,9 +249,9 @@ func TestHSTSMaxAgeFormatsWholeSeconds(t *testing.T) {
 
 func TestNilNextFallsBackToNotFound(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Security(0)(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	Security(Options{})(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusNotFound {
-		t.Errorf("Security(0)(nil) status = %d, want 404", rec.Code)
+		t.Errorf("Security(Options{})(nil) status = %d, want 404", rec.Code)
 	}
 	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Errorf("expected security headers on 404 response")
