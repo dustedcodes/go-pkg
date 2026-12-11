@@ -1,7 +1,7 @@
-// Package httplogger provides HTTP middleware that attaches a request-scoped slog.Logger
-// and logs completed HTTP requests with attributes following OpenTelemetry
-// HTTP Server Semantic Conventions.
-package httplogger
+// Package requestlog provides HTTP middleware that attaches a request-scoped
+// slog.Logger and request ID to every request and logs completed requests with
+// attributes following the OpenTelemetry HTTP Server Semantic Conventions.
+package requestlog
 
 import (
 	"context"
@@ -9,18 +9,18 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
-	"net"
 	"net/http"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/dustedcodes/go-pkg/http/middleware/chain"
 	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
+	"github.com/dustedcodes/go-pkg/internal/netutil"
 	"github.com/dustedcodes/go-pkg/logging/slogctx"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -79,11 +79,13 @@ type Options struct {
 	// WriteRequestIDHeader echoes the resolved request.id back to the caller in the
 	// X-Request-ID response header when true.
 	WriteRequestIDHeader bool
-}
-
-// DefaultOptions returns Options with safe production defaults.
-func DefaultOptions() Options {
-	return Options{}
+	// TrustedProxies lists the CIDRs of reverse proxies (such as your ingress) whose
+	// X-Request-ID header is honoured. Requests from any other peer, including all
+	// requests when TrustedProxies is empty, get a freshly generated request ID, so
+	// clients cannot choose or collide request IDs. The original TCP peer is checked
+	// via proxy.IsTrustedRequest, so this works whether or not http/middleware/proxy
+	// runs earlier in the chain.
+	TrustedProxies []netip.Prefix
 }
 
 // RequestIDFromContext returns the sanitized or generated request ID attached to ctx
@@ -128,6 +130,18 @@ func (r *responseRecorder) Write(b []byte) (int, error) {
 	}
 	n, err := r.ResponseWriter.Write(b)
 	r.bytesWritten += int64(n)
+	return n, err
+}
+
+// ReadFrom copies src to the underlying writer, counting the bytes written, so
+// io.Copy (and http.ServeContent) can still use the writer's ReadFrom, e.g.
+// sendfile on a *net.TCPConn.
+func (r *responseRecorder) ReadFrom(src io.Reader) (int64, error) {
+	if !r.wroteHeader {
+		r.WriteHeader(http.StatusOK)
+	}
+	n, err := io.Copy(r.ResponseWriter, src)
+	r.bytesWritten += n
 	return n, err
 }
 
@@ -181,6 +195,16 @@ func newUUIDv4() string {
 	return string(dst[:])
 }
 
+// resolveRequestID returns the request's X-Request-ID when the peer is a trusted proxy
+// and the value is printable non-whitespace ASCII of at most maxRequestIDLen
+// bytes; otherwise it generates a new UUIDv4.
+func resolveRequestID(r *http.Request, trustedProxies []netip.Prefix) string {
+	if len(trustedProxies) == 0 || !proxy.IsTrustedRequest(r, trustedProxies) {
+		return newUUIDv4()
+	}
+	return sanitizeRequestID(r.Header.Get("X-Request-ID"))
+}
+
 func sanitizeRequestID(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || len(s) > maxRequestIDLen {
@@ -223,9 +247,20 @@ func buildExcludeMap(excludeHeaders []string) map[string]struct{} {
 // Middleware returns an HTTP middleware that creates a request-scoped slog.Logger
 // (with request.id), stores it and the request ID in the request context, and logs
 // completed HTTP requests with status code, response size, and duration unless disabled.
+//
+// A request whose handler panics is still logged (at Error level with status 500,
+// or the status already written, and error.type=panic) before the panic continues
+// to an outer recoverer. Requests aborted with http.ErrAbortHandler are logged with
+// error.type=aborted at the level of their status.
 func Middleware(opts Options) chain.Middleware {
 	includeMap := buildHeaderSet(opts.IncludeHeaders)
 	excludeMap := buildExcludeMap(opts.ExcludeHeaders)
+	trustedProxies := netutil.NormalizePrefixes(opts.TrustedProxies)
+	attrOpts := attrOptions{
+		includeMap:   includeMap,
+		excludeMap:   excludeMap,
+		includeQuery: opts.IncludeQuery,
+	}
 
 	return func(next http.Handler) http.Handler {
 		if next == nil {
@@ -235,8 +270,8 @@ func Middleware(opts Options) chain.Middleware {
 			func(w http.ResponseWriter, r *http.Request) {
 				ctx := r.Context()
 
-				// Parse a sanitized X-Request-ID header or generate a new UUID.
-				requestID := sanitizeRequestID(r.Header.Get("X-Request-ID"))
+				// Honour X-Request-ID from trusted proxies only; otherwise generate a UUID.
+				requestID := resolveRequestID(r, trustedProxies)
 				if opts.WriteRequestIDHeader {
 					w.Header().Set("X-Request-ID", requestID)
 				}
@@ -280,27 +315,54 @@ func Middleware(opts Options) chain.Middleware {
 					statusCode:     http.StatusOK,
 				}
 
+				defer func() {
+					p := recover()
+					if p == nil {
+						return
+					}
+					status, level, errorType := rec.statusCode, statusLogLevel(rec.statusCode), "aborted"
+					if err, ok := p.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
+						if !rec.wroteHeader {
+							status = http.StatusInternalServerError
+						}
+						level, errorType = slog.LevelError, "panic"
+					}
+					logCompleted(ctx, logger, level, r, attrOpts, status, rec.bytesWritten, start,
+						slog.String("error.type", errorType))
+					panic(p)
+				}()
+
 				next.ServeHTTP(rec, r)
-
-				level := statusLogLevel(rec.statusCode)
-				if !logger.Enabled(ctx, level) {
-					return
-				}
-
-				attrs := requestAttributesWithOptions(r, attrOptions{
-					includeMap:   includeMap,
-					excludeMap:   excludeMap,
-					includeQuery: opts.IncludeQuery,
-				})
-				attrs = append(attrs,
-					slog.Int("http.response.status_code", rec.statusCode),
-					slog.Int64("http.response.body.size", rec.bytesWritten),
-					slog.Duration("http.server.request.duration", time.Since(start)),
-				)
-				logger.LogAttrs(ctx, level, "HTTP request completed", attrs...)
+				logCompleted(ctx, logger, statusLogLevel(rec.statusCode), r, attrOpts,
+					rec.statusCode, rec.bytesWritten, start)
 			},
 		)
 	}
+}
+
+// logCompleted writes the completed-request log entry when level is enabled.
+func logCompleted(
+	ctx context.Context,
+	logger *slog.Logger,
+	level slog.Level,
+	r *http.Request,
+	opts attrOptions,
+	status int,
+	bodySize int64,
+	start time.Time,
+	extra ...slog.Attr,
+) {
+	if !logger.Enabled(ctx, level) {
+		return
+	}
+	attrs := requestAttributesWithOptions(r, opts)
+	attrs = append(attrs,
+		slog.Int("http.response.status_code", status),
+		slog.Int64("http.response.body.size", bodySize),
+		slog.Duration("http.server.request.duration", time.Since(start)),
+	)
+	attrs = append(attrs, extra...)
+	logger.LogAttrs(ctx, level, "HTTP request completed", attrs...)
 }
 
 type attrOptions struct {
@@ -347,7 +409,7 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 	}
 
 	// Determine Client Address from r.RemoteAddr (already rewritten by proxy middleware if mounted).
-	clientAddress, clientPort := splitHostPort(r.RemoteAddr)
+	clientAddress, clientPort := netutil.SplitHostPort(r.RemoteAddr)
 
 	networkProtocol := "http"
 	networkProtocolVersion := fmt.Sprintf("%d.%d", r.ProtoMajor, r.ProtoMinor)
@@ -405,70 +467,17 @@ func requestAttributesWithOptions(r *http.Request, opts attrOptions) []slog.Attr
 			}
 			// Join multiple header values with a comma, as per RFC 9110.
 			joinedValues := strings.Join(r.Header[name], ",")
-			attrKey := fmt.Sprintf("http.request.header.%s", lowerName)
-			requestAttrs = append(requestAttrs, slog.String(attrKey, joinedValues))
+			requestAttrs = append(requestAttrs, slog.String("http.request.header."+lowerName, joinedValues))
 		}
 	}
 
 	return requestAttrs
 }
 
-// splitHostPort splits a network address hostport of the form "host",
-// "host%zone", "[host]", "[host%zone]", "host:port", "host%zone:port",
-// "[host]:port", "[host%zone]:port", bare IPv6, or ":port" into host and port.
-//
-// An empty host is returned if it is not provided or unparsable. A negative
-// port is returned if it is not provided or unparsable.
-func splitHostPort(hostport string) (host string, port int) {
-	if hostport == "" {
-		return "", -1
-	}
-
-	// Handle bare IPv4 or IPv6 addresses without a port (e.g. rewritten r.RemoteAddr).
-	if addr, err := netip.ParseAddr(hostport); err == nil {
-		return addr.Unmap().String(), -1
-	}
-
-	if !strings.Contains(hostport, ":") {
-		return hostport, -1
-	}
-
-	if strings.HasPrefix(hostport, "[") {
-		addrEnd := strings.LastIndex(hostport, "]")
-		if addrEnd < 0 {
-			return "", -1
-		}
-		if addrEnd == len(hostport)-1 {
-			inner := hostport[1:addrEnd]
-			if addr, err := netip.ParseAddr(inner); err == nil {
-				return addr.Unmap().String(), -1
-			}
-			return inner, -1
-		}
-		if !strings.Contains(hostport[addrEnd:], ":") {
-			return "", -1
-		}
-	}
-
-	h, pStr, err := net.SplitHostPort(hostport)
-	if err != nil {
-		return "", -1
-	}
-	if addr, parseErr := netip.ParseAddr(h); parseErr == nil {
-		h = addr.Unmap().String()
-	}
-
-	p, err := strconv.ParseUint(pStr, 10, 16)
-	if err != nil {
-		return h, -1
-	}
-	return h, int(p)
-}
-
 // firstHostPort returns the host and port from the first source with a non-empty host.
 func firstHostPort(source ...string) (host string, port int) {
 	for _, hostport := range source {
-		host, port = splitHostPort(hostport)
+		host, port = netutil.SplitHostPort(hostport)
 		if host != "" {
 			break
 		}

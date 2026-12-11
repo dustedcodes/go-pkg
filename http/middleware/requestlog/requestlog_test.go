@@ -1,10 +1,11 @@
-package httplogger
+package requestlog
 
 import (
 	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/dustedcodes/go-pkg/http/middleware/chain"
 	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
 	"github.com/dustedcodes/go-pkg/logging/handler/logfmt"
 	"github.com/dustedcodes/go-pkg/logging/slogctx"
@@ -170,6 +172,7 @@ func TestRequestScopedLoggingAndLevels(t *testing.T) {
 			mw := Middleware(Options{
 				BaseHandler:          logfmt.NewHandler(logfmt.Options{Writer: &buf}),
 				WriteRequestIDHeader: true,
+				TrustedProxies:       testPeerPrefix, // httptest requests come from 192.0.2.1
 			})
 
 			var gotReqID string
@@ -259,8 +262,9 @@ func TestRequestScopedSkipAndDisableRequestLogging(t *testing.T) {
 func TestRequestScopedIncludeQueryAndSanitizeRequestID(t *testing.T) {
 	var buf bytes.Buffer
 	mw := Middleware(Options{
-		BaseHandler:  logfmt.NewHandler(logfmt.Options{Writer: &buf}),
-		IncludeQuery: true,
+		BaseHandler:    logfmt.NewHandler(logfmt.Options{Writer: &buf}),
+		IncludeQuery:   true,
+		TrustedProxies: testPeerPrefix,
 	})
 
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -492,37 +496,6 @@ func TestRequestScopedConcurrent(t *testing.T) {
 	}
 }
 
-func TestSplitHostPort(t *testing.T) {
-	tests := []struct {
-		input    string
-		wantHost string
-		wantPort int
-	}{
-		{"example.com:80", "example.com", 80},
-		{"example.com", "example.com", -1},
-		{"127.0.0.1:8080", "127.0.0.1", 8080},
-		{"[::1]:80", "::1", 80},
-		{"[::1]", "::1", -1},
-		{"[::1]garbage", "", -1},
-		{"2001:db8::1", "2001:db8::1", -1},
-		{"::1", "::1", -1},
-		{":80", "", 80},
-		{"invalid", "invalid", -1},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			host, port := splitHostPort(tt.input)
-			if host != tt.wantHost {
-				t.Errorf("splitHostPort(%q) host = %q, want %q", tt.input, host, tt.wantHost)
-			}
-			if port != tt.wantPort {
-				t.Errorf("splitHostPort(%q) port = %d, want %d", tt.input, port, tt.wantPort)
-			}
-		})
-	}
-}
-
 func TestNewUUIDv4AndSanitizeRequestID(t *testing.T) {
 	uuidv4Re := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
@@ -570,7 +543,7 @@ func httpStatusStr(v int) string {
 func TestRequestScopedProxyComposition(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 
-	t.Run("Standalone httplogger ignores raw forwarding headers", func(t *testing.T) {
+	t.Run("Standalone requestlog ignores raw forwarding headers", func(t *testing.T) {
 		var buf bytes.Buffer
 		mw := Middleware(Options{
 			BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf}),
@@ -735,5 +708,154 @@ func TestRequestIDFromContextMissing(t *testing.T) {
 	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 	if !gotOK {
 		t.Error("RequestIDFromContext inside Middleware must report true")
+	}
+}
+
+// testPeerPrefix contains httptest.NewRequest's RemoteAddr (192.0.2.1:1234).
+var testPeerPrefix = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+
+var uuidv4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+func TestRequestIDTrust(t *testing.T) {
+	tests := []struct {
+		name       string
+		trusted    []netip.Prefix
+		remoteAddr string
+		header     string
+		wantHeader bool // true: the incoming ID is kept; false: a UUID is generated
+	}{
+		{"no trusted proxies", nil, "192.0.2.1:1234", "client-chosen", false},
+		{"untrusted peer", testPeerPrefix, "198.51.100.7:1234", "client-chosen", false},
+		{"trusted peer", testPeerPrefix, "192.0.2.1:1234", "ingress-id", true},
+		{"trusted IPv4-mapped peer", testPeerPrefix, "[::ffff:192.0.2.1]:1234", "ingress-id", true},
+		{"trusted peer, invalid ID", testPeerPrefix, "192.0.2.1:1234", "bad id", false},
+		{"trusted peer, no ID", testPeerPrefix, "192.0.2.1:1234", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got string
+			h := Middleware(Options{BaseHandler: slog.DiscardHandler, TrustedProxies: tt.trusted})(
+				http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+					got, _ = RequestIDFromContext(r.Context())
+				}))
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = tt.remoteAddr
+			if tt.header != "" {
+				req.Header.Set("X-Request-ID", tt.header)
+			}
+			h.ServeHTTP(httptest.NewRecorder(), req)
+			if tt.wantHeader && got != tt.header {
+				t.Errorf("request ID = %q, want %q", got, tt.header)
+			}
+			if !tt.wantHeader && !uuidv4.MatchString(got) {
+				t.Errorf("request ID = %q, want a generated UUIDv4", got)
+			}
+		})
+	}
+}
+
+func TestRequestIDTrustBehindProxyMiddleware(t *testing.T) {
+	// proxy rewrites RemoteAddr to the client IP; trust is still decided by the original peer.
+	var got string
+	h := chain.Compose(
+		proxy.ForwardedHeadersFromTrusted(testPeerPrefix, 1),
+		Middleware(Options{BaseHandler: slog.DiscardHandler, TrustedProxies: testPeerPrefix}),
+	)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got, _ = RequestIDFromContext(r.Context())
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	req.Header.Set("X-Request-ID", "ingress-id")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if got != "ingress-id" {
+		t.Errorf("request ID = %q, want ingress-id", got)
+	}
+}
+
+func TestPanicsAreLogged(t *testing.T) {
+	tests := []struct {
+		name      string
+		handler   http.HandlerFunc
+		wantPanic any
+		want      []string
+	}{
+		{
+			name:      "panic before writing",
+			handler:   func(http.ResponseWriter, *http.Request) { panic("boom") },
+			wantPanic: "boom",
+			want:      []string{"level=ERROR", "http.response.status_code=500", "error.type=panic"},
+		},
+		{
+			name: "panic after writing a status",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusAccepted)
+				panic("late")
+			},
+			wantPanic: "late",
+			want:      []string{"level=ERROR", "http.response.status_code=202", "error.type=panic"},
+		},
+		{
+			name: "aborted handler",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("partial"))
+				panic(http.ErrAbortHandler)
+			},
+			wantPanic: http.ErrAbortHandler,
+			want:      []string{"level=INFO", "http.response.status_code=200", "http.response.body.size=7", "error.type=aborted"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			h := Middleware(Options{BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf})})(tt.handler)
+			func() {
+				defer func() {
+					if p := recover(); p != tt.wantPanic {
+						t.Errorf("re-panicked with %v, want %v", p, tt.wantPanic)
+					}
+				}()
+				h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+			}()
+			for _, want := range tt.want {
+				if !strings.Contains(buf.String(), want) {
+					t.Errorf("log %q missing %q", buf.String(), want)
+				}
+			}
+		})
+	}
+}
+
+// readerFromWriter records whether ReadFrom was used.
+type readerFromWriter struct {
+	*httptest.ResponseRecorder
+	readFromCalls int
+}
+
+func (w *readerFromWriter) ReadFrom(src io.Reader) (int64, error) {
+	w.readFromCalls++
+	return io.Copy(w.ResponseRecorder, src)
+}
+
+func TestReadFromKeepsFastPathAndCountsBytes(t *testing.T) {
+	var buf bytes.Buffer
+	h := Middleware(Options{BaseHandler: logfmt.NewHandler(logfmt.Options{Writer: &buf})})(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			// A plain io.Reader (no WriterTo), as for files, so io.Copy uses w's ReadFrom.
+			src := struct{ io.Reader }{strings.NewReader("hello world")}
+			if _, err := io.Copy(w, src); err != nil {
+				t.Errorf("io.Copy: %v", err)
+			}
+		}))
+	w := &readerFromWriter{ResponseRecorder: httptest.NewRecorder()}
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/file", nil))
+
+	if w.readFromCalls != 1 {
+		t.Errorf("underlying ReadFrom called %d times, want 1", w.readFromCalls)
+	}
+	if w.Code != http.StatusOK || w.Body.String() != "hello world" {
+		t.Errorf("response = %d %q", w.Code, w.Body)
+	}
+	if !strings.Contains(buf.String(), "http.response.body.size=11") {
+		t.Errorf("log %q missing body size 11", buf.String())
 	}
 }

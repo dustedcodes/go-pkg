@@ -46,11 +46,11 @@ graph TD
         proxy["http/middleware/proxy"]
         recoverer["http/middleware/recoverer"]
         redirect["http/middleware/redirect"]
+        requestlog["http/middleware/requestlog"]
     end
 
     subgraph logging
         logfmt["logging/handler/logfmt"]
-        httplogger["logging/middleware/httplogger"]
         slogctx["logging/slogctx"]
     end
 
@@ -76,9 +76,10 @@ graph TD
     redirect --> chain
     redirect --> proxy
     redirect --> netutil
-    httplogger --> chain
-    httplogger --> proxy
-    httplogger --> slogctx
+    requestlog --> chain
+    requestlog --> proxy
+    requestlog --> netutil
+    requestlog --> slogctx
     token --> aescrypt
     atom --> xmlenc
     rss --> xmlenc
@@ -104,11 +105,12 @@ Utilities and middleware built on top of `net/http`:
 - `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`RealIPFromTrusted`, `ForwardedHeadersFromTrusted` with RFC 7239 `Forwarded` & `X-Forwarded-*` support, `ParseTrustedProxies`, `ParseForwarded`, `PeerAddr`, `IsTrustedPeer`, `IsTrustedRequest`, `IsHTTPS`, `ClientIPFromXFF`).
 - `http/middleware/recoverer` — Panic recovery middleware (`HandlePanics` with direct `PanicHandler` and captured stack trace; properly re-panics `http.ErrAbortHandler`).
 - `http/middleware/redirect` — Safe case-insensitive HTTPS enforcement (`ForceHTTPSFromTrusted`), validated canonical host redirects (`HostsFromTrusted`), and relative `TrailingSlash` normalization.
+- `http/middleware/requestlog` — Request-scoped `slog` logger and request ID (`X-Request-ID` honoured only from `TrustedProxies`), plus one OpenTelemetry semantic-convention log line per completed request, including panicking ones (`Middleware`, `RequestIDFromContext`); queries and headers are opt-in, sensitive headers are never logged.
 - `http/webfile` — Content-sniffed `Content-Type` detection and streaming SHA-256 hashing for any `io.ReadSeeker`, always rewinding to the start (`DetectContentType`, `SHA256`).
 
 ### `logging`
 
-A collection of `log/slog` helpers, a Kubernetes/OpenTelemetry-ready `logfmt` handler, context helpers, and HTTP request logging middleware.
+A collection of `log/slog` helpers: a Kubernetes/OpenTelemetry-ready `logfmt` handler and context helpers. HTTP request logging lives in `http/middleware/requestlog`.
 
 #### `logging/handler/logfmt`
 
@@ -137,39 +139,6 @@ func main() {
 	slog.SetDefault(logger)
 
 	logger.Info("Application started", "env", "prod")
-}
-```
-
-#### `logging/middleware/httplogger`
-
-`httplogger` provides a generic HTTP middleware that creates a request-scoped logger and logs completed HTTP requests with attributes based on [OpenTelemetry HTTP Server Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server).
-
-It handles:
-- Sanitized `X-Request-ID` propagation or UUID generation
-- Completed request logging enabled by default (`DisableRequestLogging: true` to disable) with `http.response.status_code`, `http.response.body.size`, and `http.server.request.duration`, plus optional `Skip` filter and `WriteRequestIDHeader`
-- Context-aware log levels based on response status (`5xx` -> `ERROR`, `4xx` -> `WARN`, others -> `INFO`)
-- Optional explicit trace attribute attachment (`AddTrace`) or automatic trace extraction via `logfmt.Handler`
-- Logs already-resolved client address (`r.RemoteAddr`), scheme (`r.URL.Scheme` / `r.TLS`), host (`r.URL.Host` / `r.Host`), and original TCP peer (`proxy.PeerAddr`); compose after `http/middleware/proxy` when behind reverse proxies
-- Safe opt-in logging defaults: query strings (`IncludeQuery: true`) and arbitrary request headers (`IncludeHeaders`) are omitted by default, and sensitive headers (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`) are always excluded
-
-```go
-import (
-	"net/http"
-
-	"github.com/dustedcodes/go-pkg/logging/middleware/httplogger"
-	"github.com/dustedcodes/go-pkg/logging/slogctx"
-)
-
-func main() {
-	opts := httplogger.DefaultOptions()
-	// opts.IncludeQuery = true                      // Optional: opt in to logging URL query strings
-	// opts.IncludeHeaders = []string{"X-Tenant-ID"} // Optional: opt in to specific headers
-
-	mw := httplogger.Middleware(opts)
-
-	http.Handle("/", mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		slogctx.Info(r.Context(), "Handling request")
-	})))
 }
 ```
 
@@ -232,13 +201,20 @@ Run the full local build, test (with race detector), format check, and `golangci
 Run fuzz tests on parsers and cryptographic boundaries (one target per invocation):
 
 ```bash
-go test -fuzz=FuzzDecryptGCM -fuzztime=10s ./security/aescrypt
-go test -fuzz=FuzzVerify -fuzztime=10s ./security/passwd
-go test -fuzz=FuzzValidate -fuzztime=10s ./security/token
-go test -fuzz=FuzzProxyParsers -fuzztime=10s ./http/middleware/proxy
-go test -fuzz=FuzzParseForwarded -fuzztime=10s ./http/middleware/proxy
-go test -fuzz=FuzzParseLevel -fuzztime=10s ./logging/handler/logfmt
 go test -fuzz=FuzzParseEnv -fuzztime=10s ./config/dotenv
+go test -fuzz=FuzzParseForwarded -fuzztime=10s ./http/middleware/proxy
+go test -fuzz=FuzzProxyParsers -fuzztime=10s ./http/middleware/proxy
+go test -fuzz=FuzzParseAddr -fuzztime=10s ./internal/netutil
+go test -fuzz=FuzzParsePrefix -fuzztime=10s ./internal/netutil
+go test -fuzz=FuzzIsValidHost -fuzztime=10s ./internal/netutil
+go test -fuzz=FuzzMatchHost -fuzztime=10s ./internal/netutil
+go test -fuzz=FuzzSplitHostPort -fuzztime=10s ./internal/netutil
+go test -fuzz=FuzzParseLevel -fuzztime=10s ./logging/handler/logfmt
+go test -fuzz=FuzzDecryptGCM -fuzztime=10s ./security/aescrypt
+go test -fuzz=FuzzRoundTrip -fuzztime=10s ./security/aescrypt
+go test -fuzz=FuzzVerify -fuzztime=10s ./security/passwd
+go test -fuzz=FuzzVerifyHex -fuzztime=10s ./security/sig
+go test -fuzz=FuzzValidate -fuzztime=10s ./security/token
 ```
 
 ## Security

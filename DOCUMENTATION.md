@@ -19,9 +19,9 @@ go get github.com/dustedcodes/go-pkg
   - [http/atom](#httpatom) · [http/rss](#httprss) · [http/sitemap](#httpsitemap)
   - [http/htmlview](#httphtmlview) · [http/webfile](#httpwebfile)
 - [http/middleware](#httpmiddleware)
-  - [chain](#httpmiddlewarechain) · [assets](#httpmiddlewareassets) · [firewall](#httpmiddlewarefirewall) · [headers](#httpmiddlewareheaders) · [healthz](#httpmiddlewarehealthz) · [proxy](#httpmiddlewareproxy) · [recoverer](#httpmiddlewarerecoverer) · [redirect](#httpmiddlewareredirect)
+  - [chain](#httpmiddlewarechain) · [assets](#httpmiddlewareassets) · [firewall](#httpmiddlewarefirewall) · [headers](#httpmiddlewareheaders) · [healthz](#httpmiddlewarehealthz) · [proxy](#httpmiddlewareproxy) · [recoverer](#httpmiddlewarerecoverer) · [redirect](#httpmiddlewareredirect) · [requestlog](#httpmiddlewarerequestlog)
 - [logging](#logging)
-  - [logging/handler/logfmt](#logginghandlerlogfmt) · [logging/middleware/httplogger](#loggingmiddlewarehttplogger) · [logging/slogctx](#loggingslogctx)
+  - [logging/handler/logfmt](#logginghandlerlogfmt) · [logging/slogctx](#loggingslogctx)
 - [security](#security)
   - [aescrypt](#securityaescrypt) · [passwd](#securitypasswd) · [rng](#securityrng) · [sig](#securitysig) · [token](#securitytoken)
 - [Putting it together: a production HTTP server](#putting-it-together-a-production-http-server)
@@ -429,7 +429,7 @@ import "github.com/dustedcodes/go-pkg/http/middleware/chain"
 
 stack := chain.Compose(
 	recoverer.HandlePanics(nil), // outermost: catches panics from everything below
-	httplogger.Middleware(httplogger.DefaultOptions()),
+	requestlog.Middleware(requestlog.Options{}),
 	headers.Security(headers.HSTSOneDay),
 	maybeAuth, // may be nil — skipped
 )
@@ -615,7 +615,7 @@ handler := chain.Compose(
 )(mux)
 ```
 
-**Be aware:** Put the probes **before** host allowlists, HTTPS redirects and auth in your chain. Kubernetes probes hit the pod IP over plain HTTP and would otherwise get redirected or rejected. Use `httplogger.Options.Skip` to keep probes out of request logs.
+**Be aware:** Put the probes **before** host allowlists, HTTPS redirects and auth in your chain. Kubernetes probes hit the pod IP over plain HTTP and would otherwise get redirected or rejected. Use `requestlog.Options.Skip` to keep probes out of request logs.
 
 ---
 
@@ -628,7 +628,7 @@ handler := chain.Compose(
 - You list which **immediate peers** are trusted proxies as `[]netip.Prefix`. Forwarding headers (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, …) are only honoured if the TCP peer (`r.RemoteAddr`) is inside one of those prefixes. If the list is empty, the headers are never trusted.
 - `Forwarded` (RFC 7239) and `X-Forwarded-For` are read **right to left**, stepping left only through hops whose peer/client IP is itself in `trustedProxies` (bounded by `proxyCount`). Elements left of the first untrusted hop are ignored for client IP, host, and scheme alike. The `Forwarded` parser is strict: a header with malformed quoting is ignored entirely.
 - All values of a repeated header are combined before parsing.
-- When the middleware rewrites `r.RemoteAddr`, it stores the **original peer** in the request context (`PeerAddrFromContext`). Later trust checks (e.g. in `redirect`) still see the real proxy and don't trust the rewritten client IP by mistake, and `httplogger` logs both the resolved `client.address` and the original `network.peer.address`.
+- When the middleware rewrites `r.RemoteAddr`, it stores the **original peer** in the request context (`PeerAddrFromContext`). Later trust checks (e.g. in `redirect`) still see the real proxy and don't trust the rewritten client IP by mistake, and `requestlog` logs both the resolved `client.address` and the original `network.peer.address`.
 
 **API**
 
@@ -743,6 +743,69 @@ handler := chain.Compose(forceHTTPS, canonical, redirect.TrailingSlash)(mux)
 
 ---
 
+### `http/middleware/requestlog`
+
+**Purpose:** HTTP middleware that gives every request its own logger and request ID, and logs each completed request with OpenTelemetry HTTP semantic-convention attributes.
+
+**How it works**
+
+1. **Request ID:** An incoming `X-Request-ID` is honoured only when the request's original TCP peer is in `TrustedProxies` (your ingress) and the value is printable, whitespace-free ASCII of at most 128 characters. Otherwise a UUIDv4 is generated, so clients can't choose or collide IDs. The ID is stored in the context (`RequestIDFromContext(ctx) (string, bool)`) and optionally echoed back (`WriteRequestIDHeader`).
+2. **Request logger:** It creates a logger from `BaseHandler` (or the default handler) with `request.id` attached, and stores it in the context, readable via `slogctx`.
+3. **Completed-request log:** When the handler returns, it logs `"HTTP request completed"` with `http.request.method`, `url.path`, `url.scheme`, `server.address`/`port`, `client.address`/`port`, `network.peer.*`, `network.protocol.*`, `user_agent.original`, `http.request.body.size`, `http.response.status_code`, `http.response.body.size` and `http.server.request.duration`. The level is `ERROR` for 5xx, `WARN` for 4xx and `INFO` otherwise.
+4. **Panics:** If the handler panics, the request is still logged (at `ERROR`, with status `500` unless a status was already written, and `error.type=panic`) and the panic continues to an outer `recoverer`. `http.ErrAbortHandler` is logged with `error.type=aborted` at the level of the status written.
+5. **Client address, host, and scheme:** Logged strictly from the already-resolved request (`r.RemoteAddr`, `r.URL.Host`/`r.Host`, `r.URL.Scheme`/`r.TLS`) alongside the original immediate peer (`proxy.PeerAddr(r)`). `requestlog` never parses `Forwarded` or `X-Forwarded-*` headers itself: mount `http/middleware/proxy` (`ForwardedHeadersFromTrusted` or `RealIPFromTrusted`) earlier in the chain when running behind reverse proxies.
+6. The response recorder implements `Unwrap()`, so `http.ResponseController` (flush, hijack, deadlines) still works, and `ReadFrom`, so `io.Copy`/`http.ServeContent` keep using sendfile.
+
+**Options** (zero value = safe production defaults)
+
+| Field | Default | Purpose |
+|---|---|---|
+| `BaseHandler` | `slog.Default().Handler()` | Handler to log through |
+| `TrustedProxies` | none | Peers whose `X-Request-ID` is honoured; with none, IDs are always generated |
+| `AddTrace` | `false` | Pin `trace_id`/`span_id` at request start (see below) |
+| `DisableRequestLogging` | `false` | Keep the context logger but skip the completion log |
+| `Skip` | `nil` | Skip the completion log for matching requests |
+| `IncludeQuery` | `false` | Log `url.query` |
+| `IncludeHeaders` | none | Allowlist of headers to log as `http.request.header.<name>` |
+| `ExcludeHeaders` | none | Extra headers that must never be logged |
+| `WriteRequestIDHeader` | `false` | Echo `X-Request-ID` in the response |
+
+```go
+import (
+	"net/http"
+
+	"github.com/dustedcodes/go-pkg/http/middleware/requestlog"
+	"github.com/dustedcodes/go-pkg/logging/handler/logfmt"
+	"github.com/dustedcodes/go-pkg/logging/slogctx"
+)
+
+mw := requestlog.Middleware(requestlog.Options{
+	BaseHandler:          logfmt.NewHandler(logfmt.Options{ServiceName: "orders-api"}),
+	TrustedProxies:       trusted, // e.g. from env.Prefixes("TRUSTED_PROXIES", nil)
+	IncludeHeaders:       []string{"X-Tenant-ID"},
+	WriteRequestIDHeader: true,
+	Skip:                 func(r *http.Request) bool { return r.URL.Path == "/ping" },
+})
+
+handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	slogctx.Info(r.Context(), "loading order") // carries request.id automatically
+	if id, ok := requestlog.RequestIDFromContext(r.Context()); ok {
+		w.Header().Set("X-Debug-Request-ID", id)
+	}
+}))
+```
+
+**Be aware**
+
+- `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key` and `X-Auth-Token` are **never** logged, even if you list them in `IncludeHeaders`.
+- Query strings often contain tokens and e-mail addresses. Only enable `IncludeQuery` if you know they're clean.
+- `url.path` is always logged. If paths carry secrets (e.g. `/reset/<token>`), redact them with a `ReplaceAttr` on the base handler or exclude those routes with `Skip`.
+- **Leave `AddTrace` off when using `logfmt.Handler`.** That handler already reads the *current* span from each log call's context. `AddTrace` would freeze the request's first span ID onto every log line and break correlation with child spans.
+- **Place `http/middleware/proxy` before `requestlog`** in your middleware chain so `client.address`, `url.scheme`, and `server.address` reflect the resolved client values while `network.peer.address` still logs the proxy's TCP peer IP. `TrustedProxies` is checked against the original peer either way.
+- Put `recoverer` **outside** `requestlog`, so panicking requests are logged here and answered there.
+
+---
+
 ## logging
 
 ### `logging/handler/logfmt`
@@ -782,63 +845,6 @@ slog.InfoContext(ctx, "order placed", "order.id", id)
 - An explicit top-level `trace_id`/`span_id` (on the record, via `With`, or inside an inline `slog.Group("", …)`) replaces the automatic one. The same keys inside a named group (`req.trace_id`) don't, and the automatic ones are still added at the top level.
 - Automatic trace IDs on a logger with active groups cost extra (the group chain is rebuilt per record, ~2× time and ~20 allocations in `BenchmarkHandle/grouped_with_trace`). Prefer adding groups per record (`slog.Group(...)`) over `WithGroup` on hot paths.
 - `Options` is passed by value; `NewHandler(logfmt.Options{})` gives the production defaults.
-
----
-
-### `logging/middleware/httplogger`
-
-**Purpose:** HTTP middleware that gives every request its own logger and logs each completed request with OpenTelemetry HTTP semantic-convention attributes.
-
-**How it works**
-
-1. **Request ID:** It reads `X-Request-ID` and keeps it only if it's printable, whitespace-free ASCII of at most 128 characters; otherwise it generates a UUID. The ID is stored in the context (`RequestIDFromContext(ctx) (string, bool)`) and optionally echoed back (`WriteRequestIDHeader`).
-2. **Request logger:** It creates a logger from `BaseHandler` (or the default handler) with `request.id` attached, and stores it in the context, readable via `slogctx`.
-3. **Completed-request log:** When the handler returns, it logs `"HTTP request completed"` with `http.request.method`, `url.path`, `url.scheme`, `server.address`/`port`, `client.address`/`port`, `network.peer.*`, `network.protocol.*`, `user_agent.original`, `http.request.body.size`, `http.response.status_code`, `http.response.body.size` and `http.server.request.duration`. The level is `ERROR` for 5xx, `WARN` for 4xx and `INFO` otherwise.
-4. **Client address, host, and scheme:** Logged strictly from the already-resolved request (`r.RemoteAddr`, `r.URL.Host`/`r.Host`, `r.URL.Scheme`/`r.TLS`) alongside the original immediate peer (`proxy.PeerAddr(r)`). `httplogger` never parses `Forwarded` or `X-Forwarded-*` headers directly — mount `http/middleware/proxy` (`ForwardedHeadersFromTrusted` or `RealIPFromTrusted`) earlier in the chain when running behind reverse proxies so proxy trust is configured in one place.
-5. The response recorder implements `Unwrap()`, so `http.ResponseController` (flush, hijack, deadlines) still works.
-
-**Options** (zero value = safe production defaults; `DefaultOptions()` returns the same)
-
-| Field | Default | Purpose |
-|---|---|---|
-| `BaseHandler` | `slog.Default().Handler()` | Handler to log through |
-| `AddTrace` | `false` | Pin `trace_id`/`span_id` at request start (see below) |
-| `DisableRequestLogging` | `false` | Keep the context logger but skip the completion log |
-| `Skip` | `nil` | Skip the completion log for matching requests |
-| `IncludeQuery` | `false` | Log `url.query` |
-| `IncludeHeaders` | none | Allowlist of headers to log as `http.request.header.<name>` |
-| `ExcludeHeaders` | none | Extra headers that must never be logged |
-| `WriteRequestIDHeader` | `false` | Echo `X-Request-ID` in the response |
-
-```go
-import (
-	"net/http"
-
-	"github.com/dustedcodes/go-pkg/logging/handler/logfmt"
-	"github.com/dustedcodes/go-pkg/logging/middleware/httplogger"
-	"github.com/dustedcodes/go-pkg/logging/slogctx"
-)
-
-opts := httplogger.DefaultOptions()
-opts.BaseHandler = logfmt.NewHandler(logfmt.Options{ServiceName: "orders-api"})
-opts.IncludeHeaders = []string{"X-Tenant-ID"}
-opts.WriteRequestIDHeader = true
-opts.Skip = func(r *http.Request) bool { return r.URL.Path == "/ping" }
-
-handler := httplogger.Middleware(opts)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-	slogctx.Info(r.Context(), "loading order") // carries request.id automatically
-	if id, ok := httplogger.RequestIDFromContext(r.Context()); ok {
-		w.Header().Set("X-Debug-Request-ID", id)
-	}
-}))
-```
-
-**Be aware**
-
-- `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-API-Key` and `X-Auth-Token` are **never** logged, even if you list them in `IncludeHeaders`.
-- Query strings often contain tokens and e-mail addresses. Only enable `IncludeQuery` if you know they're clean.
-- **Leave `AddTrace` off when using `logfmt.Handler`.** That handler already reads the *current* span from each log call's context. `AddTrace` would freeze the request's first span ID onto every log line and break correlation with child spans.
-- **Place `http/middleware/proxy` before `httplogger`** in your middleware chain so `client.address`, `url.scheme`, and `server.address` reflect the resolved client values while `network.peer.address` still logs the proxy's TCP peer IP.
 
 ---
 
@@ -1183,8 +1189,8 @@ import (
 	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
 	"github.com/dustedcodes/go-pkg/http/middleware/recoverer"
 	"github.com/dustedcodes/go-pkg/http/middleware/redirect"
+	"github.com/dustedcodes/go-pkg/http/middleware/requestlog"
 	"github.com/dustedcodes/go-pkg/logging/handler/logfmt"
-	"github.com/dustedcodes/go-pkg/logging/middleware/httplogger"
 	"github.com/dustedcodes/go-pkg/logging/slogctx"
 )
 
@@ -1236,9 +1242,11 @@ func run() error {
 		}
 	}
 
-	logOpts := httplogger.DefaultOptions()
-	logOpts.BaseHandler = logHandler
-	logOpts.WriteRequestIDHeader = true
+	logOpts := requestlog.Options{
+		BaseHandler:          logHandler,
+		TrustedProxies:       trusted, // honour X-Request-ID from the ingress only
+		WriteRequestIDHeader: true,
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -1251,7 +1259,7 @@ func run() error {
 		healthz.LivenessProbe,                       // 2. probes before host/HTTPS checks
 		healthz.Probe("/ready", func(context.Context) error { return nil }),
 		proxy.ForwardedHeadersFromTrusted(trusted, 1), // 3. resolve client IP/scheme
-		httplogger.Middleware(logOpts),              // 4. log with the real client IP
+		requestlog.Middleware(logOpts),              // 4. log with the real client IP
 		firewall.AllowHosts(hosts, nil),             // 5. reject unknown Host headers
 		forceHTTPS,                                  // 6. HTTP → HTTPS
 		headers.Security(headers.HSTSOneDay),        // 7. security headers
@@ -1277,7 +1285,7 @@ func run() error {
 - [ ] Login and registration endpoints are rate-limited (Argon2id costs 64 MiB per hash) and use `passwd.MaxLengthCheck`.
 - [ ] Only a `nil` error from `passwd.Verify` counts as a successful login, `needsUpgrade` is acted on, and unknown usernames are verified against a dummy hash.
 - [ ] Token, encryption and HMAC keys come from a secret store, are 32 bytes from `rng.Bytes`, and you have a rotation plan (token key IDs).
-- [ ] `httplogger` `IncludeQuery` / `IncludeHeaders` don't expose secrets or personal data.
+- [ ] `requestlog` `IncludeQuery` / `IncludeHeaders` don't expose secrets or personal data, and `TrustedProxies` lists only your ingress.
 - [ ] `logfmt` `Color` is off in production.
 
 ---

@@ -259,7 +259,7 @@ func RealIPFromTrusted(
 // remain within trustedProxies, preventing spoofing when fewer proxies are traversed.
 // When r.RemoteAddr is updated, the original peer address is preserved in r.Context()
 // (via PeerAddrFromContext) so downstream middlewares (such as redirect.ForceHTTPSFromTrusted
-// and httplogger.Middleware) see both the resolved client address and the original TCP peer.
+// and requestlog.Middleware) see both the resolved client address and the original TCP peer.
 func ForwardedHeadersFromTrusted(
 	trustedProxies []netip.Prefix,
 	proxyCount int,
