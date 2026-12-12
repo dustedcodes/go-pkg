@@ -695,7 +695,11 @@ handler := fwd(mux)
 
 **Purpose:** Turn panics in handlers into controlled error responses instead of dropped connections.
 
-**How it works:** `HandlePanics(fn)` defers a `recover()`, captures `debug.Stack()`, and calls your `PanicHandler(w, r, recovered, stack)`. If `fn` is nil it writes a plain `500`. **`http.ErrAbortHandler` is always re-panicked**, because that's how `net/http` aborts a response on purpose.
+**How it works:** `HandlePanics(fn)` defers a `recover()`, captures `debug.Stack()`, and calls your `PanicHandler(w, r, recovered, stack)`, which reports the panic and writes the error response.
+
+- With `fn == nil`, the panic value and stack are **logged at Error** through `slogctx` (the request-scoped logger from `requestlog`, or `slog.Default()`) and a plain `500` is written. The panic value never reaches the response.
+- **If the response had already started** (a status or body was sent) when the handler panicked, the status can't change any more. `fn` (or the default logging) still runs, but with a writer that discards writes, and the connection is then **aborted** with `http.ErrAbortHandler`. Clients and caches see a failed response instead of a "successful" one with an error message appended.
+- **`http.ErrAbortHandler` (or an error wrapping it) is always re-panicked unchanged**, because that's how `net/http` aborts a response on purpose.
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/middleware/recoverer"
@@ -707,7 +711,7 @@ rec := recoverer.HandlePanics(func(w http.ResponseWriter, r *http.Request, v any
 })
 ```
 
-**Be aware:** Put it as the **outermost** middleware so it covers everything. If the handler had already started writing the response before it panicked, the status can't change any more. Panics in goroutines that a handler spawns are not caught.
+**Be aware:** Put it as the **outermost** middleware so it covers everything. Panics in goroutines that a handler spawns are not caught. With `requestlog` mounted inside it, a panic produces two log lines: `requestlog`'s request line (`error.type=panic`) and the recoverer's line with the stack.
 
 ---
 

@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/dustedcodes/go-pkg/http/middleware/chain"
 	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
+	"github.com/dustedcodes/go-pkg/internal/httprec"
 	"github.com/dustedcodes/go-pkg/internal/netutil"
 	"github.com/dustedcodes/go-pkg/logging/slogctx"
 	"go.opentelemetry.io/otel/trace"
@@ -96,71 +96,6 @@ func RequestIDFromContext(ctx context.Context) (string, bool) {
 	}
 	id, ok := ctx.Value(requestIDContextKey{}).(string)
 	return id, ok && id != ""
-}
-
-// responseRecorder wraps an http.ResponseWriter to capture the status code and
-// number of body bytes written for request logging.
-type responseRecorder struct {
-	http.ResponseWriter
-	statusCode   int
-	bytesWritten int64
-	wroteHeader  bool
-}
-
-// WriteHeader records the final status code and forwards it to the underlying writer.
-// Informational 1xx responses (except 101 Switching Protocols) are passed through
-// without being recorded as the final status.
-func (r *responseRecorder) WriteHeader(code int) {
-	if r.wroteHeader {
-		return
-	}
-	r.ResponseWriter.WriteHeader(code)
-	if code >= 100 && code <= 199 && code != http.StatusSwitchingProtocols {
-		return
-	}
-	r.statusCode = code
-	r.wroteHeader = true
-}
-
-// Write writes b to the underlying writer, sending an implicit 200 OK header first
-// if needed, and counts the bytes written.
-func (r *responseRecorder) Write(b []byte) (int, error) {
-	if !r.wroteHeader {
-		r.WriteHeader(http.StatusOK)
-	}
-	n, err := r.ResponseWriter.Write(b)
-	r.bytesWritten += int64(n)
-	return n, err
-}
-
-// ReadFrom copies src to the underlying writer, counting the bytes written, so
-// io.Copy (and http.ServeContent) can still use the writer's ReadFrom, e.g.
-// sendfile on a *net.TCPConn.
-func (r *responseRecorder) ReadFrom(src io.Reader) (int64, error) {
-	if !r.wroteHeader {
-		r.WriteHeader(http.StatusOK)
-	}
-	n, err := io.Copy(r.ResponseWriter, src)
-	r.bytesWritten += n
-	return n, err
-}
-
-// FlushError forwards Flush via http.ResponseController and records an implicit
-// 200 OK header if the underlying writer supports flushing and no final status
-// has been written yet.
-func (r *responseRecorder) FlushError() error {
-	err := http.NewResponseController(r.ResponseWriter).Flush()
-	if !errors.Is(err, http.ErrNotSupported) && !r.wroteHeader {
-		r.statusCode = http.StatusOK
-		r.wroteHeader = true
-	}
-	return err
-}
-
-// Unwrap exposes the underlying http.ResponseWriter so http.ResponseController
-// and optional interfaces (Flusher, Hijacker) continue to work seamlessly.
-func (r *responseRecorder) Unwrap() http.ResponseWriter {
-	return r.ResponseWriter
 }
 
 func statusLogLevel(statusCode int) slog.Level {
@@ -310,31 +245,28 @@ func Middleware(opts Options) chain.Middleware {
 				}
 
 				start := time.Now()
-				rec := &responseRecorder{
-					ResponseWriter: w,
-					statusCode:     http.StatusOK,
-				}
+				rec := httprec.New(w)
 
 				defer func() {
 					p := recover()
 					if p == nil {
 						return
 					}
-					status, level, errorType := rec.statusCode, statusLogLevel(rec.statusCode), "aborted"
+					status, level, errorType := rec.Status(), statusLogLevel(rec.Status()), "aborted"
 					if err, ok := p.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
-						if !rec.wroteHeader {
+						if !rec.Started() {
 							status = http.StatusInternalServerError
 						}
 						level, errorType = slog.LevelError, "panic"
 					}
-					logCompleted(ctx, logger, level, r, attrOpts, status, rec.bytesWritten, start,
+					logCompleted(ctx, logger, level, r, attrOpts, status, rec.BytesWritten(), start,
 						slog.String("error.type", errorType))
 					panic(p)
 				}()
 
 				next.ServeHTTP(rec, r)
-				logCompleted(ctx, logger, statusLogLevel(rec.statusCode), r, attrOpts,
-					rec.statusCode, rec.bytesWritten, start)
+				logCompleted(ctx, logger, statusLogLevel(rec.Status()), r, attrOpts,
+					rec.Status(), rec.BytesWritten(), start)
 			},
 		)
 	}

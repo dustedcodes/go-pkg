@@ -62,6 +62,7 @@ graph TD
         token["security/token"]
     end
 
+    httprec["internal/httprec"]
     netutil["internal/netutil"]
     xmlenc["internal/xmlenc"]
 
@@ -74,10 +75,13 @@ graph TD
     proxy --> chain
     proxy --> netutil
     recoverer --> chain
+    recoverer --> httprec
+    recoverer --> slogctx
     redirect --> chain
     redirect --> proxy
     redirect --> netutil
     requestlog --> chain
+    requestlog --> httprec
     requestlog --> proxy
     requestlog --> netutil
     requestlog --> slogctx
@@ -104,7 +108,7 @@ Utilities and middleware built on top of `net/http`:
 - `http/middleware/healthz` — Liveness & readiness probe middleware (`LivenessProbe`, `Probe`) with `Cache-Control: no-store`, `405` for other methods, and failed checks logged via `slogctx` but never exposed.
 - `http/middleware/chain` — Middleware chain composition (`Compose`, `Middleware` type alias).
 - `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`RealIPFromTrusted`, `ForwardedHeadersFromTrusted` with RFC 7239 `Forwarded` & `X-Forwarded-*` support, `ParseTrustedProxies`, `ParseForwarded`, `PeerAddr`, `PeerAddrFromContext`, `IsTrustedRequest`, `IsHTTPS`).
-- `http/middleware/recoverer` — Panic recovery middleware (`HandlePanics` with direct `PanicHandler` and captured stack trace; properly re-panics `http.ErrAbortHandler`).
+- `http/middleware/recoverer` — Panic recovery middleware (`HandlePanics` with direct `PanicHandler` and captured stack trace; logs via `slogctx` by default, aborts the connection instead of corrupting an already-started response, and re-panics `http.ErrAbortHandler`).
 - `http/middleware/redirect` — Safe case-insensitive HTTPS enforcement (`ForceHTTPSFromTrusted`), validated canonical host redirects with chains resolved to one hop (`HostsFromTrusted`), and relative `TrailingSlash` normalization.
 - `http/middleware/requestlog` — Request-scoped `slog` logger and request ID (`X-Request-ID` honoured only from `TrustedProxies`), plus one OpenTelemetry semantic-convention log line per completed request, including panicking ones (`Middleware`, `RequestIDFromContext`); queries and headers are opt-in, sensitive headers are never logged.
 - `http/webfile` — Content-sniffed `Content-Type` detection and streaming SHA-256 hashing for any `io.ReadSeeker`, always rewinding to the start (`DetectContentType`, `SHA256`).
