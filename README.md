@@ -70,6 +70,7 @@ graph TD
     firewall --> netutil
     headers --> chain
     healthz --> chain
+    healthz --> slogctx
     proxy --> chain
     proxy --> netutil
     recoverer --> chain
@@ -100,7 +101,7 @@ Utilities and middleware built on top of `net/http`:
 - `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`) and SHA-256 cache buster with always-immutable bundles, plus a static file server with SHA-256 `ETag`s, all from one `fs.FS` (`embed.FS`, or `os.OpenRoot(dir).FS()` with dev-mode rebuilds) (`New`, `(*Middleware).Handler`, `CSSPath`/`JSPath`/`CSSBundle`/`JSBundle`, `Options.ExtraMIMETypes`).
 - `http/middleware/firewall` — Request body limiting with early `413` on oversized `Content-Length` (`LimitRequestBody`), fail-closed CIDR allowlisting (`AllowPrefixes`), and validated, fail-closed `Host` allowlisting (`AllowHosts` returning `ErrInvalidHost`, with a deny-all middleware even on error).
 - `http/middleware/headers` — Security headers middleware (one `Security(Options)` constructor with zero-value safe `Options`, typed header values with constants, and HSTS `time.Duration` constants, including CSP, CSP-Report-Only, Permissions-Policy, COOP, COEP, and CORP).
-- `http/middleware/healthz` — Liveness & readiness probe middleware (`LivenessProbe`, `Probe`) with `Cache-Control: no-store`.
+- `http/middleware/healthz` — Liveness & readiness probe middleware (`LivenessProbe`, `Probe`) with `Cache-Control: no-store`, `405` for other methods, and failed checks logged via `slogctx` but never exposed.
 - `http/middleware/chain` — Middleware chain composition (`Compose`, `Middleware` type alias).
 - `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`RealIPFromTrusted`, `ForwardedHeadersFromTrusted` with RFC 7239 `Forwarded` & `X-Forwarded-*` support, `ParseTrustedProxies`, `ParseForwarded`, `PeerAddr`, `PeerAddrFromContext`, `IsTrustedRequest`, `IsHTTPS`).
 - `http/middleware/recoverer` — Panic recovery middleware (`HandlePanics` with direct `PanicHandler` and captured stack trace; properly re-panics `http.ErrAbortHandler`).

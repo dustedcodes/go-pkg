@@ -611,9 +611,11 @@ h = headers.Security(headers.Options{
 | Function | Behaviour |
 |---|---|
 | `LivenessProbe` | `GET`/`HEAD /ping` → `200 pong` |
-| `Probe(path, check)` | `GET`/`HEAD path` → `200` if `check` is nil or returns nil, else `503` |
+| `Probe(path, check)` | `GET`/`HEAD path` → `200 ok` if `check` is nil or returns nil, else `503` |
 
-All probe responses use `Cache-Control: no-store`, and `HEAD` responses have no body. Requests to other paths, or with other methods, pass through to `next`. `Probe` normalises `path`: it trims whitespace, defaults an empty path to `/ping` and adds a missing leading `/`.
+All probe responses use `Cache-Control: no-store`, and `HEAD` responses have no body. Other methods on the probe path get `405 Method Not Allowed` with `Allow: GET, HEAD`; requests to other paths pass through to `next`. `Probe` normalises `path`: it trims whitespace, defaults an empty path to `/ping` and adds a missing leading `/`.
+
+When `check` fails, the error is **logged at Warn** through `slogctx` (the request-scoped logger from `requestlog`, or `slog.Default()`) with `url.path`, and **never** written to the response, which is just `Service Unavailable`.
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/middleware/healthz"
@@ -626,7 +628,11 @@ handler := chain.Compose(
 )(mux)
 ```
 
-**Be aware:** Put the probes **before** host allowlists, HTTPS redirects and auth in your chain. Kubernetes probes hit the pod IP over plain HTTP and would otherwise get redirected or rejected. Use `requestlog.Options.Skip` to keep probes out of request logs.
+**Be aware**
+
+- Put the probes **before** host allowlists, HTTPS redirects and auth in your chain. Kubernetes probes hit the pod IP over plain HTTP and would otherwise get redirected or rejected. Use `requestlog.Options.Skip` to keep probes out of request logs (failed checks are still logged by `healthz` itself).
+- **Every request runs `check`.** If the probe is reachable from the internet, anyone can turn `GET /ready` into database pings. Serve probes on an internal-only port, keep `check` cheap, or cache its result for a few seconds.
+- `check` receives `r.Context()`, which is cancelled when the kubelet gives up after its probe timeout. Pass it on (e.g. `db.PingContext(ctx)`); a check that ignores it keeps running after the probe has failed.
 
 ---
 
