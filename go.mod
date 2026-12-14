@@ -1,6 +1,6 @@
 module github.com/dustedcodes/go-pkg
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/tdewolff/minify/v2 v2.25.0

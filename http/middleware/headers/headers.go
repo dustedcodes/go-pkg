@@ -13,7 +13,7 @@ import (
 // Start with a short duration (such as HSTSFiveMinutes or HSTSOneDay) when rolling out
 // HSTS to verify HTTPS works reliably before increasing to HSTSOneYear or HSTSTwoYears.
 const (
-	HSTSFiveMinutes = 5 * time.Minute //nolint:revive // Names the duration value (like HSTSOneDay), not a unit.
+	HSTSFiveMinutes = 5 * time.Minute //nolint:revive,nolintlint // Names the duration value (like HSTSOneDay), not a unit; only some revive builds flag it.
 	HSTSOneDay      = 24 * time.Hour
 	HSTSOneWeek     = 7 * HSTSOneDay
 	HSTSOneYear     = 365 * HSTSOneDay

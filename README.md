@@ -1,13 +1,13 @@
 # go-pkg
 
 [![CI](https://github.com/dustedcodes/go-pkg/actions/workflows/build.yml/badge.svg)](https://github.com/dustedcodes/go-pkg/actions/workflows/build.yml)
-[![Go Version](https://img.shields.io/badge/Go-1.27.4-00ADD8?logo=go)](https://go.dev/dl/)
+[![Go Version](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go)](https://go.dev/dl/)
 
 Reusable Go packages for building web services and applications at Dusted Codes.
 
 ## Requirements
 
-- Go `1.27.4` or later
+- Go `1.27.5` or later
 
 ## Installation
 

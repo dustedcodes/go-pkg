@@ -3,7 +3,7 @@
 Complete reference for every package in `github.com/dustedcodes/go-pkg`: what each one is for, how it works, how to use it, and the things worth knowing before you put it in production.
 
 - **Module**: `github.com/dustedcodes/go-pkg`
-- **Go version**: `1.27.4` or later
+- **Go version**: `1.27.5` or later
 - **External dependencies**: `github.com/tdewolff/minify/v2` (asset minification), `go.opentelemetry.io/otel/trace` (trace correlation in logging), and `golang.org/x/crypto` (Argon2id). Everything else is built on the standard library.
 
 ```bash

@@ -9,7 +9,7 @@ Default context, guiding principles, and engineering standards for agentic work 
 `go-pkg` is a reusable Go library monorepo providing foundational packages for web services and applications at Dusted Codes.
 
 - **Module**: `github.com/dustedcodes/go-pkg`
-- **Go version**: `1.27.4` (defined in `go.mod`)
+- **Go version**: `1.27.5` (defined in `go.mod`)
 - **Default branch**: `master`
 - **Dependency philosophy**: Keep third-party dependencies minimal and up to date. Prefer the Go standard library (`crypto/subtle`, `net/netip`, `os.OpenInRoot`, `slices`, `maps`, `cmp`, `log/slog`, etc.) over adding new external modules.
 
