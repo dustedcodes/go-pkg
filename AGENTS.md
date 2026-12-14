@@ -1,4 +1,4 @@
-# AGENT.md
+# AGENTS.md
 
 Default context, guiding principles, and engineering standards for agentic work on `github.com/dustedcodes/go-pkg`.
 
