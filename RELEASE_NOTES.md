@@ -3,6 +3,15 @@
 All notable changes to this project are automatically documented in this file from Conventional Commits.
 
 - - -
+## [v0.3.0](https://github.com/dustedcodes/go-pkg/compare/c13aa264f5e9a9fff6dee3138eaf665adc3a4357..v0.3.0) - 2026-12-15
+#### Features
+- (**proxy**) add StripHeaders middleware - ([346e62f](https://github.com/dustedcodes/go-pkg/commit/346e62f32c56bbd5855ae57a42a8cff88b4a4a8c)) - Dustin Moris Gorski
+#### Documentation
+- (**proxy**) correct StripHeaders proxy guidance and pin zero-alloc pass-through - ([8531237](https://github.com/dustedcodes/go-pkg/commit/8531237fe13e60143a17ce6e646f0e510d716a5c)) - Dustin Moris Gorski
+- rename AGENT.md to AGENTS.md - ([2cd3764](https://github.com/dustedcodes/go-pkg/commit/2cd3764568b455ff6cb5cfcb932d59753121f4b4)) - Dustin Moris Gorski
+
+- - -
+
 ## [v0.2.0](https://github.com/dustedcodes/go-pkg/compare/c0c39fc606c2bcc8fbbb47da2b67880c703eece4..v0.2.0) - 2026-12-14
 #### Security
 - ![BREAKING](https://img.shields.io/badge/BREAKING-red) (**passwd**) cap password length before hashing - ([7185ff3](https://github.com/dustedcodes/go-pkg/commit/7185ff37d4f75d70640e7a2bb01787e3a397a2ad)) - Dustin Moris Gorski, Claude Opus 5.5
