@@ -1,3 +1,5 @@
+![go-pkg — Security-first foundational Go packages](.github/banner.jpg)
+
 # go-pkg
 
 [![CI](https://github.com/dustedcodes/go-pkg/actions/workflows/build.yml/badge.svg)](https://github.com/dustedcodes/go-pkg/actions/workflows/build.yml)
