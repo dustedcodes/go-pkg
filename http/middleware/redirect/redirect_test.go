@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -414,5 +415,64 @@ func TestAbsoluteURL(t *testing.T) {
 				t.Errorf("absoluteURL() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestAbsoluteRedirectsStayOnConfiguredHost pins that ForceHTTPSFromTrusted and
+// HostsFromTrusted always emit absolute redirects to the configured host, so request paths
+// starting with "//" or "/\" (which a browser would treat as protocol-relative in a relative
+// Location) cannot redirect elsewhere and are kept, not dropped.
+func TestAbsoluteRedirectsStayOnConfiguredHost(t *testing.T) {
+	httpsMW, err := ForceHTTPSFromTrusted(nil, "example.com")
+	if err != nil {
+		t.Fatalf("ForceHTTPSFromTrusted failed: %v", err)
+	}
+	hostsMW, err := HostsFromTrusted(nil, map[string]string{"www.example.com": "example.com"})
+	if err != nil {
+		t.Fatalf("HostsFromTrusted failed: %v", err)
+	}
+	middlewares := []struct {
+		name, scheme, host string
+		handler            http.Handler
+	}{
+		{"ForceHTTPSFromTrusted", "https", "example.com", httpsMW(nil)},
+		{"HostsFromTrusted", "http", "www.example.com", hostsMW(nil)},
+	}
+
+	for _, tc := range []struct {
+		name, path, rawPath, wantPath string
+	}{
+		{"double slash", "//evil.com", "", "//evil.com"},
+		{"double slash with path and query-like text", "//evil.com/x?y", "", "//evil.com/x%3Fy"},
+		{"slash backslash", `/\evil.com`, "", "/%5Cevil.com"},
+		{"double backslash without leading slash", `\\evil.com`, "", "/%5C%5Cevil.com"},
+		{"host-like path without leading slash", "evil.com", "", "/evil.com"},
+		{"escaped slashes", "/%2F%2Fevil.com", "", "/%252F%252Fevil.com"},
+		{"double slash raw path", "///evil.com", "/%2F/evil.com", "/%2F/evil.com"},
+		{"at sign", "/@evil.com", "", "/@evil.com"},
+	} {
+		for _, mw := range middlewares {
+			t.Run(mw.name+"/"+tc.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodGet, "http://"+mw.host+"/", nil)
+				req.URL.Path, req.URL.RawPath = tc.path, tc.rawPath
+				rec := httptest.NewRecorder()
+				mw.handler.ServeHTTP(rec, req)
+
+				if rec.Code != http.StatusMovedPermanently {
+					t.Fatalf("status = %d, want 301", rec.Code)
+				}
+				loc := rec.Header().Get("Location")
+				if want := mw.scheme + "://example.com" + tc.wantPath; loc != want {
+					t.Fatalf("Location = %q, want %q", loc, want)
+				}
+				u, err := url.Parse(loc)
+				if err != nil {
+					t.Fatalf("Location %q does not parse: %v", loc, err)
+				}
+				if u.Scheme != mw.scheme || u.Host != "example.com" {
+					t.Fatalf("Location %q resolves to %s://%s, want %s://example.com", loc, u.Scheme, u.Host, mw.scheme)
+				}
+			})
+		}
 	}
 }
