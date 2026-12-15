@@ -537,6 +537,49 @@ func TestStripHeaders(t *testing.T) {
 		}
 	})
 
+	t.Run("pass-through does not allocate", func(t *testing.T) {
+		h := StripHeaders("Forwarded", "X-Forwarded-Host")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("X-Forwarded-For", "203.0.113.9")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		w := httptest.NewRecorder()
+
+		if allocs := testing.AllocsPerRun(100, func() { h.ServeHTTP(w, req) }); allocs != 0 {
+			t.Errorf("allocations per pass-through request = %v, want 0", allocs)
+		}
+	})
+
+	t.Run("custom header names are stripped without validation", func(t *testing.T) {
+		var gotCustom, gotOther string
+		h := StripHeaders("x-my-proxy_secret")(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			gotCustom = r.Header.Get("X-My-Proxy_secret")
+			gotOther = r.Header.Get("X-Other")
+		}))
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("X-My-Proxy_secret", "spoofed")
+		req.Header.Set("X-Other", "keep")
+		h.ServeHTTP(httptest.NewRecorder(), req)
+
+		if gotCustom != "" {
+			t.Errorf("X-My-Proxy_secret = %q, want stripped", gotCustom)
+		}
+		if gotOther != "keep" {
+			t.Errorf("X-Other = %q, want keep", gotOther)
+		}
+	})
+
+	t.Run("no names strips nothing", func(t *testing.T) {
+		var gotReq *http.Request
+		h := StripHeaders()(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { gotReq = r }))
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Forwarded", "proto=https")
+		h.ServeHTTP(httptest.NewRecorder(), req)
+
+		if gotReq != req || gotReq.Header.Get("Forwarded") != "proto=https" {
+			t.Error("StripHeaders() must pass the request through unchanged")
+		}
+	})
+
 	t.Run("concurrent requests are race-free", func(t *testing.T) {
 		h := StripHeaders("Forwarded", "X-Forwarded-Host")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(r.Header.Values("Forwarded")) != 0 || len(r.Header.Values("X-Forwarded-Host")) != 0 {

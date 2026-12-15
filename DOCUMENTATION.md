@@ -676,7 +676,7 @@ if err != nil {
 	log.Fatal(err)
 }
 
-// Strip forwarding headers your proxies don't emit or strip themselves (e.g. Cloudflare, Envoy, NGINX, ALB):
+// Strip every forwarding header your proxies pass through without overwriting or removing it:
 strip := proxy.StripHeaders("Forwarded", "X-Forwarded-Host")
 
 // Option A — single header (e.g. behind Cloudflare or nginx):
@@ -692,7 +692,8 @@ handler := chain.Compose(strip, fwd)(mux)
 **Be aware**
 
 - **Get the trusted-proxy list right.** Too wide (e.g. `0.0.0.0/0`) and anyone can spoof their IP and scheme. Too narrow and every request looks like it comes from your load balancer. Trust is only as narrow as the list: if it holds a whole cluster or VPC CIDR, *any* workload in that range can set forwarding headers, so list only the proxies' own addresses where you can.
-- **Strip forwarding headers your proxies don't manage.** Many proxies (Cloudflare, Envoy, NGINX, HAProxy, Traefik, AWS ALB, GCP LB) manage `X-Forwarded-For` and `X-Forwarded-Proto` out of the box but pass client-supplied RFC 7239 `Forwarded` and `X-Forwarded-Host` through untouched. Because `ForwardedHeadersFromTrusted` and `IsHTTPS` prefer `Forwarded` when present, mount `proxy.StripHeaders("Forwarded", "X-Forwarded-Host")` before `ForwardedHeadersFromTrusted`, `RealIPFromTrusted`, `redirect.*`, and `requestlog` whenever your proxies do not emit or strip those headers.
+- **Strip forwarding headers your proxies don't overwrite.** A trusted proxy vouches only for the headers it sets itself; anything it passes through comes straight from the client. Proxies differ: many set `X-Forwarded-For` and `X-Forwarded-Proto` but pass client-supplied RFC 7239 `Forwarded` and `X-Forwarded-Host` through untouched, while others set no `X-Forwarded-*` headers at all unless configured to. Check your proxy's documentation, then mount `proxy.StripHeaders(...)` with every forwarding header it does not overwrite or remove, before `ForwardedHeadersFromTrusted`, `RealIPFromTrusted`, `redirect.*`, and `requestlog`. This matters most for `Forwarded`, which `ForwardedHeadersFromTrusted` and `IsHTTPS` prefer when present.
+- `StripHeaders` does not validate names, so custom headers work too; blank names are ignored, and with no names left it strips nothing.
 - `proxyCount` in `ForwardedHeadersFromTrusted` is the maximum number of trusted hops in front of you, *including* the immediate peer. Values below `1` are treated as `1`; to ignore forwarding headers, pass an empty trusted list or leave the middleware out.
 - `X-Forwarded-Proto` and `X-Forwarded-Host` are read from their **last** token regardless of `proxyCount`. If several proxies *append* to these headers instead of overwriting them, the innermost proxy wins. In multi-proxy setups prefer RFC 7239 `Forwarded`, whose `host`/`proto` come from the outermost trusted hop.
 - In `RealIPFromTrusted`, header priority is strict: once a configured header has a value, lower-priority headers are ignored even if that value is malformed.
@@ -1290,17 +1291,17 @@ func run() error {
 	})
 
 	handler := chain.Compose(
-		recoverer.HandlePanics(nil),                       // 1. catch everything below
-		healthz.LivenessProbe,                             // 2. probes before host/HTTPS checks
+		recoverer.HandlePanics(nil), // 1. catch everything below
+		healthz.LivenessProbe,       // 2. probes before host/HTTPS checks
 		healthz.Probe("/ready", func(context.Context) error { return nil }),
-		proxy.StripHeaders("Forwarded", "X-Forwarded-Host"), // 3. drop headers your proxy doesn't manage
-		proxy.ForwardedHeadersFromTrusted(trusted, 1),     // 4. resolve client IP/scheme
-		requestlog.Middleware(logOpts),                    // 5. log with the real client IP
-		allowHosts,                                        // 6. reject unknown Host headers
-		forceHTTPS,                                        // 7. HTTP → HTTPS
+		proxy.StripHeaders("Forwarded", "X-Forwarded-Host"),               // 3. drop headers your proxy passes through
+		proxy.ForwardedHeadersFromTrusted(trusted, 1),                     // 4. resolve client IP/scheme
+		requestlog.Middleware(logOpts),                                    // 5. log with the real client IP
+		allowHosts,                                                        // 6. reject unknown Host headers
+		forceHTTPS,                                                        // 7. HTTP → HTTPS
 		headers.Security(headers.Options{HSTSMaxAge: headers.HSTSOneDay}), // 8. security headers
-		firewall.LimitRequestBody(1<<20),                  // 9. cap request bodies at 1 MiB
-		staticAssets.Handler,                              // 10. serve CSS/JS/static files
+		firewall.LimitRequestBody(1<<20),                                  // 9. cap request bodies at 1 MiB
+		staticAssets.Handler,                                              // 10. serve CSS/JS/static files
 	)(mux)
 
 	srv := &http.Server{
@@ -1314,7 +1315,7 @@ func run() error {
 
 ### Checklist before going to production
 
-- [ ] `TRUSTED_PROXIES` contains **only** your load balancer / ingress CIDRs, and `proxy.StripHeaders` drops any forwarding headers your proxies pass through unmanaged (such as `Forwarded` and `X-Forwarded-Host`).
+- [ ] `TRUSTED_PROXIES` contains **only** your load balancer / ingress CIDRs, and `proxy.StripHeaders` drops every forwarding header your proxies pass through without overwriting (check your proxy's documentation; often `Forwarded` and `X-Forwarded-Host`).
 - [ ] `firewall.AllowHosts` and `redirect.*` host lists match your real domains. Remember that both fail closed.
 - [ ] HSTS starts short and is increased gradually; `includeSubDomains` only once every subdomain serves HTTPS.
 - [ ] `assets.Options.DevMode` and `htmlview.Options.HotReload` are `false`.

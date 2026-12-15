@@ -49,7 +49,7 @@ func ExampleStripHeaders() {
 		fmt.Println("url:", r.URL.String())
 	})
 
-	// Drop headers our proxies (e.g. Cloudflare/Envoy) do not emit or strip themselves.
+	// Drop the forwarding headers our proxies pass through without overwriting or removing.
 	handler := chain.Compose(
 		proxy.StripHeaders("Forwarded", "X-Forwarded-Host"),
 		proxy.ForwardedHeadersFromTrusted(trusted, 1),

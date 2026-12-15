@@ -1,5 +1,6 @@
-// Package proxy provides HTTP middleware and helpers for extracting client IP,
-// verifying trusted reverse proxies, and detecting HTTPS behind trusted proxies.
+// Package proxy provides HTTP middleware and helpers for stripping untrusted forwarding
+// headers, extracting client IP, verifying trusted reverse proxies, and detecting HTTPS
+// behind trusted proxies.
 package proxy
 
 import (
@@ -162,9 +163,9 @@ func lastHeaderToken(values []string) string {
 // proto parameter or else the last X-Forwarded-Proto token. It fails closed when r is nil
 // or trustedProxies is empty.
 //
-// If your reverse proxy does not emit or strip RFC 7239 Forwarded, mount
-// StripHeaders("Forwarded") ahead of any middleware or handler that calls IsHTTPS so
-// clients cannot spoof the protocol via a passed-through Forwarded header.
+// If your reverse proxy does not overwrite or remove RFC 7239 Forwarded or
+// X-Forwarded-Proto, mount StripHeaders for those headers ahead of any middleware or
+// handler that calls IsHTTPS so clients cannot spoof the protocol through them.
 func IsHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
 	if r == nil {
 		return false
@@ -206,34 +207,33 @@ func clientIPFromXFF(xffValues []string, trustedProxies []netip.Prefix) netip.Ad
 
 // StripHeaders returns middleware that removes the named request headers (matched
 // case-insensitively via canonical MIME header keys) from every incoming request before
-// invoking next. Empty or whitespace-only names are ignored.
+// invoking next. Names are not validated, so custom header names work as well. Empty or
+// whitespace-only names are ignored, and when no names remain (including StripHeaders()
+// with no arguments) the middleware strips nothing and passes every request through.
 //
 // Mount StripHeaders ahead of ForwardedHeadersFromTrusted, RealIPFromTrusted,
 // redirect.ForceHTTPSFromTrusted, redirect.HostsFromTrusted, and requestlog.Middleware to
-// drop forwarding headers that your reverse proxies do not emit or strip themselves. For
-// example, proxies such as Cloudflare, Envoy, NGINX, HAProxy, Traefik, AWS ALB, and GCP LB
-// manage X-Forwarded-For and X-Forwarded-Proto by default but pass client-supplied RFC 7239
-// Forwarded and X-Forwarded-Host headers through untouched; mounting
-// StripHeaders("Forwarded", "X-Forwarded-Host") prevents clients from spoofing IP, host, or
-// scheme through those headers.
+// drop every forwarding header that your reverse proxies do not overwrite or remove
+// themselves. Proxies differ: many set X-Forwarded-For and X-Forwarded-Proto but pass
+// client-supplied RFC 7239 Forwarded and X-Forwarded-Host through untouched, while others
+// set no forwarding headers at all unless configured to. Check your proxy's documentation
+// and strip each forwarding header it does not overwrite, for example
+// StripHeaders("Forwarded", "X-Forwarded-Host"), so clients cannot spoof their IP, host,
+// or scheme through it.
 //
-// When a request carries none of the configured headers, it is forwarded unchanged without
-// allocating. Otherwise, the request and its Header map are shallow/deep cloned before
-// deletion so caller-owned state is never mutated.
+// When a request carries none of the configured headers, it is passed on unchanged without
+// allocating. Otherwise, the request is shallow-copied and its Header map cloned before
+// deletion, so the caller's request is never mutated.
 func StripHeaders(headers ...string) chain.Middleware {
 	var toStrip []string
-	seen := make(map[string]struct{}, len(headers))
 	for _, h := range headers {
 		trimmed := strings.TrimSpace(h)
 		if trimmed == "" {
 			continue
 		}
-		canonical := textproto.CanonicalMIMEHeaderKey(trimmed)
-		if _, dup := seen[canonical]; dup {
-			continue
+		if canonical := textproto.CanonicalMIMEHeaderKey(trimmed); !slices.Contains(toStrip, canonical) {
+			toStrip = append(toStrip, canonical)
 		}
-		seen[canonical] = struct{}{}
-		toStrip = append(toStrip, canonical)
 	}
 
 	return func(next http.Handler) http.Handler {
@@ -243,24 +243,21 @@ func StripHeaders(headers ...string) chain.Middleware {
 		if len(toStrip) == 0 {
 			return next
 		}
-		return http.HandlerFunc(
-			func(w http.ResponseWriter, r *http.Request) {
-				if len(r.Header) > 0 {
-					for _, name := range toStrip {
-						if _, exists := r.Header[name]; exists {
-							rCopy := *r
-							rCopy.Header = r.Header.Clone()
-							for _, del := range toStrip {
-								delete(rCopy.Header, del)
-							}
-							r = &rCopy
-							break
-						}
-					}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			present := slices.ContainsFunc(toStrip, func(name string) bool {
+				_, ok := r.Header[name]
+				return ok
+			})
+			if present {
+				rCopy := *r
+				rCopy.Header = r.Header.Clone()
+				for _, name := range toStrip {
+					delete(rCopy.Header, name)
 				}
-				next.ServeHTTP(w, r)
-			},
-		)
+				r = &rCopy
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
 }
 
@@ -331,9 +328,10 @@ func RealIPFromTrusted(
 // proxyCount, so with several proxies that append to (rather than overwrite) them the
 // innermost proxy wins; prefer the RFC 7239 Forwarded header in multi-proxy setups.
 //
-// If your proxies do not emit or strip RFC 7239 Forwarded or X-Forwarded-Host, mount
-// StripHeaders("Forwarded", "X-Forwarded-Host") earlier in the middleware chain so
-// client-supplied values cannot pass through a trusted proxy.
+// If your proxies do not overwrite or remove every forwarding header read here (Forwarded,
+// X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host), mount StripHeaders for the ones
+// they pass through, for example StripHeaders("Forwarded", "X-Forwarded-Host"), earlier in
+// the middleware chain so client-supplied values cannot pass through a trusted proxy.
 func ForwardedHeadersFromTrusted(
 	trustedProxies []netip.Prefix,
 	proxyCount int,
