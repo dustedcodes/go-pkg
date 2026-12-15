@@ -99,6 +99,9 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+
           failed=0
           while IFS= read -r sha; do
             msg="$(git log -1 --format=%B "$sha")"
