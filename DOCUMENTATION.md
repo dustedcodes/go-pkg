@@ -652,6 +652,7 @@ handler := chain.Compose(
 | | |
 |---|---|
 | `ParseTrustedProxies(entries...) ([]netip.Prefix, error)` | `"10.0.0.0/8"`, `"::1"`, … → normalised prefixes |
+| `StripHeaders(headers...)` | Middleware: removes the named request headers (case-insensitively) on a cloned header map before downstream middleware runs |
 | `RealIPFromTrusted(trusted, headers...)` | Middleware: sets `r.RemoteAddr` from the first configured header that has a value |
 | `ForwardedHeadersFromTrusted(trusted, proxyCount)` | Middleware: populates `r.URL.Scheme`/`r.URL.Host` and rewrites `r.RemoteAddr` from trusted RFC 7239 `Forwarded` or `X-Forwarded-Proto`/`X-Forwarded-Host`/`X-Forwarded-For` (`r.Host` is left untouched) |
 | `IsHTTPS(r, trusted) bool` | TLS, or trusted `Forwarded` `proto=https` / last `X-Forwarded-Proto` token `https` |
@@ -665,12 +666,18 @@ Sentinel: `ErrInvalidPrefix`, returned by `ParseTrustedProxies` for an empty or 
 **Usage**
 
 ```go
-import "github.com/dustedcodes/go-pkg/http/middleware/proxy"
+import (
+	"github.com/dustedcodes/go-pkg/http/middleware/chain"
+	"github.com/dustedcodes/go-pkg/http/middleware/proxy"
+)
 
 trusted, err := proxy.ParseTrustedProxies("10.0.0.0/8") // your load balancer's subnet
 if err != nil {
 	log.Fatal(err)
 }
+
+// Strip forwarding headers your proxies don't emit or strip themselves (e.g. Cloudflare, Envoy, NGINX, ALB):
+strip := proxy.StripHeaders("Forwarded", "X-Forwarded-Host")
 
 // Option A — single header (e.g. behind Cloudflare or nginx):
 realIP := proxy.RealIPFromTrusted(trusted, "CF-Connecting-IP", "X-Forwarded-For")
@@ -678,13 +685,14 @@ realIP := proxy.RealIPFromTrusted(trusted, "CF-Connecting-IP", "X-Forwarded-For"
 // Option B — standard X-Forwarded-* with up to 2 proxy hops (CDN → LB → app):
 fwd := proxy.ForwardedHeadersFromTrusted(trusted, 2)
 
-handler := fwd(mux)
+handler := chain.Compose(strip, fwd)(mux)
 // Inside handlers: r.RemoteAddr is the client IP; r.URL.Scheme is "https" when appropriate.
 ```
 
 **Be aware**
 
 - **Get the trusted-proxy list right.** Too wide (e.g. `0.0.0.0/0`) and anyone can spoof their IP and scheme. Too narrow and every request looks like it comes from your load balancer. Trust is only as narrow as the list: if it holds a whole cluster or VPC CIDR, *any* workload in that range can set forwarding headers, so list only the proxies' own addresses where you can.
+- **Strip forwarding headers your proxies don't manage.** Many proxies (Cloudflare, Envoy, NGINX, HAProxy, Traefik, AWS ALB, GCP LB) manage `X-Forwarded-For` and `X-Forwarded-Proto` out of the box but pass client-supplied RFC 7239 `Forwarded` and `X-Forwarded-Host` through untouched. Because `ForwardedHeadersFromTrusted` and `IsHTTPS` prefer `Forwarded` when present, mount `proxy.StripHeaders("Forwarded", "X-Forwarded-Host")` before `ForwardedHeadersFromTrusted`, `RealIPFromTrusted`, `redirect.*`, and `requestlog` whenever your proxies do not emit or strip those headers.
 - `proxyCount` in `ForwardedHeadersFromTrusted` is the maximum number of trusted hops in front of you, *including* the immediate peer. Values below `1` are treated as `1`; to ignore forwarding headers, pass an empty trusted list or leave the middleware out.
 - `X-Forwarded-Proto` and `X-Forwarded-Host` are read from their **last** token regardless of `proxyCount`. If several proxies *append* to these headers instead of overwriting them, the innermost proxy wins. In multi-proxy setups prefer RFC 7239 `Forwarded`, whose `host`/`proto` come from the outermost trusted hop.
 - In `RealIPFromTrusted`, header priority is strict: once a configured header has a value, lower-priority headers are ignored even if that value is malformed.
@@ -1282,16 +1290,17 @@ func run() error {
 	})
 
 	handler := chain.Compose(
-		recoverer.HandlePanics(nil),                 // 1. catch everything below
-		healthz.LivenessProbe,                       // 2. probes before host/HTTPS checks
+		recoverer.HandlePanics(nil),                       // 1. catch everything below
+		healthz.LivenessProbe,                             // 2. probes before host/HTTPS checks
 		healthz.Probe("/ready", func(context.Context) error { return nil }),
-		proxy.ForwardedHeadersFromTrusted(trusted, 1), // 3. resolve client IP/scheme
-		requestlog.Middleware(logOpts),              // 4. log with the real client IP
-		allowHosts,                                  // 5. reject unknown Host headers
-		forceHTTPS,                                  // 6. HTTP → HTTPS
-		headers.Security(headers.Options{HSTSMaxAge: headers.HSTSOneDay}), // 7. security headers
-		firewall.LimitRequestBody(1<<20),            // 8. cap request bodies at 1 MiB
-		staticAssets.Handler,                        // 9. serve CSS/JS/static files
+		proxy.StripHeaders("Forwarded", "X-Forwarded-Host"), // 3. drop headers your proxy doesn't manage
+		proxy.ForwardedHeadersFromTrusted(trusted, 1),     // 4. resolve client IP/scheme
+		requestlog.Middleware(logOpts),                    // 5. log with the real client IP
+		allowHosts,                                        // 6. reject unknown Host headers
+		forceHTTPS,                                        // 7. HTTP → HTTPS
+		headers.Security(headers.Options{HSTSMaxAge: headers.HSTSOneDay}), // 8. security headers
+		firewall.LimitRequestBody(1<<20),                  // 9. cap request bodies at 1 MiB
+		staticAssets.Handler,                              // 10. serve CSS/JS/static files
 	)(mux)
 
 	srv := &http.Server{
@@ -1305,7 +1314,7 @@ func run() error {
 
 ### Checklist before going to production
 
-- [ ] `TRUSTED_PROXIES` contains **only** your load balancer / ingress CIDRs.
+- [ ] `TRUSTED_PROXIES` contains **only** your load balancer / ingress CIDRs, and `proxy.StripHeaders` drops any forwarding headers your proxies pass through unmanaged (such as `Forwarded` and `X-Forwarded-Host`).
 - [ ] `firewall.AllowHosts` and `redirect.*` host lists match your real domains. Remember that both fail closed.
 - [ ] HSTS starts short and is increased gradually; `includeSubDomains` only once every subdomain serves HTTPS.
 - [ ] `assets.Options.DevMode` and `htmlview.Options.HotReload` are `false`.

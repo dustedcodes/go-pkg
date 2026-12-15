@@ -7,7 +7,10 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/dustedcodes/go-pkg/http/middleware/chain"
 )
 
 func TestForwardedHeadersMultiHeaderXFF(t *testing.T) {
@@ -375,4 +378,190 @@ func TestPeerAddr(t *testing.T) {
 	if _, ok := PeerAddrFromContext(r.Context()); ok {
 		t.Error("PeerAddrFromContext without proxy middleware must report false")
 	}
+}
+
+func TestStripHeaders(t *testing.T) {
+	t.Run("strips canonicalized headers and preserves caller request and other headers", func(t *testing.T) {
+		var gotForwarded, gotXFH, gotXFF, gotProto, gotCF, gotCustom []string
+		names := []string{"forwarded", "  x-forwarded-host ", "", "   ", "Forwarded"}
+		mw := StripHeaders(names...)
+		// Mutating the caller slice after construction must not affect the middleware.
+		names[0] = "CF-Connecting-IP"
+
+		h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotForwarded = r.Header.Values("Forwarded")
+			gotXFH = r.Header.Values("X-Forwarded-Host")
+			gotXFF = r.Header.Values("X-Forwarded-For")
+			gotProto = r.Header.Values("X-Forwarded-Proto")
+			gotCF = r.Header.Values("CF-Connecting-IP")
+			gotCustom = r.Header.Values("X-Custom")
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+		req.Header.Add("Forwarded", "for=1.2.3.4;proto=https")
+		req.Header.Add("Forwarded", "for=5.6.7.8;host=evil.com")
+		req.Header.Set("X-Forwarded-Host", "evil.com")
+		req.Header.Set("X-Forwarded-For", "203.0.113.9")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("CF-Connecting-IP", "203.0.113.9")
+		req.Header.Set("X-Custom", "keep")
+
+		h.ServeHTTP(httptest.NewRecorder(), req)
+
+		if len(gotForwarded) != 0 {
+			t.Errorf("Forwarded = %v, want stripped", gotForwarded)
+		}
+		if len(gotXFH) != 0 {
+			t.Errorf("X-Forwarded-Host = %v, want stripped", gotXFH)
+		}
+		if len(gotXFF) != 1 || gotXFF[0] != "203.0.113.9" {
+			t.Errorf("X-Forwarded-For = %v, want [203.0.113.9]", gotXFF)
+		}
+		if len(gotProto) != 1 || gotProto[0] != "https" {
+			t.Errorf("X-Forwarded-Proto = %v, want [https]", gotProto)
+		}
+		if len(gotCF) != 1 || gotCF[0] != "203.0.113.9" {
+			t.Errorf("CF-Connecting-IP = %v, want [203.0.113.9]", gotCF)
+		}
+		if len(gotCustom) != 1 || gotCustom[0] != "keep" {
+			t.Errorf("X-Custom = %v, want [keep]", gotCustom)
+		}
+		// Caller-owned request headers must not be mutated.
+		if len(req.Header.Values("Forwarded")) != 2 || req.Header.Get("X-Forwarded-Host") != "evil.com" {
+			t.Errorf("caller req.Header was mutated: Forwarded=%v X-Forwarded-Host=%q",
+				req.Header.Values("Forwarded"), req.Header.Get("X-Forwarded-Host"))
+		}
+	})
+
+	t.Run("fast path when no target headers are present", func(t *testing.T) {
+		var gotReq *http.Request
+		h := StripHeaders("Forwarded", "X-Forwarded-Host")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotReq = r
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+		req.Header.Set("X-Forwarded-For", "203.0.113.9")
+		h.ServeHTTP(httptest.NewRecorder(), req)
+
+		if gotReq != req {
+			t.Error("expected request pointer to pass through unchanged when no target headers are present")
+		}
+		if gotReq.Header.Get("X-Forwarded-For") != "203.0.113.9" {
+			t.Errorf("X-Forwarded-For = %q, want 203.0.113.9", gotReq.Header.Get("X-Forwarded-For"))
+		}
+	})
+
+	t.Run("blocks spoofed Forwarded and X-Forwarded-Host before ForwardedHeadersFromTrusted and IsHTTPS", func(t *testing.T) {
+		trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+
+		var gotRemote, gotScheme, gotURLHost string
+		var gotHTTPS bool
+		h := chain.Compose(
+			StripHeaders("Forwarded", "X-Forwarded-Host"),
+			ForwardedHeadersFromTrusted(trusted, 2),
+		)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotRemote = r.RemoteAddr
+			gotScheme = r.URL.Scheme
+			gotURLHost = r.URL.Host
+			gotHTTPS = IsHTTPS(r, trusted)
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		// Attacker smuggles Forwarded proto=https and X-Forwarded-Host past proxies that only manage XFF/XFP.
+		reqHTTP := httptest.NewRequest(http.MethodGet, "http://app.example.com/login", nil)
+		reqHTTP.RemoteAddr = "10.0.0.1:443"
+		reqHTTP.Header.Set("X-Forwarded-For", "203.0.113.9, 10.0.0.2")
+		reqHTTP.Header.Set("X-Forwarded-Proto", "http")
+		reqHTTP.Header.Set("Forwarded", "for=1.2.3.4;host=evil.com;proto=https")
+		reqHTTP.Header.Set("X-Forwarded-Host", "evil.com")
+		h.ServeHTTP(httptest.NewRecorder(), reqHTTP)
+
+		if gotRemote != "203.0.113.9" {
+			t.Errorf("RemoteAddr = %q, want 203.0.113.9", gotRemote)
+		}
+		if gotScheme != "http" {
+			t.Errorf("URL.Scheme = %q, want http", gotScheme)
+		}
+		if gotURLHost != "app.example.com" {
+			t.Errorf("URL.Host = %q, want app.example.com", gotURLHost)
+		}
+		if gotHTTPS {
+			t.Error("IsHTTPS = true, want false when spoofed Forwarded proto=https is stripped")
+		}
+
+		// Attacker smuggles Forwarded proto=http over a real HTTPS request.
+		reqHTTPS := httptest.NewRequest(http.MethodGet, "http://app.example.com/login", nil)
+		reqHTTPS.RemoteAddr = "10.0.0.1:443"
+		reqHTTPS.Header.Set("X-Forwarded-For", "203.0.113.9, 10.0.0.2")
+		reqHTTPS.Header.Set("X-Forwarded-Proto", "https")
+		reqHTTPS.Header.Set("Forwarded", "for=1.2.3.4;proto=http")
+		h.ServeHTTP(httptest.NewRecorder(), reqHTTPS)
+
+		if gotScheme != "https" || !gotHTTPS {
+			t.Errorf("HTTPS request downgraded: scheme=%q IsHTTPS=%v, want https/true", gotScheme, gotHTTPS)
+		}
+	})
+
+	t.Run("empty header list, nil Header, and nil next do not panic", func(t *testing.T) {
+		var gotForwarded string
+		noOp := StripHeaders("", "   ")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotForwarded = r.Header.Get("Forwarded")
+			w.WriteHeader(http.StatusOK)
+		}))
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Forwarded", "proto=https")
+		noOp.ServeHTTP(httptest.NewRecorder(), req)
+		if gotForwarded != "proto=https" {
+			t.Errorf("empty StripHeaders modified header: got %q, want proto=https", gotForwarded)
+		}
+
+		// nil r.Header must not panic.
+		called := false
+		StripHeaders("Forwarded")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			called = true
+			w.WriteHeader(http.StatusOK)
+		})).ServeHTTP(httptest.NewRecorder(), &http.Request{Method: http.MethodGet})
+		if !called {
+			t.Error("handler was not invoked for request with nil Header")
+		}
+
+		// nil next responds 404 both with and without configured headers.
+		for _, mw := range []chain.Middleware{StripHeaders("Forwarded"), StripHeaders()} {
+			rec := httptest.NewRecorder()
+			mw(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("StripHeaders(nil) status = %d, want 404", rec.Code)
+			}
+		}
+	})
+
+	t.Run("concurrent requests are race-free", func(t *testing.T) {
+		h := StripHeaders("Forwarded", "X-Forwarded-Host")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if len(r.Header.Values("Forwarded")) != 0 || len(r.Header.Values("X-Forwarded-Host")) != 0 {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		var wg sync.WaitGroup
+		for i := range 32 {
+			wg.Go(func() {
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				if i%2 == 0 {
+					req.Header.Set("Forwarded", "for=1.2.3.4;proto=https")
+					req.Header.Set("X-Forwarded-Host", "evil.com")
+				}
+				req.Header.Set("X-Forwarded-Proto", "https")
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Errorf("goroutine %d: status = %d, want 200", i, rec.Code)
+				}
+			})
+		}
+		wg.Wait()
+	})
 }
