@@ -36,6 +36,7 @@ graph TD
 
     subgraph http
         atom["http/atom"]
+        conditional["http/conditional"]
         rss["http/rss"]
         sitemap["http/sitemap"]
         htmlview["http/htmlview"]
@@ -58,6 +59,7 @@ graph TD
 
     subgraph security
         aescrypt["security/aescrypt"]
+        digest["security/digest"]
         passwd["security/passwd"]
         rng["security/rng"]
         sig["security/sig"]
@@ -88,6 +90,7 @@ graph TD
     requestlog --> netutil
     requestlog --> slogctx
     token --> aescrypt
+    conditional --> digest
     atom --> xmlenc
     rss --> xmlenc
     sitemap --> xmlenc
@@ -103,6 +106,7 @@ Configuration helpers for loading and parsing environment variables:
 
 Utilities and middleware built on top of `net/http`:
 - `http/atom`, `http/rss`, `http/sitemap` — Fluent Atom, RSS, XML sitemap and sitemap index builders (`ToXML`) with typed `time.Time`/`rss.Date` timestamps; everything is validated against RFC 4287 / RSS 2.0 / sitemaps.org before encoding (`ErrInvalid`), and sitemaps enforce the 50,000-URL / 50 MiB limits (`ErrTooLarge`).
+- `http/conditional` — Conditional GET/HEAD for rendered responses: derive a strong `ETag` from the response's inputs (`ETagFromFields`, validated `NewETag`) and call `NotModified` before rendering to set `Cache-Control` from a zero-value-safe `Policy` (no-store by default; `Public`/`Private` with `MaxAge`) and answer a matching `If-None-Match` with `304`.
 - `http/htmlview` — Buffered HTML template rendering from any `fs.FS` (`embed.FS`, or `os.OpenRoot(dir).FS()` with dev hot reload) via `Renderer` (`New`, `Render`, `WriteView` with status-code validation).
 - `http/middleware/assets` — Thread-safe CSS/JS bundler, minifier (`minify/v2`) and SHA-256 cache buster with always-immutable bundles, plus a static file server with SHA-256 `ETag`s, all from one `fs.FS` (`embed.FS`, or `os.OpenRoot(dir).FS()` with dev-mode rebuilds) (`New`, `(*Middleware).Handler`, `CSSPath`/`JSPath`/`CSSBundle`/`JSBundle`, `Options.ExtraMIMETypes`).
 - `http/middleware/firewall` — Request body limiting with early `413` on oversized `Content-Length` (`LimitRequestBody`), fail-closed CIDR allowlisting (`AllowPrefixes`), and validated, fail-closed `Host` allowlisting (`AllowHosts` returning `ErrInvalidHost`, with a deny-all middleware even on error).
@@ -178,6 +182,7 @@ func main() {
 
 Cryptographic and authentication helpers:
 - `security/aescrypt` — Authenticated AES-GCM encryption (`NewGCM`, `EncryptGCM`/`DecryptGCM`).
+- `security/digest` — Collision-safe SHA-256 fingerprints of ordered string fields (`Fields`), length-prefixing each field so `("ab", "c")` and `("a", "bc")` never share a digest.
 - `security/passwd` — Password hashing (`Hash`/`Verify`, `Hasher`; **Argon2id** in PHC string format with configurable `Argon2Params`, `ErrMismatch`/`ErrInvalidHash` sentinels, and automatic upgrade detection when parameters change) and rune-aware, error-returning password policy checks (`Policy`, `CheckFunc`, `Violations`).
 - `security/rng` — Cryptographically secure random byte, hex, Base64URL, and uniform integer generation (`Bytes`, `Hex`, `Base64URL`, `IntN`).
 - `security/sig` — HMAC signing and constant-time verification via `Signer` (`New(crypto.Hash, key)` with SHA-2/SHA-3 only, `Sign`, `SignHex`, `SignReader`, `Verify`, `VerifyHex`, `VerifyReader`).

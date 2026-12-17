@@ -17,13 +17,13 @@ go get github.com/dustedcodes/go-pkg
   - [config/dotenv](#configdotenv) · [config/env](#configenv)
 - [http](#http)
   - [http/atom](#httpatom) · [http/rss](#httprss) · [http/sitemap](#httpsitemap)
-  - [http/htmlview](#httphtmlview) · [http/webfile](#httpwebfile)
+  - [http/conditional](#httpconditional) · [http/htmlview](#httphtmlview) · [http/webfile](#httpwebfile)
 - [http/middleware](#httpmiddleware)
   - [chain](#httpmiddlewarechain) · [assets](#httpmiddlewareassets) · [firewall](#httpmiddlewarefirewall) · [headers](#httpmiddlewareheaders) · [healthz](#httpmiddlewarehealthz) · [proxy](#httpmiddlewareproxy) · [recoverer](#httpmiddlewarerecoverer) · [redirect](#httpmiddlewareredirect) · [requestlog](#httpmiddlewarerequestlog)
 - [logging](#logging)
   - [logging/handler/logfmt](#logginghandlerlogfmt) · [logging/slogctx](#loggingslogctx)
 - [security](#security)
-  - [aescrypt](#securityaescrypt) · [passwd](#securitypasswd) · [rng](#securityrng) · [sig](#securitysig) · [token](#securitytoken)
+  - [aescrypt](#securityaescrypt) · [digest](#securitydigest) · [passwd](#securitypasswd) · [rng](#securityrng) · [sig](#securitysig) · [token](#securitytoken)
 - [Putting it together: a production HTTP server](#putting-it-together-a-production-http-server)
 
 ---
@@ -279,6 +279,60 @@ body, err := index.ToXML(sitemap.XMLOptions{})
 - `LastMod` is written as a full RFC 3339 timestamp (e.g. `2026-05-01T12:00:00Z`), in the time's own location.
 - Google ignores `priority` and `changefreq` and only uses `lastmod` when it's accurate. Other search engines may still read them.
 - All `loc` URLs should be on the host the sitemap is served from. The library can't check this.
+
+---
+
+### `http/conditional`
+
+**Purpose:** Answer conditional `GET`/`HEAD` requests for rendered responses (HTML pages, feeds, JSON) **before** the handler renders anything, so a revalidating client gets `304 Not Modified` without the server running templates or encoders.
+
+**How it works:** The handler derives a strong entity tag from every input that changes its response (a build ID, a content hash, the year rendered in a footer, …), not from the rendered bytes, and calls `NotModified` first. `NotModified` sets `Cache-Control` from a `Policy` and `ETag` from the tag. If the request is `GET` or `HEAD` and its `If-None-Match` holds the tag, it writes `304` and returns `true`, and the handler returns without writing anything. Otherwise it returns `false` and the handler renders as usual, with the headers already set.
+
+| API | Description |
+|---|---|
+| `ETagFromFields(fields...) ETag` | Strong tag whose opaque part is `security/digest.Fields(fields...)` (length-prefixed SHA-256, so `("ab","c")` and `("a","bc")` differ) |
+| `NewETag(opaque) (ETag, error)` | Strong tag from your own opaque string; rejects empty values and anything other than visible ASCII without `"` (`ErrInvalidETag`, returning the zero `ETag`) |
+| `ETag.String()` / `ETag.IsZero()` | The quoted header value (`""` for the zero `ETag`) / whether it is the zero `ETag` |
+| `Policy{Scope, MaxAge}` | Caching policy. The zero value is `no-store` |
+| `Scope`: `NoStore` (zero), `Public`, `Private` | Which caches may store the response |
+| `NotModified(w, r, policy, etag) bool` | Sets the headers and answers `304` when `If-None-Match` matches |
+
+| Policy | `Cache-Control` | `ETag` | `304` possible |
+|---|---|---|---|
+| `Policy{}` (or an unknown `Scope`) | `no-store` | removed | no |
+| `Policy{Scope: Public, MaxAge: time.Hour}` | `public, max-age=3600` | set | yes |
+| `Policy{Scope: Private}` | `private, max-age=0` (revalidate every time) | set | yes |
+
+`If-None-Match` follows RFC 9110 section 13.1.2: weak comparison (a `W/` prefix on the client's tag is ignored), `*` as the whole field value matches any tag, lists and repeated header lines are supported, and quoted tags are tokenized properly, so a tag containing a comma still matches. A malformed member stops the scan with no match: garbage never produces a `304`.
+
+```go
+import "github.com/dustedcodes/go-pkg/http/conditional"
+
+func (h *Handler) post(w http.ResponseWriter, r *http.Request) {
+	post, ok := h.posts[r.PathValue("slug")]
+	if !ok {
+		http.NotFound(w, r) // decide 404s first, so they never get a validator
+		return
+	}
+	policy := conditional.Policy{} // development: no-store, always render
+	if h.production {
+		policy = conditional.Policy{Scope: conditional.Public, MaxAge: time.Hour}
+	}
+	etag := conditional.ETagFromFields(h.buildID, post.Hash)
+	if conditional.NotModified(w, r, policy, etag) {
+		return // 304 written; nothing rendered
+	}
+	h.render(w, post)
+}
+```
+
+**Be aware:**
+
+- **Every input that changes the response must go into the tag.** Leaving one out (a template version, the logged-in user, a rendered date) makes clients keep a stale page until `MaxAge` and then revalidate it successfully. Including a build or deployment ID is the simplest way to invalidate everything on release.
+- **Errors after `NotModified` must replace its headers.** If rendering fails, set `Cache-Control: no-store` and delete `ETag` before writing the `500`, or a cache may store the error under a validator of the good response.
+- `Private` does not make a response secret; it only keeps shared caches (CDNs, proxies) from storing it. Per-user content needs a per-user tag input as well.
+- Only `If-None-Match` is evaluated. `If-Modified-Since`, `If-Match` and `If-Range` are ignored, and methods other than `GET`/`HEAD` get the headers but never a `304`.
+- For static files or in-memory documents, `http.ServeContent` already evaluates every conditional header (as `http/middleware/assets` does); use this package for responses that are expensive to produce.
 
 ---
 
@@ -951,6 +1005,34 @@ pt, err := gcm.Decrypt(ct, ad) // errors.Is(err, aescrypt.ErrDecryptionFailed) i
 
 - Random 96-bit nonces are safe for about 2³² messages per key. Rotate keys well before that on very high-volume systems.
 - Decryption errors are deliberately generic, so they don't reveal anything useful to an attacker.
+
+---
+
+### `security/digest`
+
+**Purpose:** Deterministic SHA-256 fingerprints of an ordered list of strings, for cache keys, content hashes and HTTP entity tags (`http/conditional.ETagFromFields` uses it).
+
+**How it works:** `Fields(fields...)` frames every field as `<byte length>:<bytes>` (a netstring without the trailing comma), hashes the whole encoding with SHA-256 and returns lowercase hex. The framing is prefix-free, so distinct field lists never share an encoding.
+
+| Function | Output |
+|---|---|
+| `Fields(fields...)` | 64-character lowercase hex SHA-256 of the length-prefixed fields (`Fields()` is the SHA-256 of empty input) |
+
+```go
+import "github.com/dustedcodes/go-pkg/security/digest"
+
+cacheKey := digest.Fields(userID, locale, templateVersion)
+
+// The common mistake this prevents: joining before hashing collides.
+// sha256(strings.Join([]string{"ab", "c"}, "")) == sha256(strings.Join([]string{"a", "bc"}, ""))
+collides := digest.Fields("ab", "c") == digest.Fields("a", "bc") // false
+```
+
+**Be aware:**
+
+- A digest is **not a MAC**: anyone who knows the fields can compute it. Use `security/sig` when a fingerprint must prove who produced it, for example in a signed URL or a tamper-evident cookie.
+- The encoding is a stable format, pinned by known-answer tests. Digests you store or send (database keys, ETags) stay valid across releases of this library.
+- Field order matters: `Fields("a", "b") != Fields("b", "a")`. Sort fields first if their order is not meaningful.
 
 ---
 
