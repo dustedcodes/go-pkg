@@ -3,6 +3,14 @@
 All notable changes to this project are automatically documented in this file from Conventional Commits.
 
 - - -
+## [v0.4.0](https://github.com/dustedcodes/go-pkg/compare/f607e17519cb142232b5a3913fd0a976f64e19f6..v0.4.0) - 2026-12-17
+#### Features
+- add http/conditional and security/digest packages - ([330d1b4](https://github.com/dustedcodes/go-pkg/commit/330d1b48c907b1f7e784477878646836320d9cb2)) - Dustin Moris Gorski
+#### Documentation
+- add banner image to README - ([ef66797](https://github.com/dustedcodes/go-pkg/commit/ef66797ae430247e6ffdbf5431ecd9d641e4c3b1)) - Dustin Moris Gorski
+
+- - -
+
 ## [v0.3.0](https://github.com/dustedcodes/go-pkg/compare/c13aa264f5e9a9fff6dee3138eaf665adc3a4357..v0.3.0) - 2026-12-15
 #### Features
 - (**proxy**) add StripHeaders middleware - ([346e62f](https://github.com/dustedcodes/go-pkg/commit/346e62f32c56bbd5855ae57a42a8cff88b4a4a8c)) - Dustin Moris Gorski
