@@ -29,6 +29,10 @@ go.work.sum
 # env file
 .env
 
+# AI
+GEMINI.md
+.claude/settings.local.json
+
 # Editor/IDE
 # .idea/
 # .vscode/

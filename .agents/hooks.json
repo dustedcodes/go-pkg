@@ -1,0 +1,39 @@
+{
+  "repo-guards": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file|view_file|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "../scripts/hooks/pre-tool-guard.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "auto-format": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "../scripts/hooks/format-go.sh",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  },
+  "stop-check": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "../scripts/hooks/stop-check.sh",
+        "timeout": 120
+      }
+    ]
+  }
+}
