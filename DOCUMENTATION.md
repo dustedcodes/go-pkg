@@ -474,9 +474,12 @@ Every middleware in this tree uses the standard `func(http.Handler) http.Handler
 
 ### `http/middleware/chain`
 
-**Purpose:** Compose middleware without deeply nested calls.
+**Purpose:** Compose middleware without deeply nested calls, and apply middleware conditionally by predicate or path exemption.
 
-**How it works:** `Compose(a, b, c)` returns a middleware equivalent to `a(b(c(handler)))`, so **the first middleware listed is the outermost** and runs first. `nil` entries are skipped, the input slice is cloned, and a `nil` final handler becomes `http.NotFoundHandler()`.
+**How it works:**
+- `Compose(a, b, c)` returns a middleware equivalent to `a(b(c(handler)))`, so **the first middleware listed is the outermost** and runs first. `nil` entries are skipped, the input slice is cloned, and a `nil` final handler becomes `http.NotFoundHandler()`.
+- `When(match, mw)` applies `mw` only to requests where `match(r)` returns `true`, building the wrapped handler once at construction. A `nil` `match` fails closed by applying `mw` to every request; a `nil` `mw` passes straight through.
+- `ExceptPaths(paths, mw)` applies `mw` to every request except those whose cleaned `r.URL.Path` matches one of `paths` — exact match for entries without a trailing slash (and for `"/"` itself, which never matches subpaths), subtree match for other entries ending in `"/"` (e.g. `"/.well-known/"`). Paths are resolved with `path.Clean` so traversal segments (`"/healthz/../admin"`) cannot bypass `mw`, and requests containing backslashes are never exempted.
 
 ```go
 import "github.com/dustedcodes/go-pkg/http/middleware/chain"
@@ -485,6 +488,7 @@ stack := chain.Compose(
 	recoverer.HandlePanics(nil), // outermost: catches panics from everything below
 	requestlog.Middleware(requestlog.Options{}),
 	headers.Security(headers.Options{HSTSMaxAge: headers.HSTSOneDay}),
+	chain.ExceptPaths([]string{"/healthz", "/readyz"}, firewall.AllowPrefixes(allowed, nil)),
 	maybeAuth, // may be nil — skipped
 )
 http.ListenAndServe(":8080", stack(mux))

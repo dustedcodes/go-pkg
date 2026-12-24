@@ -37,3 +37,26 @@ func ExampleCompose() {
 	// inner after
 	// outer after
 }
+
+func ExampleExceptPaths() {
+	denyAll := func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+		})
+	}
+	app := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	handler := chain.ExceptPaths([]string{"/healthz", "/.well-known/"}, denyAll)(app)
+
+	for _, target := range []string{"/healthz", "/.well-known/acme", "/v1/inboxes"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		fmt.Println(target, rec.Code)
+	}
+	// Output:
+	// /healthz 200
+	// /.well-known/acme 200
+	// /v1/inboxes 403
+}

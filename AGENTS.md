@@ -113,7 +113,7 @@ Testing expectations:
 - **Every package must have tests** covering happy paths, error/malformed inputs, security boundaries (e.g., spoofing, tampering, open redirect, nil inputs), and concurrency where applicable.
 - **Test helpers must call `t.Helper()`**.
 - **FIPS 140-only mode**: The whole module must keep passing `GODEBUG=fips140=only go test ./...`; use FIPS-approved constructions such as `cipher.NewGCMWithRandomNonce` and HMAC keys of at least 112 bits. Note that this mode only enforces the standard library's cryptography: `security/passwd` uses Argon2id from `golang.org/x/crypto`, which is not a FIPS-approved algorithm, so its passing tests do not make it FIPS-compliant.
-- **Fuzz testing**: Parsers and cryptographic verification paths must maintain native `Fuzz*` targets (`internal/netutil` including `SplitHostPort`, `security/aescrypt`, `security/passwd`, `security/sig`, `security/token`, `http/middleware/proxy`, `logging/handler/logfmt`, `config/dotenv`). Run modified fuzz targets with `go test -fuzz=<Target> -fuzztime=2s <pkg>`.
+- **Fuzz testing**: Parsers and cryptographic verification paths must maintain native `Fuzz*` targets (`internal/netutil` including `SplitHostPort`, `security/aescrypt`, `security/passwd`, `security/sig`, `security/token`, `http/middleware/chain`, `http/middleware/proxy`, `logging/handler/logfmt`, `config/dotenv`). Run modified fuzz targets with `go test -fuzz=<Target> -fuzztime=2s <pkg>`.
 
 ---
 

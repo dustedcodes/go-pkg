@@ -112,7 +112,7 @@ Utilities and middleware built on top of `net/http`:
 - `http/middleware/firewall` — Request body limiting with early `413` on oversized `Content-Length` (`LimitRequestBody`), fail-closed CIDR allowlisting (`AllowPrefixes`), and validated, fail-closed `Host` allowlisting (`AllowHosts` returning `ErrInvalidHost`, with a deny-all middleware even on error).
 - `http/middleware/headers` — Security headers middleware (one `Security(Options)` constructor with zero-value safe `Options`, typed header values with constants, and HSTS `time.Duration` constants, including CSP, CSP-Report-Only, Permissions-Policy, COOP, COEP, and CORP).
 - `http/middleware/healthz` — Liveness & readiness probe middleware (`LivenessProbe`, `Probe`) with `Cache-Control: no-store`, `405` for other methods, and failed checks logged via `slogctx` but never exposed.
-- `http/middleware/chain` — Middleware chain composition (`Compose`, `Middleware` type alias).
+- `http/middleware/chain` — Middleware chain composition and conditional application (`Compose`, `When`, `ExceptPaths`, `Predicate`, `Middleware` type alias).
 - `http/middleware/proxy` — Reverse proxy forwarding header and trust helpers (`StripHeaders`, `RealIPFromTrusted`, `ForwardedHeadersFromTrusted` with RFC 7239 `Forwarded` & `X-Forwarded-*` support, `ParseTrustedProxies`, `ParseForwarded`, `PeerAddr`, `PeerAddrFromContext`, `IsTrustedRequest`, `IsHTTPS`).
 - `http/middleware/recoverer` — Panic recovery middleware (`HandlePanics` with direct `PanicHandler` and captured stack trace; logs via `slogctx` by default, aborts the connection instead of corrupting an already-started response, and re-panics `http.ErrAbortHandler`).
 - `http/middleware/redirect` — Safe case-insensitive HTTPS enforcement (`ForceHTTPSFromTrusted`), validated canonical host redirects with chains resolved to one hop (`HostsFromTrusted`), and relative `TrailingSlash` normalization.
@@ -214,6 +214,7 @@ Run fuzz tests on parsers and cryptographic boundaries (one target per invocatio
 
 ```bash
 go test -fuzz=FuzzParseEnv -fuzztime=10s ./config/dotenv
+go test -fuzz=FuzzExceptPaths -fuzztime=10s ./http/middleware/chain
 go test -fuzz=FuzzParseForwarded -fuzztime=10s ./http/middleware/proxy
 go test -fuzz=FuzzProxyParsers -fuzztime=10s ./http/middleware/proxy
 go test -fuzz=FuzzParseAddr -fuzztime=10s ./internal/netutil
