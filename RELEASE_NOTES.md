@@ -3,6 +3,12 @@
 All notable changes to this project are automatically documented in this file from Conventional Commits.
 
 - - -
+## [v0.5.0](https://github.com/dustedcodes/go-pkg/compare/bf32db2f8dc19306f4fcaf182fca2e44922410b1..v0.5.0) - 2026-12-24
+#### Features
+- (**chain**) add When and ExceptPaths conditional middleware helpers - ([6ecc68d](https://github.com/dustedcodes/go-pkg/commit/6ecc68d54b61d5ad1a3f5f46d4e87b95b98d1452)) - Dustin Moris Gorski
+
+- - -
+
 ## [v0.4.0](https://github.com/dustedcodes/go-pkg/compare/f607e17519cb142232b5a3913fd0a976f64e19f6..v0.4.0) - 2026-12-17
 #### Features
 - add http/conditional and security/digest packages - ([330d1b4](https://github.com/dustedcodes/go-pkg/commit/330d1b48c907b1f7e784477878646836320d9cb2)) - Dustin Moris Gorski
